@@ -347,7 +347,6 @@ export class AgyOmpApp {
 
       this.emitProgramStatus("idle");
       this.scheduleRender();
-      void this.refreshQuota(false);
 
       if (this.opts.initialPrompt) {
         void this.submitPromptText(this.opts.initialPrompt);
@@ -1582,7 +1581,6 @@ export class AgyOmpApp {
       this.activePlanItem = null;
       this.emitProgramStatus("done");
       this.scheduleRender();
-      void this.refreshQuota(false);
 
       const next = this.queuedPrompts.shift();
       if (next && !this.disposed) {
