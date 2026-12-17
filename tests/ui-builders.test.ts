@@ -888,5 +888,90 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     const kvNode = ctxBody?.c?.find((n) => n.id === "layer.context.body.kv");
     expect(kvNode?.k).toBe("kv");
     expect(kvNode?.p?.items).toContainEqual({ k: "Orchestrator", v: "Neon H -> Hydrogen H" });
+
+    // Quota bar segment in dock + omp.overlay.usage modal
+    const quotaSnap = {
+      fetchedAt: Date.parse("2026-12-17T08:05:00Z"),
+      groups: [
+        {
+          name: "Gemini Models",
+          description: "Gemini 4 Neon, Orchestrator (Neon)",
+          buckets: [
+            {
+              id: "gemini-5h",
+              name: "Five Hour Limit Remaining",
+              window: "5h",
+              remainingFraction: 0.93,
+              usedFraction: 0.07,
+              remainingPct: 93,
+              usedPct: 7,
+              resetTime: "2026-12-17T11:57:24Z",
+            },
+            {
+              id: "gemini-weekly",
+              name: "Weekly Limit Remaining",
+              window: "weekly",
+              remainingFraction: 0.43,
+              usedFraction: 0.57,
+              remainingPct: 43,
+              usedPct: 57,
+              resetTime: "2026-12-22T14:57:24Z",
+            },
+          ],
+        },
+      ],
+    };
+
+    const dockWithQuota = buildDockRegion({
+      draftText: "",
+      cursor: 0,
+      decor: [],
+      busy: false,
+      connecting: false,
+      workingLabel: "Working",
+      turnStartedAt: null,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Orchestrator (Neon)",
+      modeLabel: "Default",
+      effortLevel: "High",
+      hasModeOption: true,
+      hasEffortOption: true,
+      usage: { used: 10000, size: 1000000 },
+      quota: quotaSnap,
+      tokensPerSec: 0,
+      settings: SETTINGS,
+      now: Date.parse("2026-12-17T08:05:00Z"),
+    });
+    const composerBar = dockWithQuota.c?.find((n) => n.id === "dock.composer")?.c?.find((n) => n.id === "dock.composer.bar");
+    const extras = composerBar?.c?.find((n) => n.id === "dock.composer.bar.extras");
+    const quotaSeg = extras?.c?.find((n) => n.id === "dock.composer.bar.extras.quota");
+    expect(quotaSeg?.p?.role).toBe("omp.composer.usage");
+    expect(quotaSeg?.p?.text).toBe("5h 93% · wk 43%");
+    expect(quotaSeg?.p?.actions).toEqual({ click: "open-usage" });
+
+    const usageLayer = buildLayerRegion({
+      overlay: {
+        type: "usage",
+        data: {
+          snapshot: quotaSnap,
+          loading: false,
+          activeModelLabel: "Orchestrator (Neon)",
+          sessionUsage: { used: 10000, size: 1000000 },
+          turnCount: 3,
+          now: Date.parse("2026-12-17T08:05:00Z"),
+        },
+      },
+      completion: null,
+      permission: null,
+    });
+    const usageOverlay = usageLayer.c?.find((n) => n.id === "layer.usage");
+    expect(usageOverlay?.p?.role).toBe("omp.overlay.usage");
+    const usageBody = usageOverlay?.c?.find((n) => n.id === "layer.usage.body");
+    expect(usageBody?.c?.some((n) => n.id === "layer.usage.body.stats" && n.k === "stats")).toBe(true);
+    expect(usageBody?.c?.some((n) => n.id === "layer.usage.body.group.0" && n.k === "card")).toBe(true);
+    const usageFoot = usageOverlay?.c?.find((n) => n.id === "layer.usage.foot");
+    expect(usageFoot?.c?.some((n) => n.id === "layer.usage.foot.refresh")).toBe(true);
   });
 });

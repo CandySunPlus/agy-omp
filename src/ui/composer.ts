@@ -1,3 +1,4 @@
+import { type AgyQuotaSnapshot, formatQuotaSummarySeg } from "../acp/agy-usage.ts";
 import type { AcpPlanEntry, AcpUsageUpdate } from "../acp/types.ts";
 import { type AttachedImage, formatImageMeta, type PastedTextChip } from "../editor/clipboard.ts";
 import type { EditorDecor } from "../editor/state.ts";
@@ -26,6 +27,7 @@ export interface ComposerContext {
   isOrchestrator?: boolean;
   orchestratorSummary?: string | null;
   usage: AcpUsageUpdate | null;
+  quota?: AgyQuotaSnapshot | null;
   tokensPerSec: number;
   planEntries?: AcpPlanEntry[];
   settings: UiSettings;
@@ -490,6 +492,24 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         actions: { click: "open-orchestrator" },
       },
     });
+  }
+  if (ctx.settings.showUsage && ctx.quota && ctx.quota.groups.length > 0) {
+    const seg = formatQuotaSummarySeg(ctx.quota, ctx.modelLabel, ctx.now);
+    if (seg) {
+      extraSegs.push({
+        id: "dock.composer.bar.extras.quota",
+        k: "seg",
+        p: {
+          icon: "gauge",
+          role: "omp.composer.usage",
+          text: seg.text,
+          ...(seg.tone ? { tone: seg.tone } : {}),
+          priority: 18,
+          title: seg.tooltip,
+          actions: { click: "open-usage" },
+        },
+      });
+    }
   }
   if (ctx.settings.showRate && ctx.busy && ctx.tokensPerSec > 0) {
     extraSegs.push({

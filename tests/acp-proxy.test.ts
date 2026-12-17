@@ -93,6 +93,7 @@ describe("AgyAcpProxy helpers for Tern native ACP", () => {
     const names = cmds.map((c) => c.name);
     expect(names[0]).toBe("orch");
     expect(names[1]).toBe("skills");
+    expect(names[2]).toBe("usage");
     expect(names).toContain("ck:cook");
     expect(names).not.toContain("ck-cook");
     expect(names).toContain("local-audit");
@@ -126,6 +127,15 @@ describe("AgyAcpProxy helpers for Tern native ACP", () => {
     expect(rewritePromptBlocks([{ type: "text", text: "/skills cook" }], reg).localCommand).toEqual({
       cmd: "skills",
       arg: "cook",
+    });
+
+    expect(rewritePromptBlocks([{ type: "text", text: "/usage" }], reg).localCommand).toEqual({
+      cmd: "usage",
+      arg: "",
+    });
+    expect(rewritePromptBlocks([{ type: "text", text: "/quota" }], reg).localCommand).toEqual({
+      cmd: "usage",
+      arg: "",
     });
 
     const rw1 = rewritePromptBlocks([{ type: "text", text: "/skill:cook --tdd add tests" }], reg);

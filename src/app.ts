@@ -15,6 +15,7 @@ import {
   resolveAcpModelTarget,
   updateAgyCliSettings,
 } from "./acp/agy-settings.ts";
+import { type AgyQuotaSnapshot, fetchAgyUsage } from "./acp/agy-usage.ts";
 import { AcpClient } from "./acp/client.ts";
 import type {
   AcpAvailableCommand,
@@ -70,6 +71,7 @@ import {
   type PickerItemData,
   type PickerScope,
   pickerNodeId,
+  type UsagePanelData,
 } from "./ui/overlays.ts";
 import {
   DEFAULT_HOST_CHIPS,
@@ -173,6 +175,10 @@ export class AgyOmpApp {
   private legacyModels: AcpLegacyModelState | null = null;
   private availableCommands: AcpAvailableCommand[] = [];
   private usage: AcpUsageUpdate | null = null;
+  private quota: AgyQuotaSnapshot | null = null;
+  private quotaLoading = false;
+  private lastQuotaFetchAt = 0;
+  private quotaFetchInFlight: Promise<void> | null = null;
   private sessions: AcpSessionInfo[] = [];
   private workspaceFiles: FileEntry[] = [];
 
@@ -341,6 +347,7 @@ export class AgyOmpApp {
 
       this.emitProgramStatus("idle");
       this.scheduleRender();
+      void this.refreshQuota(false);
 
       if (this.opts.initialPrompt) {
         void this.submitPromptText(this.opts.initialPrompt);
@@ -1480,6 +1487,11 @@ export class AgyOmpApp {
         this.openContextPanel();
         return true;
 
+      case "usage":
+      case "quota":
+        this.openUsagePanel(true);
+        return true;
+
       case "settings":
       case "config":
         this.openConfigPicker();
@@ -1570,6 +1582,7 @@ export class AgyOmpApp {
       this.activePlanItem = null;
       this.emitProgramStatus("done");
       this.scheduleRender();
+      void this.refreshQuota(false);
 
       const next = this.queuedPrompts.shift();
       if (next && !this.disposed) {
@@ -2125,6 +2138,64 @@ export class AgyOmpApp {
     };
     this.syncFocus();
     this.scheduleRender();
+  }
+
+  private buildUsagePanelData(): UsagePanelData {
+    return {
+      snapshot: this.quota,
+      loading: this.quotaLoading,
+      activeModelLabel: this.getModelLabel(),
+      sessionUsage: this.usage,
+      turnCount: this.items.filter((it) => it.kind === "prompt").length,
+      now: Date.now(),
+    };
+  }
+
+  private openUsagePanel(forceRefresh = true): void {
+    this.overlay = { type: "usage", data: this.buildUsagePanelData() };
+    this.syncFocus();
+    this.scheduleRender();
+    void this.refreshQuota(forceRefresh);
+  }
+
+  private async refreshQuota(force = false): Promise<void> {
+    if (this.disposed) return;
+    const now = Date.now();
+    if (!force && this.lastQuotaFetchAt > 0 && now - this.lastQuotaFetchAt < 60_000) {
+      return;
+    }
+    if (this.quotaFetchInFlight) {
+      return this.quotaFetchInFlight;
+    }
+
+    this.quotaLoading = true;
+    if (this.overlay.type === "usage") {
+      this.overlay = { type: "usage", data: this.buildUsagePanelData() };
+      this.scheduleRender();
+    }
+
+    const job = (async () => {
+      try {
+        const snap = await fetchAgyUsage({ binary: this.opts.binary });
+        if (this.disposed) return;
+        this.lastQuotaFetchAt = Date.now();
+        if (snap.groups.length > 0 || !this.quota || this.quota.groups.length === 0) {
+          this.quota = snap;
+        }
+      } finally {
+        this.quotaLoading = false;
+        this.quotaFetchInFlight = null;
+        if (!this.disposed) {
+          if (this.overlay.type === "usage") {
+            this.overlay = { type: "usage", data: this.buildUsagePanelData() };
+          }
+          this.scheduleRender();
+        }
+      }
+    })();
+
+    this.quotaFetchInFlight = job;
+    return job;
   }
 
   private openContextPanel(): void {
@@ -2809,6 +2880,18 @@ export class AgyOmpApp {
       return;
     }
 
+    // 1b2. Quota & Usage Overlay keys
+    if (this.overlay.type === "usage") {
+      if (key.name === "escape") {
+        this.overlay = { type: "none" };
+        this.syncFocus();
+        this.scheduleRender();
+      } else if (key.name === "r" && !key.ctrl && !key.alt && !key.meta) {
+        void this.refreshQuota(true);
+      }
+      return;
+    }
+
     // 1c. Native Prefs Settings keys
     if (this.overlay.type === "prefs") {
       this.handlePrefsKey(this.overlay.state, key);
@@ -2968,6 +3051,10 @@ export class AgyOmpApp {
     }
     if (key.alt && key.name === "i") {
       this.openContextPanel();
+      return;
+    }
+    if (key.alt && key.name === "u") {
+      this.openUsagePanel(true);
       return;
     }
     if (key.ctrl && key.name === "o") {
@@ -3872,6 +3959,12 @@ export class AgyOmpApp {
         case "open-settings":
           this.openConfigPicker();
           break;
+        case "open-usage":
+          this.openUsagePanel(true);
+          break;
+        case "refresh-usage":
+          void this.refreshQuota(true);
+          break;
         case "open-help":
           this.overlay = { type: "help" };
           this.syncFocus();
@@ -4057,6 +4150,7 @@ export class AgyOmpApp {
       isOrchestrator: isOrch,
       orchestratorSummary: orchSummary,
       usage: this.usage,
+      quota: this.quota,
       tokensPerSec: this.tokensPerSec,
       planEntries: this.latestPlanEntries,
       settings: this.settings,

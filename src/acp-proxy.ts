@@ -29,6 +29,7 @@ import {
   resolveAcpModelTarget,
   updateAgyCliSettings,
 } from "./acp/agy-settings.ts";
+import { fetchAgyUsage, formatUsageMarkdown } from "./acp/agy-usage.ts";
 import type {
   AcpAvailableCommand,
   AcpConfigOption,
@@ -148,9 +149,13 @@ export function buildTernAvailableCommands(registry: CommandRegistry): AcpAvaila
       description: "[OMP] Search & list installed skills with ClaudeKit flags and descriptions",
       input: { hint: "[filter]" },
     },
+    {
+      name: "usage",
+      description: "[AGY] Show Google Antigravity 5h & weekly quota usage (live, zero tokens)",
+    },
   ];
 
-  const seen = new Set<string>(["orch", "skills"]);
+  const seen = new Set<string>(["orch", "skills", "usage"]);
   const catTag: Record<string, string> = {
     antigravity: "[AGY]",
     project: "[Project]",
@@ -214,6 +219,9 @@ export function rewritePromptBlocks(
     }
     if (token === "skills") {
       return { blocks, localCommand: { cmd: "skills", arg } };
+    }
+    if (token === "usage" || token === "quota") {
+      return { blocks, localCommand: { cmd: "usage", arg } };
     }
     if (token === "skill" && !arg) {
       return { blocks, localCommand: { cmd: "skills", arg: "" } };
@@ -894,6 +902,10 @@ export class AgyAcpProxy {
   ): Promise<string> {
     if (cmd === "skills") {
       return formatSkillsMarkdown(track.registry, arg);
+    }
+    if (cmd === "usage") {
+      const snapshot = await fetchAgyUsage({ binary: this.agyBinary });
+      return formatUsageMarkdown(snapshot, track.currentModelValue);
     }
 
     // `/orch` command

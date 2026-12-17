@@ -1,3 +1,8 @@
+import {
+  type AgyQuotaSnapshot,
+  formatResetCountdown,
+  selectActiveQuotaGroup,
+} from "../acp/agy-usage.ts";
 import type { AcpAvailableCommand, AcpPermissionOption, AcpUsageUpdate } from "../acp/types.ts";
 import { fuzzyMatch } from "../editor/files.ts";
 import type { CompletionTrigger } from "../editor/state.ts";
@@ -49,6 +54,15 @@ export interface ContextPanelData {
   turnCount: number;
   skillCount: number;
   toolCount: number;
+}
+
+export interface UsagePanelData {
+  snapshot: AgyQuotaSnapshot | null;
+  loading: boolean;
+  activeModelLabel: string;
+  sessionUsage: AcpUsageUpdate | null;
+  turnCount: number;
+  now: number;
 }
 
 export interface PickerItemData {
@@ -148,6 +162,7 @@ export type ActiveOverlay =
   | { type: "picker"; state: ModalPickerState }
   | { type: "prefs"; state: PrefsState }
   | { type: "context"; data: ContextPanelData }
+  | { type: "usage"; data: UsagePanelData }
   | { type: "help" };
 
 export interface LayerContext {
@@ -220,6 +235,8 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
     children.push(buildPrefsNode(ctx.overlay.state, ctx.prefsContext));
   } else if (ctx.overlay.type === "context") {
     children.push(buildContextOverlay(ctx.overlay.data));
+  } else if (ctx.overlay.type === "usage") {
+    children.push(buildUsageOverlay(ctx.overlay.data));
   } else if (ctx.overlay.type === "picker") {
     children.push(buildModalPicker(ctx.overlay.state));
   } else if (ctx.overlay.type === "help") {
@@ -854,6 +871,268 @@ function buildModalPicker(state: ModalPickerState): TspNode {
   };
 }
 
+function buildUsageOverlay(data: UsagePanelData): TspNode {
+  const snap = data.snapshot;
+  const activeGroup = snap ? selectActiveQuotaGroup(snap, data.activeModelLabel) : null;
+  const bodyChildren: TspNode[] = [];
+
+  if (data.loading && (!snap || snap.groups.length === 0)) {
+    bodyChildren.push({
+      id: "layer.usage.body.loading",
+      k: "row",
+      p: { align: "center", gap: "sm", key: "loading" },
+      c: [
+        {
+          id: "layer.usage.body.loading.spin",
+          k: "spinner",
+          p: { key: "spin", label: "Loading Antigravity quota…" },
+        },
+      ],
+    });
+  } else if (snap?.error && snap.groups.length === 0) {
+    bodyChildren.push({
+      id: "layer.usage.body.error",
+      k: "notice",
+      p: {
+        key: "error",
+        tone: "error",
+        title: "Could not load quota usage",
+        body: snap.error,
+      },
+    });
+  } else if (snap && snap.groups.length > 0) {
+    const b5h = activeGroup?.buckets.find((b) => b.window === "5h");
+    const bWeekly = activeGroup?.buckets.find((b) => b.window === "weekly");
+    const ctxUsed = data.sessionUsage && data.sessionUsage.size > 0
+      ? `${Math.min(100, Math.round((Math.max(0, data.sessionUsage.used) / data.sessionUsage.size) * 100))}%`
+      : "—";
+    const ctxSub = data.sessionUsage && data.sessionUsage.size > 0
+      ? `${formatCompact(Math.max(0, data.sessionUsage.used))} / ${formatCompact(data.sessionUsage.size)}`
+      : data.activeModelLabel;
+
+    const statItems: Array<{ label: string; value: string; sub?: string; tone?: string }> = [
+      {
+        label: "5-Hour Left",
+        value: b5h ? `${b5h.remainingPct}%` : "—",
+        ...(b5h
+          ? {
+              sub: formatResetCountdown(b5h.resetTime, data.now)
+                ? `resets in ${formatResetCountdown(b5h.resetTime, data.now)}`
+                : "Full",
+              ...(b5h.remainingPct <= 10 ? { tone: "error" } : b5h.remainingPct <= 25 ? { tone: "warning" } : {}),
+            }
+          : { sub: activeGroup?.name ?? "Antigravity" }),
+      },
+      {
+        label: "Weekly Left",
+        value: bWeekly ? `${bWeekly.remainingPct}%` : "—",
+        ...(bWeekly
+          ? {
+              sub: formatResetCountdown(bWeekly.resetTime, data.now)
+                ? `resets in ${formatResetCountdown(bWeekly.resetTime, data.now)}`
+                : "Full",
+              ...(bWeekly.remainingPct <= 10 ? { tone: "error" } : bWeekly.remainingPct <= 25 ? { tone: "warning" } : {}),
+            }
+          : { sub: activeGroup?.name ?? "Antigravity" }),
+      },
+      {
+        label: "Context Used",
+        value: ctxUsed,
+        sub: ctxSub,
+      },
+      {
+        label: "Turns",
+        value: String(data.turnCount),
+        sub: activeGroup ? activeGroup.name : data.activeModelLabel,
+      },
+    ];
+
+    bodyChildren.push({
+      id: "layer.usage.body.stats",
+      k: "stats",
+      p: { key: "stats", items: statItems },
+    });
+
+    snap.groups.forEach((group, gIdx) => {
+      const isAct = activeGroup?.name === group.name;
+      const cardChildren: TspNode[] = [];
+      if (group.description) {
+        cardChildren.push({
+          id: `layer.usage.body.group.${gIdx}.desc`,
+          k: "text",
+          p: {
+            key: "desc",
+            role: "omp.usage.label",
+            text: group.description,
+            tone: "muted",
+            size: "xs",
+          },
+        });
+      }
+
+      group.buckets.forEach((b, bIdx) => {
+        const reset = formatResetCountdown(b.resetTime, data.now);
+        const resetText = reset ? `Resets in ${reset}` : "Full";
+        const winTitle = b.window === "5h" ? "Five Hour" : b.window === "weekly" ? "Weekly" : b.name;
+        cardChildren.push({
+          id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}`,
+          k: "col",
+          p: { gap: "xs", key: `bucket-${bIdx}`, role: "omp.usage.window" },
+          c: [
+            {
+              id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.head`,
+              k: "row",
+              p: { align: "center", gap: "sm", key: "head" },
+              c: [
+                {
+                  id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.name`,
+                  k: "text",
+                  p: { key: "name", text: winTitle, weight: "medium" },
+                },
+                {
+                  id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.fill`,
+                  k: "spacer",
+                  p: { grow: 1, key: "fill" },
+                },
+                {
+                  id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.reset`,
+                  k: "text",
+                  p: { key: "reset", role: "omp.usage.reset", text: resetText, tone: "muted", size: "xs" },
+                },
+              ],
+            },
+            {
+              id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.meter`,
+              k: "meter",
+              p: {
+                key: "meter",
+                role: "omp.usage.limits",
+                style: "bar",
+                value: b.usedFraction,
+                label: `${b.remainingPct}% left`,
+                thresholds: { warn: 0.75, bad: 0.9 },
+              },
+            },
+          ],
+        });
+      });
+
+      const headRuns: Array<{ t: string; s?: string }> = [{ t: group.name, s: "strong" }];
+      if (isAct) headRuns.push({ t: "  active", s: "accent" });
+
+      bodyChildren.push({
+        id: `layer.usage.body.group.${gIdx}`,
+        k: "card",
+        p: {
+          key: `group-${gIdx}`,
+          role: "omp.usage.provider",
+          head: headRuns,
+        },
+        c: cardChildren,
+      });
+    });
+
+    const updatedStr = new Date(snap.fetchedAt).toTimeString().slice(0, 8);
+    bodyChildren.push({
+      id: "layer.usage.body.meta",
+      k: "text",
+      p: {
+        key: "meta",
+        role: "omp.usage.footnote",
+        text: data.loading ? "Refreshing…" : `Updated ${updatedStr}`,
+        tone: "muted",
+        size: "xs",
+      },
+    });
+  }
+
+  const footChildren: TspNode[] = [
+    {
+      id: "layer.usage.foot.fill",
+      k: "spacer",
+      p: { grow: 1, key: "fill" },
+    },
+    {
+      id: "layer.usage.foot.refresh",
+      k: "row",
+      p: {
+        align: "center",
+        gap: "xs",
+        key: "refresh",
+        role: "omp.btn",
+        title: "Refresh quota  R",
+        actions: { click: "refresh-usage" },
+      },
+      c: [
+        {
+          id: "layer.usage.foot.refresh.label",
+          k: "text",
+          p: { text: "Refresh", key: "label" },
+        },
+        {
+          id: "layer.usage.foot.refresh.keys",
+          k: "kbd",
+          p: { keys: ["r"], key: "keys" },
+        },
+      ],
+    },
+    {
+      id: "layer.usage.foot.close",
+      k: "row",
+      p: {
+        align: "center",
+        gap: "xs",
+        key: "close",
+        role: "omp.btn",
+        title: "Close  escape",
+        tone: "accent",
+        actions: { click: "close-overlay" },
+      },
+      c: [
+        {
+          id: "layer.usage.foot.close.label",
+          k: "text",
+          p: { text: "Close", key: "label" },
+        },
+        {
+          id: "layer.usage.foot.close.keys",
+          k: "kbd",
+          p: { keys: ["escape"], key: "keys" },
+        },
+      ],
+    },
+  ];
+
+  return {
+    id: "layer.usage",
+    k: "overlay",
+    p: {
+      key: "usage",
+      role: "omp.overlay.usage",
+      anchor: "center",
+      size: "md",
+      modal: true,
+      lightDismiss: true,
+      head: "Quota & Usage",
+      foot: "layer.usage.foot",
+    },
+    c: [
+      {
+        id: "layer.usage.body",
+        k: "col",
+        p: { gap: "md", key: "body" },
+        c: bodyChildren,
+      },
+      {
+        id: "layer.usage.foot",
+        k: "row",
+        p: { align: "center", gap: "sm", key: "foot", role: "omp.actions" },
+        c: footChildren,
+      },
+    ],
+  };
+}
+
 function buildContextOverlay(data: ContextPanelData): TspNode {
   const used = data.usage ? Math.max(0, data.usage.used) : 0;
   const size = data.usage ? Math.max(0, data.usage.size) : 0;
@@ -1117,9 +1396,10 @@ function buildHelpOverlay(acpCommands: AcpAvailableCommand[]): TspNode {
     hotkeyRow("8", [{ s: "key", t: "ctrl+t" }], "Show / hide the to-do list"),
     hotkeyRow("9", [{ s: "key", t: "alt+up" }], "Edit the last queued prompt"),
     hotkeyRow("10", [{ s: "key", t: "alt+i" }], "Inspect Context & Session panel"),
-    hotkeyRow("11", [{ s: "key", t: "?" }], "Show these shortcuts (empty prompt)"),
-    hotkeyRow("12", [{ s: "key", t: "ctrl+c" }], "Clear the draft / stop / exit (twice)"),
-    hotkeyRow("13", [{ s: "key", t: "ctrl+d" }], "Exit (empty prompt)"),
+    hotkeyRow("11", [{ s: "key", t: "alt+u" }], "Show Antigravity 5h & weekly quota usage"),
+    hotkeyRow("12", [{ s: "key", t: "?" }], "Show these shortcuts (empty prompt)"),
+    hotkeyRow("13", [{ s: "key", t: "ctrl+c" }], "Clear the draft / stop / exit (twice)"),
+    hotkeyRow("14", [{ s: "key", t: "ctrl+d" }], "Exit (empty prompt)"),
   ];
 
   const sessionCmdRows = [
@@ -1128,15 +1408,16 @@ function buildHelpOverlay(acpCommands: AcpAvailableCommand[]): TspNode {
     cmdRow("2", "/skills", "Browse & invoke skills (/skill:<name>, --flags)"),
     cmdRow("3", "/mode", "Choose the mode"),
     cmdRow("4", "/effort", "Change thinking level"),
-    cmdRow("5", "/context", "Inspect context window, model & session info"),
-    cmdRow("6", "/config", "Change the agent's settings"),
-    cmdRow("7", "/sessions", "Open an earlier session (/resume)"),
-    cmdRow("8", "/new", "Start a new session"),
-    cmdRow("9", "/fork", "Fork this chat into a new session"),
-    cmdRow("10", "/copy", "Copy the last answer"),
-    cmdRow("11", "/clear", "Clear visible transcript"),
-    cmdRow("12", "/help", "Keys and commands"),
-    cmdRow("13", "/quit", "Leave the chat"),
+    cmdRow("5", "/usage", "Show 5-hour & weekly account quota usage"),
+    cmdRow("6", "/context", "Inspect context window, model & session info"),
+    cmdRow("7", "/config", "Change the agent's settings"),
+    cmdRow("8", "/sessions", "Open an earlier session (/resume)"),
+    cmdRow("9", "/new", "Start a new session"),
+    cmdRow("10", "/fork", "Fork this chat into a new session"),
+    cmdRow("11", "/copy", "Copy the last answer"),
+    cmdRow("12", "/clear", "Clear visible transcript"),
+    cmdRow("13", "/help", "Keys and commands"),
+    cmdRow("14", "/quit", "Leave the chat"),
   ];
 
   const groups: TspNode[] = [

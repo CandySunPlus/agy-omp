@@ -62,7 +62,7 @@ What the proxy adds on top of `agy acp`:
 - **Orchestrator config dropdowns** (`Planner`, `Worker / Executor`, and `Presets`) surfaced natively in Tern's ACP UI, synced atomically with `~/.gemini/antigravity-cli/settings.json` with transparent worker reload.
 - **Default model auto-sync** on `session/new`.
 - **Clean `/` autocomplete**: deduplicates `ck:*` / `ck-*` skills, trims multi-line descriptions to single-line hints, adds `--flag` hints, and merges local skills (`~/.omp/agent/skills`, `.claude/skills`, `.agents/skills`).
-- **Zero-token local commands**: `/orch` and `/skills` execute locally in the proxy.
+- **Zero-token local commands**: `/orch`, `/skills`, and `/usage` (live 5h & weekly Antigravity quota table) execute locally in the proxy.
 
 ### 2. Standalone OMP-style TSP UI (`agy-omp`) + Tern Launcher Plugin
 
@@ -90,6 +90,7 @@ You can bind any preferred shortcuts to these commands in **Settings › Keyboar
 | `--<flag>` after slash command | OMP-style flag autocomplete for skills (e.g. `/ck:cook --tdd --fast`, `/ck:plan --hard --html`) |
 | `/mode` or `Alt+M` | Switch/cycle execution mode (`Default`, `Accept edits`, `Auto`, `Plan`) |
 | `/effort` or `Shift+Tab` / `Alt+T` | Cycle or pick thinking / reasoning effort level (`Low`, `Medium`, `High`, `Extra`) |
+| `/usage` (`/quota`) or `Alt+U` | Show live 5-hour & weekly Google Antigravity account quota usage (also shown in composer bar) |
 | `/sessions` (`/resume`) / `/fork` | Browse & resume previous sessions (with folder scope toggle), or fork current conversation |
 | `/new` / `/copy` / `/clear` | Start a new session / Copy last answer (OSC 52) / Clear visible transcript |
 | `/config` (`/settings`) | Open unified settings & ACP config picker (`Ctrl+O` toggles all tool outputs, `Ctrl+T` toggles to-do) |
