@@ -1,6 +1,7 @@
 import { isAbsolute, resolve } from "node:path";
 import type { QueuedMessageMode } from "../acp/agy-settings.ts";
 import type { ProjectMcpMode } from "../acp/omp-settings.ts";
+import type { SubagentView } from "../acp/subagents.ts";
 import type {
   AcpPermissionOption,
   AcpPlanEntry,
@@ -50,6 +51,7 @@ export interface ToolBlock {
   locations: AcpToolCallLocation[];
   rawInput?: unknown;
   rawOutput?: unknown;
+  subagent?: SubagentView;
   approved?: "once" | "session" | "always" | "denied";
   exitCode?: number;
   intent?: string;
@@ -149,6 +151,7 @@ export interface TranscriptContext {
   toast?: ToastData | null;
   supportsJsonKind?: boolean;
   supportsChartKind?: boolean;
+  supportsAgentKind?: boolean;
   now: number;
 }
 
@@ -678,6 +681,7 @@ function buildPlanToolNode(
 export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext): TspNode {
   const locale = localeFromSettings(ctx.settings, ctx.locale);
   const baseId = `main.tool:${tool.toolCallId}`;
+  if (tool.subagent) return buildTaskNode(baseId, tool, tool.subagent, ctx, locale);
   const mapped = mapToolPresentation(tool, ctx.cwd, locale);
   const tspStatus = mapToolStatus(tool.status);
   const exitCode = extractToolExitCode(tool);
@@ -824,6 +828,129 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext): TspNode 
       ...approvalProps,
     },
     ...(bodyChildren.length > 0 ? { c: bodyChildren } : {}),
+  };
+}
+
+const AGENT_STATUS = {
+  delegated: "pending",
+  running: "running",
+  reported: "done",
+  idle: "idle",
+  stopped: "aborted",
+  failed: "failed",
+};
+const TASK_STATUS = {
+  running: "running",
+  reported: "done",
+  idle: "done",
+  stopped: "cancelled",
+  failed: "error",
+};
+
+// The ACP invocation can finish before its child starts. Only a failed or
+// cancelled invocation overrides the child's independently observed state.
+function buildTaskNode(
+  baseId: string,
+  tool: ToolBlock,
+  agent: SubagentView,
+  ctx: TranscriptContext,
+  locale: Locale,
+): TspNode {
+  const state = tool.status === "failed" || tool.approved === "denied"
+    ? "failed"
+    : tool.status === "cancelled" ? "stopped" : agent.state;
+  const label = t(locale, `subagent.${state}`);
+  const age = state === "running" && agent.startedAt !== undefined
+    ? Math.max(0, ctx.now - agent.startedAt) : undefined;
+  const took = state !== "running" && agent.startedAt !== undefined && agent.endedAt !== undefined
+    ? Math.max(0, agent.endedAt - agent.startedAt) : undefined;
+  const tokens = agent.inputTokens + agent.outputTokens;
+  const brief = agent.prompt?.replace(/^Complete assignment thoroughly:\s*/i, "").replace(/\s+/g, " ").trim();
+  const summary = brief && brief.length > 160 ? `${brief.slice(0, 159)}…` : brief;
+  const assignment = agent.prompt
+    ? { k: "md", p: { role: "omp.task.assignment", text: agent.prompt } }
+    : undefined;
+  const children: TspNode[] = [];
+  if (assignment) children.push({ id: `${baseId}.assignment`, ...assignment });
+  if (agent.activities.length) {
+    children.push({
+      id: `${baseId}.activity`,
+      k: "text",
+      p: {
+        key: "activity",
+        wrap: "word",
+        spans: [{ s: "muted", t: agent.activities.join("\n") }],
+      },
+    });
+  }
+  if (agent.result) {
+    children.push({
+      id: `${baseId}.output`,
+      k: "md",
+      p: {
+        key: "output",
+        role: "omp.task.output",
+        text: agent.result,
+        ...(state === "failed" ? { tone: "error" } : {}),
+      },
+    });
+  }
+  const usage = tokens ? t(locale, "subagent.tokens", { input: agent.inputTokens, output: agent.outputTokens }) : "";
+  if (usage) {
+    children.push({
+      id: `${baseId}.stats`,
+      k: "text",
+      p: { key: "stats", role: "omp.tool.stats", spans: [{ s: "muted", t: usage }] },
+    });
+  }
+  const common = {
+    key: `tool:${tool.toolCallId}`,
+    at: agent.startedAt ?? tool.startedAt,
+    collapsible: children.length > 0,
+    collapsed: !ctx.toolsExpandedAll,
+    ...(assignment ? { hovercard: assignment } : {}),
+  };
+  // Only tool nodes have Tern's permission controls and approval receipts.
+  if (ctx.supportsAgentKind && !tool.pendingApproval && !tool.approved) {
+    return {
+      id: baseId,
+      k: "agent",
+      p: {
+        ...common,
+        name: agent.role,
+        status: AGENT_STATUS[state],
+        ...(summary ? { task: summary } : {}),
+        ...(agent.model ? { model: agent.model } : {}),
+        badges: [{ text: label }],
+        stats: {
+          ...(tokens ? { tokens } : {}),
+          ...(age !== undefined ? { age } : {}),
+          ...(took !== undefined ? { took } : {}),
+        },
+      },
+      c: children,
+    };
+  }
+  return {
+    id: baseId,
+    k: "tool",
+    p: {
+      ...common,
+      name: "task",
+      role: "omp.tool.task",
+      title: t(locale, "transcript.tool.agent"),
+      target: summary ? `${agent.role}: ${summary}` : agent.role,
+      targetKind: "text",
+      frame: "card",
+      preview: "none",
+      status: state === "delegated" ? mapToolStatus(tool.status) : TASK_STATUS[state],
+      meta: [agent.model, label, usage].filter(Boolean),
+      ...(age !== undefined ? { age } : {}),
+      ...(took !== undefined ? { took } : {}),
+      ...(tool.approved ? { approved: tool.approved } : {}),
+      ...(tool.pendingApproval ? buildInlineApprovalProps(tool.pendingApproval, locale) : {}),
+    },
+    c: children,
   };
 }
 

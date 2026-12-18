@@ -36,7 +36,7 @@ const EXPLORATION_NAMES: Record<string, true> = {
 function exploration(item: TranscriptItem | undefined): ToolBlock | undefined {
   if (item?.kind !== "tool") return;
   const tool = item.data;
-  if (tool.status !== "completed" || tool.pendingApproval || tool.approved === "denied") return;
+  if (tool.status !== "completed" || tool.subagent || tool.pendingApproval || tool.approved === "denied") return;
   if (tool.kind !== "read" && tool.kind !== "search") {
     if (tool.kind !== "other" || !Object.hasOwn(EXPLORATION_NAMES, tool.name.toLowerCase())) return;
   }

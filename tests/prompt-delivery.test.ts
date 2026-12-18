@@ -226,6 +226,29 @@ test("only new, capable ACP sessions receive guidance; user turns and replay sta
 });
 
 describe("agy task progress", () => {
+  test("late delegations cannot enter another session and cancelled children do not appear completed", async () => {
+    const { internal, promptCalls } = createHarness();
+    internal.editor.setText("Delegate", 8);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    const call = {
+      sessionUpdate: "tool_call", name: "invoke_subagent", title: "Run invoke_subagent",
+      toolCallId: "call_1", status: "in_progress", rawInput: { Role: "Reviewer", Prompt: "Check tax" },
+    } as const;
+    internal.handleSessionUpdate("old", { ...call, toolCallId: "other" });
+    internal.handleSessionUpdate("sess-1", call);
+    internal.handleSessionUpdate("sess-1", {
+      sessionUpdate: "tool_call_update", toolCallId: "call_1", status: "completed",
+    });
+    const tasks = internal.items.filter(i => i.kind === "tool");
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]?.data.subagent).toMatchObject({ state: "delegated", role: "Reviewer", prompt: "Check tax" });
+    internal.handleKey(keyEvt("escape"));
+    promptCalls[0]!.resolve({ stopReason: "cancelled" });
+    await flushMicrotasks();
+    expect(tasks[0]?.data.subagent?.state).toBe("stopped");
+    expect(internal.buildRegions().main.c?.find(n => n.k === "agent")?.p?.status).toBe("aborted");
+  });
   test("live updates and completed replay snapshots share one checklist per turn", () => {
     const { internal } = createHarness({ showTodoHud: true });
     const send = (update: AcpSessionUpdate) => internal.handleSessionUpdate("sess-1", update);

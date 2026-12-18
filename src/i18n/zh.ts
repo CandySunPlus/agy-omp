@@ -67,6 +67,15 @@ export const zh: Record<EnMessageKey, string> = {
   "transcript.tool.agent": "代理",
   "transcript.tool.todo": "待办",
   "transcript.tool.generic": "工具",
+  "subagent.delegated": "已委派",
+  "subagent.running": "运行中",
+  "subagent.reported": "已汇报",
+  "subagent.idle": "空闲",
+  "subagent.stopped": "已停止",
+  "subagent.failed": "失败",
+  "subagent.tokens": "输入 {input} · 输出 {output} tokens",
+  "subagent.hud": "子代理 · {count} 个运行中",
+  "subagent.more": " · 另有 {count} 个",
 
   // Approvals
   "approval.allowThisAction": "允许此操作？",

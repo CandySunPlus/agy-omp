@@ -63,6 +63,15 @@ export const en = {
   "transcript.tool.agent": "Agent",
   "transcript.tool.todo": "Todo",
   "transcript.tool.generic": "Tool",
+  "subagent.delegated": "Delegated",
+  "subagent.running": "Running",
+  "subagent.reported": "Reported",
+  "subagent.idle": "Idle",
+  "subagent.stopped": "Stopped",
+  "subagent.failed": "Failed",
+  "subagent.tokens": "{input} input · {output} output tokens",
+  "subagent.hud": "Subagents · {count} running",
+  "subagent.more": " · {count} more",
 
   // Approvals
   "approval.allowThisAction": "Allow this action?",

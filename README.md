@@ -145,6 +145,8 @@ On agents supporting system prompt append, new sessions in both clients ask for 
 
 In `agy-omp`, Tern folds thoughts with tool work, leaving progress messages visible. Three or more consecutive successful reads or searches share an expandable summary. Tern renders Mermaid, static SVG, callouts, tabs and columns in Markdown. On hosts supporting charts, short two-column comparisons (category and numeric value, consistent units) also get a bar chart after streaming finishes.
 
+When agy delegates work, `agy-omp` shows running agents above the composer. Expand a task card (`Ctrl+O` for all) for the assignment, recent tool activity, model, token counts and replies. This also works on resume. Details come from read-only local agy records for the current session; without them the card shows the delegation only. A returned message is not proof that the task succeeded.
+
 ## Slash Commands & Shortcuts (`agy-omp`)
 
 | Command / Key | Action |

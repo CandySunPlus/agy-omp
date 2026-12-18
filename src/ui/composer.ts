@@ -1,4 +1,5 @@
 import { type AgyQuotaSnapshot, formatQuotaSummarySeg, formatResetCountdown, selectActiveQuotaGroup } from "../acp/agy-usage.ts";
+import type { SubagentView } from "../acp/subagents.ts";
 import type { AcpPermissionOption, AcpPlanEntry, AcpUsageUpdate } from "../acp/types.ts";
 import { type AttachedImage, formatImageMeta, type PastedTextChip } from "../editor/clipboard.ts";
 import { type DetectedSecret, maskSecretPreview } from "../editor/secrets.ts";
@@ -159,6 +160,7 @@ export interface ComposerContext {
   dockApproval?: DockApprovalData | null;
   secretPaste?: SecretPastePromptData | null;
   planEntries?: AcpPlanEntry[];
+  subagents?: readonly SubagentView[];
   settings: UiSettings;
   locale?: Locale;
   now: number;
@@ -369,6 +371,10 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       },
       c: queueItems,
     });
+  }
+
+  if (ctx.subagents?.length) {
+    dockChildren.push(buildSubagentHud(ctx.subagents, locale));
   }
 
   // 2b. Todo HUD pill (`dock.todo` -> `checklist` in `hud` mode)
@@ -896,6 +902,49 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     k: "col",
     p: { transition: "layout" },
     c: dockChildren,
+  };
+}
+
+function buildSubagentHud(agents: readonly SubagentView[], locale: Locale): TspNode {
+  const visible = Math.min(3, agents.length);
+  const rows: TspNode[] = [
+    {
+      id: "dock.subagents.head",
+      k: "text",
+      p: {
+        key: "head",
+        spans: [
+          { s: "accent", t: t(locale, "subagent.hud", { count: agents.length }) },
+          ...(agents.length > visible
+            ? [{ s: "muted", t: t(locale, "subagent.more", { count: agents.length - visible }) }]
+            : []),
+        ],
+      },
+    },
+  ];
+  for (let i = 0; i < visible; i++) {
+    const agent = agents[i]!;
+    const detail = agent.activities.at(-1) || agent.prompt?.slice(0, 160);
+    rows.push({
+      id: `dock.subagents.${i}`,
+      k: "text",
+      p: {
+        key: String(i),
+        wrap: "none",
+        truncate: "end",
+        spans: [
+          { s: "accent", t: agent.role },
+          ...(agent.model ? [{ s: "muted", t: ` · ${agent.model}` }] : []),
+          ...(detail ? [{ t: ` · ${detail.replace(/\s+/g, " ").trim()}` }] : []),
+        ],
+      },
+    });
+  }
+  return {
+    id: "dock.subagents",
+    k: "col",
+    p: { key: "subagents", role: "omp.hud.subagents", chatPart: "hud" },
+    c: rows,
   };
 }
 

@@ -53,6 +53,7 @@ import {
   writePaneRecoveryState,
 } from "./acp/pane-state.ts";
 import { readAgySteps } from "./acp/agy-steps.ts";
+import { SubagentTracker } from "./acp/subagents.ts";
 import { AcpClient } from "./acp/client.ts";
 import type {
   AcpAvailableCommand,
@@ -544,6 +545,8 @@ export class AgyOmpApp {
   private activeTextItem: Extract<TranscriptItem, { kind: "reply" }> | null = null;
   private activePlanItem: Extract<TranscriptItem, { kind: "plan" }> | null = null;
   private toolsByCallId = new Map<string, ToolBlock>();
+  private subagents?: SubagentTracker;
+  private loadingSessionId?: string;
   private pendingSteps = new Map<string, AcpToolCallData>();
   private latestPlanEntries: AcpPlanEntry[] = [];
   private toolsExpandedAll = false;
@@ -688,6 +691,7 @@ export class AgyOmpApp {
         if (!this.disposed) {
           this.connecting = false;
           this.inFlightPrompts.clear();
+          this.stopSubagents(true);
           this.turnCancelled = false;
           this.queuedPrompts = [];
           this.connectionError = this.t("notice.disconnected.body", {
@@ -919,6 +923,7 @@ export class AgyOmpApp {
   shutdown(keepTranscript = false, options: ShutdownOptions = {}): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.stopSubagents();
     this.clearSplashTimers();
     this.splashActive = false;
     this.splashExiting = false;
@@ -1166,7 +1171,13 @@ export class AgyOmpApp {
     });
   }
 
+  private stopSubagents(interrupted = false): void {
+    this.subagents?.dispose(interrupted);
+    this.subagents = undefined;
+  }
+
   private applySessionState(res: AcpNewSessionResult): void {
+    if (this.subagents && this.subagents.parent !== res.sessionId) this.stopSubagents();
     this.sessionId = res.sessionId;
     if (res.modes !== undefined) this.modes = res.modes;
     if (res.models !== undefined) this.legacyModels = res.models;
@@ -1641,7 +1652,7 @@ export class AgyOmpApp {
     this.activeTextItem = null;
   }
 
-  private handleSessionUpdate(_sessionId: string, update: AcpSessionUpdate): void {
+  private handleSessionUpdate(sessionId: string, update: AcpSessionUpdate): void {
     const now = Date.now();
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
       const id = update.toolCallId;
@@ -1784,7 +1795,14 @@ export class AgyOmpApp {
             title: update.title,
           });
         }
-        this.upsertToolCall(update, now);
+        // During session/load, replay arrives before applySessionState.
+        const expectedSession = this.loadingSessionId ?? this.sessionId;
+        if (expectedSession && sessionId !== expectedSession) return;
+        const tool = this.upsertToolCall(update, now);
+        if (tool.name === "invoke_subagent" || tool.title === "Run invoke_subagent") {
+          this.subagents ??= new SubagentTracker(sessionId, undefined, () => this.scheduleRender());
+          if (this.subagents.parent === sessionId) tool.subagent = this.subagents.track(update);
+        }
         break;
       }
 
@@ -1933,7 +1951,7 @@ export class AgyOmpApp {
     this.scheduleRender();
   }
 
-  private upsertToolCall(data: AcpToolCallData, now: number): void {
+  private upsertToolCall(data: AcpToolCallData, now: number): ToolBlock {
     this.finishOpenThoughts();
     this.finishOpenText();
 
@@ -2012,6 +2030,7 @@ export class AgyOmpApp {
         ? { kind: "raw", text: tool.title }
         : { kind: "key", key: "common.runningTool" };
     }
+    return tool;
   }
 
   private handlePermissionRequest(
@@ -2724,6 +2743,7 @@ export class AgyOmpApp {
         this.activePlanItem = null;
         this.latestPlanEntries = [];
         this.toolsByCallId.clear();
+        this.stopSubagents();
         this.pendingSteps.clear();
         this.compactionSummaryNoticeId = null;
         this.lastAssistantText = "";
@@ -2877,6 +2897,7 @@ export class AgyOmpApp {
       const isLastInFlight =
         this.inFlightPrompts.size === 1 && this.inFlightPrompts.has(promptId);
       if (isLastInFlight) {
+        if (res.stopReason === "cancelled") this.turnCancelled = true;
         this.finishOpenThoughts();
         const finishedText = this.activeTextItem as Extract<TranscriptItem, { kind: "reply" }> | null;
         if (finishedText) {
@@ -2931,6 +2952,7 @@ export class AgyOmpApp {
       this.inFlightPrompts.delete(promptId);
       if (this.inFlightPrompts.size === 0) {
         const wasCancelled = this.turnCancelled;
+        if (wasCancelled) this.stopSubagents(true);
         this.turnCancelled = false;
         this.turnStartedAt = null;
         this.tokensPerSec = 0;
@@ -3086,6 +3108,7 @@ export class AgyOmpApp {
     this.activePlanItem = null;
     this.latestPlanEntries = [];
     this.toolsByCallId.clear();
+    this.stopSubagents();
     this.pendingSteps.clear();
     this.compactionSummaryNoticeId = null;
     this.lastAssistantText = "";
@@ -3095,6 +3118,7 @@ export class AgyOmpApp {
 
     try {
       const mcp = this.refreshMcpInventory();
+      this.loadingSessionId = sessionId;
       const res = await this.acp.loadSession(sessionId, this.opts.cwd, mcp.acpServers);
       this.applySessionState(res);
       this.sessionHasTurns = true;
@@ -3109,7 +3133,10 @@ export class AgyOmpApp {
       this.finishOpenText();
       this.showToast("info", this.t("toast.sessionResumed"), sessionId);
     } catch (err) {
+      this.stopSubagents();
       this.addNotice("error", this.t("notice.resumeFailed"), String(err));
+    } finally {
+      this.loadingSessionId = undefined;
     }
     this.syncFocus();
     this.scheduleRender();
@@ -7805,7 +7832,9 @@ export class AgyOmpApp {
           const st = item.data.status;
           if (
             (st === "completed" || st === "failed" || st === "cancelled") &&
-            !item.data.pendingApproval
+            !item.data.pendingApproval &&
+            item.data.subagent?.state !== "running" &&
+            item.data.subagent?.state !== "delegated"
           ) {
             settleIds.add(`main.tool:${item.data.toolCallId}`);
           }
@@ -7957,6 +7986,7 @@ export class AgyOmpApp {
       toast: this.toast,
       supportsJsonKind: this.tsp.hasKind("json"),
       supportsChartKind: this.tsp.hasKind("chart"),
+      supportsAgentKind: this.tsp.hasKind("agent"),
       now,
     });
 
@@ -8010,6 +8040,7 @@ export class AgyOmpApp {
           }
         : null,
       planEntries: this.latestPlanEntries,
+      subagents: this.subagents?.running,
       settings: this.settings,
       locale,
       now,

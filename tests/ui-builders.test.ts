@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { SubagentView } from "../src/acp/subagents.ts";
 import { detectSecretsInText } from "../src/editor/secrets.ts";
 import { buildDockRegion, DRAFT_EDITOR_ID } from "../src/ui/composer.ts";
 import {
@@ -10,7 +11,7 @@ import {
   computeGhostText,
   computeInlineArgHint,
 } from "../src/ui/overlays.ts";
-import { buildMainRegion, type TranscriptItem, type UiSettings } from "../src/ui/transcript.ts";
+import { buildMainRegion, buildToolNode, type ToolBlock, type TranscriptItem, type UiSettings } from "../src/ui/transcript.ts";
 import { AGY_OMP_VERSION } from "../src/version.ts";
 
 const SETTINGS: UiSettings = {
@@ -300,6 +301,139 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(kids[8]?.p?.role).toBe("omp.notice.agent");
     expect(kids[9]?.k).toBe("row");
     expect(kids[9]?.p?.role).toBe("omp.notice.info");
+  });
+
+  test("tracks child state independently of completed ACP delegation and preserves approval controls", () => {
+    const agent: SubagentView = {
+      id: "tc-1",
+      role: "Reviewer",
+      model: "Neon",
+      prompt: "Check totals\nand tax",
+      state: "running",
+      startedAt: 1500,
+      inputTokens: 40,
+      outputTokens: 8,
+      activities: ["Read orders", "Search VAT"],
+    };
+    const tool: ToolBlock = {
+      id: "t1",
+      toolCallId: agent.id,
+      name: "invoke_subagent",
+      kind: "other",
+      title: "Invoke",
+      status: "completed",
+      startedAt: 1000,
+      endedAt: 1100,
+      subagent: agent,
+      content: [],
+      locations: [],
+      rawOutput: { thought: "private reasoning" },
+    };
+    const ctx = {
+      agentName: "agy",
+      agentVersion: "1",
+      modelLabel: "Neon",
+      modeLabel: "Default",
+      effortLabel: null,
+      connecting: false,
+      connectionError: null,
+      cwd: "/work",
+      settings: SETTINGS,
+      now: 3000,
+      items: [],
+      supportsAgentKind: true,
+    };
+    const live = buildToolNode(tool, ctx);
+    expect(live.k).toBe("agent");
+    expect(live.p).toMatchObject({
+      name: "Reviewer",
+      model: "Neon",
+      status: "running",
+      collapsed: true,
+      task: "Check totals and tax",
+      stats: { tokens: 48, age: 1500 },
+    });
+    expect(live.p?.stats).not.toHaveProperty("done");
+    expect(live.p?.stats).not.toHaveProperty("took");
+    expect(live.c?.find((n) => n.p?.role === "omp.task.assignment")?.p?.text).toBe(agent.prompt);
+    expect(live.c?.find((n) => n.p?.key === "activity")?.p?.spans).toEqual([
+      { s: "muted", t: "Read orders\nSearch VAT" },
+    ]);
+    expect(JSON.stringify(live)).not.toContain("private reasoning");
+
+    const report = { ...agent, state: "reported" as const, endedAt: 2500, result: "Tax matches" };
+    const completed = buildToolNode({ ...tool, subagent: report }, { ...ctx, toolsExpandedAll: true });
+    expect(completed.p).toMatchObject({ status: "done", collapsed: false, stats: { took: 1000 } });
+    expect(completed.c?.find((n) => n.p?.role === "omp.task.output")?.p?.text).toBe(report.result);
+    const fallback = buildToolNode({ ...tool, subagent: report }, { ...ctx, supportsAgentKind: false });
+    expect(fallback.k).toBe("tool");
+    expect(fallback.p).toMatchObject({ status: "done", took: 1000 });
+    expect(fallback.c).toEqual(completed.c);
+    expect(JSON.stringify(fallback)).not.toContain("private reasoning");
+
+    const delegated = buildToolNode({ ...tool, subagent: { ...agent, state: "delegated" } }, ctx);
+    expect(delegated.p).toMatchObject({ status: "pending", badges: [{ text: "Delegated" }] });
+    expect(delegated.p?.stats).not.toHaveProperty("took");
+    expect(buildToolNode({ ...tool, status: "failed" }, ctx).p?.status).toBe("failed");
+    expect(buildToolNode({ ...tool, status: "cancelled" }, ctx).p?.status).toBe("aborted");
+    const pending = buildToolNode({
+      ...tool,
+      pendingApproval: {
+        title: "Allow review?",
+        options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }],
+        selectedOptionId: "yes",
+      },
+    }, ctx);
+    expect(pending.k).toBe("tool");
+    expect(pending.p).toMatchObject({ status: "ask", collapsed: false, ask: { text: "Allow review?" } });
+    expect(buildToolNode({ ...tool, approved: "denied" }, ctx).p).toMatchObject({
+      status: "error",
+      approved: "denied",
+    });
+  });
+
+  test("shows a bounded localized background HUD with only the latest child activity", () => {
+    const subagents: SubagentView[] = ["Review", "Check", "Audit", "Explore"].map((role) => ({
+      role,
+      id: `tc-${role}`,
+      state: "running",
+      activities: ["Read files", "Check totals"],
+      inputTokens: 0,
+      outputTokens: 0,
+    }));
+    const dock = buildDockRegion({
+      subagents,
+      draftText: "",
+      cursor: 0,
+      decor: [],
+      busy: false,
+      connecting: false,
+      workingLabel: "",
+      turnStartedAt: null,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Neon",
+      modeLabel: "Default",
+      effortLevel: null,
+      hasModeOption: false,
+      hasEffortOption: false,
+      usage: null,
+      tokensPerSec: 0,
+      settings: SETTINGS,
+      locale: "zh",
+      now: 5000,
+    });
+    const hud = dock.c?.find((n) => n.p?.role === "omp.hud.subagents");
+    expect(hud?.c?.[0]?.p?.spans).toEqual([
+      { s: "accent", t: "子代理 · 4 个运行中" },
+      { s: "muted", t: " · 另有 1 个" },
+    ]);
+    const display = JSON.stringify(hud);
+    expect(display).toContain("Review");
+    expect(display).toContain("Check totals");
+    expect(display).not.toContain("Read files");
+    expect(display).not.toContain("Explore");
   });
 
   test("renders dock HUD, queue, context meter, composer editor, and bar with Orchestrator seg", () => {
