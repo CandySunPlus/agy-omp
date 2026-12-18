@@ -467,6 +467,22 @@ export const AGY_OMP_SURFACE_CSS = `
 .sf-card[data-role='omp.welcome'] [data-role='omp.welcome.wordmark'] {
   letter-spacing: -0.02em;
 }
+/* Meter labels sit above the card, outside its layout box. */
+.sf + .sf.sf-col[data-role='omp.editor']:has(> .sf-meter) {
+  margin-top: 10px;
+}
+.sf.sf-col[data-id='dock.composer'][data-role='omp.editor']:is(.sf-folded *) {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  min-height: 0;
+  gap: 0;
+  justify-content: center;
+}
+.sf.sf-row[data-id='dock.composer.bar'][data-role='omp.composer.bar']:is(.sf-folded *) {
+  margin-top: 0;
+  margin-bottom: 0;
+  align-items: center;
+}
 [data-id='dock.composer.bar.extras.orch'] {
   color: var(--omp-statusLineModel, var(--accent-ink));
 }

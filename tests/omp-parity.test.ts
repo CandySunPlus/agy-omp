@@ -240,6 +240,7 @@ describe("scanDirectoryAssets on real agy-omp workspace", () => {
       "extras",
       "fold-row",
       "model",
+      "usage",
     ]);
     expect(inv.features).toEqual([
       "annotate",
