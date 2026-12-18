@@ -444,7 +444,7 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
       permission: null,
     });
     expect(compLayer.c?.[0]?.p?.placeholder).toBe("筛选参数…");
-    expect((compLayer.c?.[0]?.p?.items as Array<{ badges?: Array<{ text: string }> }>)[0]?.badges).toEqual([
+    expect((compLayer.c?.[0]?.p?.items as Array<{ badges?: Array<{ text: string; tone?: string }> }>)[0]?.badges).toEqual([
       { text: "推荐", tone: "accent" },
     ]);
   });
