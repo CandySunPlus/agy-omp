@@ -39,11 +39,13 @@ export interface UpdateCheckResult {
   source: "github-api" | "github-redirect" | "explicit-tag";
 }
 
+export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
 export interface CheckUpdateOptions {
   currentVersion?: string;
   repo?: string;
   targetVersion?: string;
-  fetchImpl?: typeof fetch;
+  fetchImpl?: FetchLike;
   timeoutMs?: number;
 }
 
@@ -77,7 +79,7 @@ export interface PerformUpdateOptions {
   platform?: NodeJS.Platform;
   env?: Record<string, string | undefined>;
   homeDir?: string;
-  fetchImpl?: typeof fetch;
+  fetchImpl?: FetchLike;
   spawnImpl?: SpawnSyncLike;
   timeoutMs?: number;
   onStage?: (stage: UpdateStage) => void;
@@ -359,7 +361,7 @@ export function detectInstallContext(opts?: {
 }
 
 async function fetchWithTimeout(
-  fetchImpl: typeof fetch,
+  fetchImpl: FetchLike,
   url: string,
   init: RequestInit,
   timeoutMs: number,
@@ -570,7 +572,7 @@ function readInstalledManifest(installDir: string): { version?: string; tag?: st
 }
 
 async function downloadBinaryFile(
-  fetchImpl: typeof fetch,
+  fetchImpl: FetchLike,
   url: string,
   destPath: string,
   timeoutMs: number,

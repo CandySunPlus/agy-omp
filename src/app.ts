@@ -683,7 +683,7 @@ export class AgyOmpApp {
         },
         onNoTsp: () => this.handleNoTsp(),
       },
-      { app: "agy", ver: "0.1.0" },
+      { app: "agy", ver: AGY_OMP_VERSION },
     );
 
     this.acp = new AcpClient({

@@ -138,10 +138,10 @@ describe("i18n catalogs & locale resolution", () => {
     ).toBe("zh");
 
     expect(resolveTernLocaleStatePath({ XDG_STATE_HOME: "/tmp/custom-state" }, "/home/u")).toBe(
-      "/tmp/custom-state/agy-omp/tern-locale.json",
+      join("/tmp/custom-state", "agy-omp", "tern-locale.json"),
     );
     expect(resolveTernLocaleStatePath({}, "/home/u")).toBe(
-      "/home/u/.local/state/agy-omp/tern-locale.json",
+      join("/home/u", ".local", "state", "agy-omp", "tern-locale.json"),
     );
 
     const tmpStateDir = mkdtempSync(join(tmpdir(), "agy-omp-locale-"));

@@ -484,7 +484,9 @@ describe("project-mcp JSONC, discovery, normalization & trust", () => {
     expect(afterDisable.customRootField).toBe(true);
     expect(afterDisable.mcpServers.fs.timeoutSeconds).toBe(30);
     expect(afterDisable.mcpServers.fs.disabled).toBe(true);
-    expect(statSync(projFile).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(statSync(projFile).mode & 0o777).toBe(0o600);
+    }
 
     const enableRes = toggleMcpServerDisabled({
       serverName: "fs",

@@ -326,7 +326,7 @@ json_escape() {
   while [ "$i" -lt "$len" ]; do
     ch="${val:$i:1}"
     case "$ch" in
-      '\') out="${out}\\\\" ;;
+      \\) out="${out}\\\\" ;;
       '"') out="${out}\\\"" ;;
       *) out="${out}${ch}" ;;
     esac
@@ -656,7 +656,7 @@ main() {
   mkdir -p "$install_dir"
 
   if [ "$plugin_only" != "1" ]; then
-    rm -rf "$install_dir/bin"
+    rm -rf "${install_dir:?}/bin"
     mkdir -p "$install_dir/bin" "$bin_dir"
     cp "$pkg_root/bin/agy-omp.js" "$install_dir/bin/agy-omp.js"
     cp "$pkg_root/bin/agy-acp-omp.js" "$install_dir/bin/agy-acp-omp.js"

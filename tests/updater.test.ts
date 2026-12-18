@@ -14,6 +14,7 @@ import {
   checkForUpdate,
   compareSemver,
   detectInstallContext,
+  type FetchLike,
   parseSemver,
   parseSha256Sums,
   parseUpdateArgs,
@@ -198,7 +199,7 @@ describe("parseUpdateArgs & detectInstallContext", () => {
 
 describe("checkForUpdate", () => {
   test("detects update_available, up_to_date, and ahead from GitHub API", async () => {
-    const apiFetch: typeof fetch = async () =>
+    const apiFetch: FetchLike = async () =>
       new Response(
         JSON.stringify({
           tag_name: "v0.3.0",
@@ -223,7 +224,7 @@ describe("checkForUpdate", () => {
   });
 
   test("falls back to GitHub HTML redirect when API returns 403 rate limit", async () => {
-    const fallbackFetch: typeof fetch = async (input) => {
+    const fallbackFetch: FetchLike = async (input) => {
       const url = String(input);
       if (url.includes("api.github.com")) {
         return new Response("rate limited", { status: 403 });
@@ -243,12 +244,12 @@ describe("checkForUpdate", () => {
   });
 
   test("throws clear error on 404 and handles explicit targetVersion", async () => {
-    const notFoundFetch: typeof fetch = async () => new Response("Not Found", { status: 404 });
+    const notFoundFetch: FetchLike = async () => new Response("Not Found", { status: 404 });
     await expect(
       checkForUpdate({ currentVersion: "0.1.0", fetchImpl: notFoundFetch }),
     ).rejects.toThrow(/No published GitHub releases/i);
 
-    const explicitFetch: typeof fetch = async () =>
+    const explicitFetch: FetchLike = async () =>
       new Response(
         JSON.stringify({
           tag_name: "v0.1.5",
@@ -270,7 +271,7 @@ describe("checkForUpdate", () => {
 
 describe("performUpdate", () => {
   test("supports checkOnly, up_to_date skip, source_checkout guard, and SHA-256 verification", async () => {
-    const apiFetch: typeof fetch = async () =>
+    const apiFetch: FetchLike = async () =>
       new Response(
         JSON.stringify({
           tag_name: "v0.2.0",
@@ -310,7 +311,7 @@ describe("performUpdate", () => {
 
     // Verify SHA-256 mismatch aborts before running installer
     let spawnCalled = false;
-    const tamperedFetch: typeof fetch = async (input) => {
+    const tamperedFetch: FetchLike = async (input) => {
       const url = String(input);
       if (url.includes("api.github.com")) {
         return new Response(
@@ -383,7 +384,7 @@ describe("performUpdate", () => {
       const shBytes = readFileSync(join(builtDir, "install.sh"));
       const sumsBytes = readFileSync(join(builtDir, "SHA256SUMS.txt"));
 
-      const mockFetch: typeof fetch = async (input) => {
+      const mockFetch: FetchLike = async (input) => {
         const url = String(input);
         if (url === "https://api.github.com/repos/CandySunPlus/agy-omp/releases/latest") {
           return new Response(
