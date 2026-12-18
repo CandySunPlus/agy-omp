@@ -1,4 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AgyOmpApp } from "../src/app.ts";
+import type { SurfaceRegions, TspEvent, TspNode, TspOp } from "../src/tsp/types.ts";
 import {
   buildPrefsNode,
   buildPrefsPages,
@@ -9,6 +14,8 @@ import {
   getVisiblePrefsRows,
   getVisiblePrefsSections,
   PREFS_NODE_ID,
+  PREFS_SEARCH_INPUT_ID,
+  PREFS_SEARCH_ROLE,
   type PrefsBuildContext,
   type PrefsState,
 } from "../src/ui/prefs.ts";
@@ -175,11 +182,53 @@ describe("Native OMP Prefs Builder", () => {
     const node = buildPrefsNode(sessionState, ctx);
     expect(node.id).toBe(PREFS_NODE_ID);
     expect(node.k).toBe("prefs");
+    expect(node.p?.key).toBeUndefined();
+    expect(node.p?.cursor).toBeUndefined();
+    expect(node.p?.query).toBeUndefined();
+    expect(node.p?.lead).toBeString();
     expect(node.p?.title).toBe("Antigravity Settings");
     expect(node.p?.page).toBe("session");
-    expect(node.p?.cursor).toBe(1);
     expect(node.p?.focus).toBe("sections");
     expect(node.p?.editing).toEqual({ row: "ui:permissionStyle" });
+    expect(node.c).toBeUndefined();
+
+    const idleNode = buildPrefsNode(
+      { page: "session", query: "", cursor: 0, focus: null },
+      ctx,
+    );
+    expect(idleNode.p?.query).toBeUndefined();
+    expect(idleNode.p?.lead).toBeString();
+    expect(idleNode.c).toEqual([
+      {
+        id: PREFS_SEARCH_INPUT_ID,
+        k: "input",
+        p: {
+          role: PREFS_SEARCH_ROLE,
+          text: "",
+          cursor: 0,
+          placeholder: "Search settings",
+        },
+      },
+    ]);
+
+    const searchNode = buildPrefsNode(
+      { page: "session", query: "toast", cursor: 5, focus: null },
+      ctx,
+    );
+    expect(searchNode.p?.query).toBe("toast");
+    expect(searchNode.p?.lead).toBeUndefined();
+    expect(searchNode.c).toEqual([
+      {
+        id: PREFS_SEARCH_INPUT_ID,
+        k: "input",
+        p: {
+          role: PREFS_SEARCH_ROLE,
+          text: "toast",
+          cursor: 5,
+          placeholder: "Search settings",
+        },
+      },
+    ]);
 
     const sections = getVisiblePrefsSections(sessionState, ctx);
     expect(sections.map((s) => s.id)).toEqual(["execution", "acp-extra"]);
@@ -247,15 +296,20 @@ describe("Native OMP Prefs Builder", () => {
       min: 3,
       max: 30,
     });
-    expect(displayRows.find((r) => r.id === "ui:startupSplash")).toMatchObject({
-      changed: false,
-      control: { k: "switch", on: true },
-    });
+    const splashRow = displayRows.find((r) => r.id === "ui:startupSplash");
+    expect(splashRow?.changed).toBeUndefined();
+    expect(splashRow?.defaultLabel).toBeUndefined();
+    expect(splashRow?.control).toEqual({ k: "switch", on: true });
 
-    const disabledSplashPages = buildPrefsPages(
-      makePrefsContext({ settings: makeSettings({ startupSplash: false }) }),
-    );
+    const disabledSplashCtx = makePrefsContext({ settings: makeSettings({ startupSplash: false }) });
+    const disabledSplashPages = buildPrefsPages(disabledSplashCtx);
     expect(disabledSplashPages.find((p) => p.id === "display")?.changed).toBe(1);
+    const disabledSplashRow = getVisiblePrefsRows(
+      { page: "display", query: "", cursor: 0, focus: null },
+      disabledSplashCtx,
+    ).find((r) => r.id === "ui:startupSplash");
+    expect(disabledSplashRow?.changed).toBe(true);
+    expect(disabledSplashRow?.defaultLabel).toBe("On");
 
     const modelRows = getVisiblePrefsRows({ page: "models", query: "", cursor: 0, focus: null }, ctx);
     expect(modelRows.find((r) => r.id === "orch:reload")?.control).toMatchObject({
@@ -335,9 +389,11 @@ describe("Native OMP Prefs Builder", () => {
     const compactRow = composerDefault.find((r) => r.id === "ui:compactThinkingLevel");
     const secretRow = composerDefault.find((r) => r.id === "ui:secretPasteGuard");
     expect(compactRow?.control).toEqual({ k: "switch", on: false });
-    expect(compactRow?.changed).toBe(false);
+    expect(compactRow?.changed).toBeUndefined();
+    expect(compactRow?.defaultLabel).toBeUndefined();
     expect(secretRow?.control).toEqual({ k: "switch", on: true });
-    expect(secretRow?.changed).toBe(false);
+    expect(secretRow?.changed).toBeUndefined();
+    expect(secretRow?.defaultLabel).toBeUndefined();
 
     const modifiedCtx = makePrefsContext({
       settings: makeSettings({
@@ -346,6 +402,14 @@ describe("Native OMP Prefs Builder", () => {
         secretPasteGuard: false,
       }),
     });
+    const composerModified = getVisiblePrefsRows(
+      { page: "composer", query: "", cursor: 0, focus: null },
+      modifiedCtx,
+    );
+    expect(composerModified.find((r) => r.id === "ui:compactThinkingLevel")?.changed).toBe(true);
+    expect(composerModified.find((r) => r.id === "ui:compactThinkingLevel")?.defaultLabel).toBe("Off");
+    expect(composerModified.find((r) => r.id === "ui:secretPasteGuard")?.changed).toBe(true);
+    expect(composerModified.find((r) => r.id === "ui:secretPasteGuard")?.defaultLabel).toBe("On");
     const pages = buildPrefsPages(modifiedCtx);
     const byId = Object.fromEntries(pages.map((p) => [p.id, p]));
     expect(byId.session?.changed).toBe(1);
@@ -356,7 +420,8 @@ describe("Native OMP Prefs Builder", () => {
     const defaultCtx = makePrefsContext();
     const displayRows = getVisiblePrefsRows({ page: "display", query: "", cursor: 0, focus: null }, defaultCtx);
     const gitRow = displayRows.find((r) => r.id === "ui:gitViewMode");
-    expect(gitRow?.changed).toBe(false);
+    expect(gitRow?.changed).toBeUndefined();
+    expect(gitRow?.defaultLabel).toBeUndefined();
     expect(gitRow?.control.k).toBe("choice");
     if (gitRow?.control.k === "choice") {
       expect(gitRow.control.value).toBe("split");
@@ -366,7 +431,202 @@ describe("Native OMP Prefs Builder", () => {
     const customCtx = makePrefsContext({
       settings: makeSettings({ gitViewMode: "inline" }),
     });
+    const customGitRow = getVisiblePrefsRows(
+      { page: "display", query: "", cursor: 0, focus: null },
+      customCtx,
+    ).find((r) => r.id === "ui:gitViewMode");
+    expect(customGitRow?.changed).toBe(true);
+    expect(customGitRow?.defaultLabel).toBe("Split");
     const customDisplay = buildPrefsPages(customCtx).find((p) => p.id === "display");
     expect(customDisplay?.changed).toBe(1);
+  });
+});
+
+describe("AgyOmpApp Prefs Search & Focus Parity", () => {
+  const tempDirs: string[] = [];
+  const origXdgConfig = process.env.XDG_CONFIG_HOME;
+
+  afterEach(() => {
+    if (origXdgConfig === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = origXdgConfig;
+    while (tempDirs.length > 0) {
+      rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  function createPrefsAppHarness() {
+    const configDir = mkdtempSync(join(tmpdir(), "agy-omp-prefs-"));
+    tempDirs.push(configDir);
+    process.env.XDG_CONFIG_HOME = configDir;
+    const settingsDir = join(configDir, "agy-omp");
+    mkdirSync(settingsDir, { recursive: true });
+    writeFileSync(
+      join(settingsDir, "settings.json"),
+      JSON.stringify({ language: "en", syncAgySettings: false }),
+      "utf8",
+    );
+
+    const renders: Array<{ regions: SurfaceRegions; extraOps?: TspOp[] }> = [];
+    const focusCalls: Array<string | null> = [];
+    const app = new AgyOmpApp({ cwd: configDir, initialLanguage: "en", splash: false });
+    const internal = app as unknown as {
+      disposed: boolean;
+      overlay: { type: string; state?: PrefsState };
+      tsp: {
+        render: (regions: SurfaceRegions, extraOps?: TspOp[]) => void;
+        focus: (id: string | null) => void;
+        hasKind: () => boolean;
+        hasFeature: () => boolean;
+        isHour12: () => boolean;
+      };
+      openConfigPicker: (initialPage?: "models" | "session" | "display" | "composer" | "shortcuts") => void;
+      handleTspEvent: (ev: TspEvent) => void;
+    };
+
+    internal.tsp = {
+      render: (regions, extraOps) => {
+        renders.push({ regions, extraOps });
+      },
+      focus: (id) => {
+        focusCalls.push(id);
+      },
+      hasKind: () => true,
+      hasFeature: () => true,
+      isHour12: () => false,
+    };
+
+    const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    return {
+      renders,
+      focusCalls,
+      internal,
+      flush,
+      dispose: () => {
+        internal.disposed = true;
+      },
+    };
+  }
+
+  function findPrefsNode(regions: SurfaceRegions | undefined): TspNode | undefined {
+    return regions?.layer?.c?.find((n) => n.id === PREFS_NODE_ID);
+  }
+
+  test("openConfigPicker attaches search input and emits atomic focus in render extraOps", async () => {
+    const h = createPrefsAppHarness();
+    h.internal.openConfigPicker("session");
+    await h.flush();
+
+    expect(h.renders.length).toBe(1);
+    const first = h.renders[0]!;
+    const prefsNode = findPrefsNode(first.regions);
+    expect(prefsNode?.c).toEqual([
+      {
+        id: PREFS_SEARCH_INPUT_ID,
+        k: "input",
+        p: {
+          role: PREFS_SEARCH_ROLE,
+          text: "",
+          cursor: 0,
+          placeholder: "Search settings",
+        },
+      },
+    ]);
+    expect(first.extraOps).toEqual([["focus", PREFS_SEARCH_INPUT_ID]]);
+    expect(h.focusCalls).toEqual([]);
+    h.dispose();
+  });
+
+  test("handles native search input edit, stale len rejection, page clear, and menu editing focus handoff", async () => {
+    const h = createPrefsAppHarness();
+    h.internal.openConfigPicker("session");
+    await h.flush();
+    h.renders.length = 0;
+
+    // Stale edit length is ignored
+    h.internal.handleTspEvent({
+      ev: "edit",
+      sf: "acp",
+      id: PREFS_SEARCH_INPUT_ID,
+      from: 0,
+      to: 0,
+      text: "bad",
+      cursor: 3,
+      len: 99,
+    });
+    await h.flush();
+    expect(h.renders.length).toBe(0);
+
+    // Valid edit updates query/cursor, resets row focus, and omits lead
+    h.internal.overlay.state!.focus = "mode";
+    h.internal.handleTspEvent({
+      ev: "edit",
+      sf: "acp",
+      id: PREFS_SEARCH_INPUT_ID,
+      from: 0,
+      to: 0,
+      text: "toast",
+      cursor: 5,
+      len: 0,
+    });
+    await h.flush();
+    expect(h.renders.length).toBe(1);
+    const searchedNode = findPrefsNode(h.renders[0]!.regions);
+    expect(searchedNode?.p?.query).toBe("toast");
+    expect(searchedNode?.p?.lead).toBeUndefined();
+    expect(searchedNode?.p?.focus).toBeUndefined();
+    expect(searchedNode?.c?.[0]?.p).toMatchObject({
+      role: PREFS_SEARCH_ROLE,
+      text: "toast",
+      cursor: 5,
+    });
+
+    // Clicking a sidebar page clears search query and cursor
+    h.renders.length = 0;
+    h.internal.handleTspEvent({
+      ev: "action",
+      sf: "acp",
+      id: PREFS_NODE_ID,
+      act: "page",
+      value: "session",
+    });
+    await h.flush();
+    expect(h.renders.length).toBe(1);
+    const pageNode = findPrefsNode(h.renders[0]!.regions);
+    expect(pageNode?.p?.query).toBeUndefined();
+    expect(pageNode?.c?.[0]?.p).toMatchObject({ text: "", cursor: 0 });
+
+    // Entering menu editing drops search child and clears focus; closing restores both
+    h.renders.length = 0;
+    h.internal.handleTspEvent({
+      ev: "activate",
+      sf: "acp",
+      id: PREFS_NODE_ID,
+      item: "mode",
+    });
+    await h.flush();
+    expect(h.renders.length).toBe(1);
+    expect(findPrefsNode(h.renders[0]!.regions)?.c).toBeUndefined();
+    expect(h.renders[0]!.extraOps).toEqual([["focus", null]]);
+
+    h.renders.length = 0;
+    h.internal.handleTspEvent({
+      ev: "action",
+      sf: "acp",
+      id: PREFS_NODE_ID,
+      act: "close",
+      value: "mode",
+    });
+    await h.flush();
+    expect(h.renders.length).toBe(1);
+    expect(findPrefsNode(h.renders[0]!.regions)?.c?.[0]?.id).toBe(PREFS_SEARCH_INPUT_ID);
+    expect(h.renders[0]!.extraOps).toEqual([["focus", PREFS_SEARCH_INPUT_ID]]);
+
+    // Focus events on prefs sheet or search input direct focus to search input when not editing
+    h.internal.handleTspEvent({ ev: "focus", sf: "acp", id: PREFS_NODE_ID });
+    h.internal.handleTspEvent({ ev: "focus", sf: "acp", id: PREFS_SEARCH_INPUT_ID });
+    expect(h.focusCalls).toEqual([PREFS_SEARCH_INPUT_ID, PREFS_SEARCH_INPUT_ID]);
+
+    h.dispose();
   });
 });

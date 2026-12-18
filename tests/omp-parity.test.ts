@@ -220,6 +220,7 @@ describe("scanDirectoryAssets on real agy-omp workspace", () => {
     expect(inv.roles).toContain("omp.app.ibtn");
     expect(inv.roles).toContain("omp.app.ibtn.set");
     expect(inv.roles).toContain("omp.app.status");
+    expect(inv.roles).toContain("omp.prefs.search");
 
     expect(inv.chatParts).toEqual([
       "hud",

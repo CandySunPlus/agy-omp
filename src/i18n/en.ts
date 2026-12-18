@@ -148,6 +148,7 @@ export const en = {
 
   // Prefs
   "prefs.title": "Antigravity Settings",
+  "prefs.search.placeholder": "Search settings",
   "prefs.page.models.label": "Models & Orchestrator",
   "prefs.page.models.group": "Agent",
   "prefs.page.models.lead":

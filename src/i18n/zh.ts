@@ -152,6 +152,7 @@ export const zh: Record<EnMessageKey, string> = {
 
   // Prefs
   "prefs.title": "Antigravity 设置",
+  "prefs.search.placeholder": "搜索设置",
   "prefs.page.models.label": "模型与编排",
   "prefs.page.models.group": "智能体",
   "prefs.page.models.lead":

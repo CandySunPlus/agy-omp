@@ -22,6 +22,7 @@ const KITTY_POP = "\x1b[<u";
 const BRACKETED_PASTE_ON = "\x1b[?2004h";
 const BRACKETED_PASTE_OFF = "\x1b[?2004l";
 const BLOB_REPLY_MS = 400;
+const STALLED_ACK_MS = 5000;
 
 export interface TspClientCallbacks {
   onKey: (key: KeyEvent) => void;
@@ -56,6 +57,9 @@ export class TspClient {
   private escTimer: ReturnType<typeof setTimeout> | null = null;
   private helloTimer: ReturnType<typeof setTimeout> | null = null;
   private blobTimer: ReturnType<typeof setTimeout> | null = null;
+  private ackStallTimer: ReturnType<typeof setTimeout> | null = null;
+  private stalledAckMs: number;
+  private unackedFrames: Array<{ s: number; sentAt: number }> = [];
   private prevRoots: TspNode[] = [];
   private pendingRender: SurfaceRegions | null = null;
   private pendingSettleIds: ReadonlySet<string> | null = null;
@@ -83,6 +87,7 @@ export class TspClient {
     this.callbacks = callbacks;
     this.appName = options.app ?? "agy";
     this.appVer = options.ver ?? "0.1.0";
+    this.stalledAckMs = options.stalledAckMs ?? STALLED_ACK_MS;
     this.onDataBound = (chunk: Buffer) => this.handleStdin(chunk.toString("utf8"));
   }
 
@@ -166,7 +171,7 @@ export class TspClient {
       v: [1],
       app: this.appName,
       ver: this.appVer,
-      features: ["edit", "undo", "send", "blobs"],
+      features: ["edit", "undo", "send"],
     });
     this.writeRaw(DA1_QUERY);
 
@@ -273,7 +278,7 @@ export class TspClient {
     } else {
       this.surfaceId = nextOpts.id;
       this.seq = 0;
-      this.inFlight = 0;
+      this.resetCredits();
       this.prevRoots = [];
       this.pendingRender = null;
       this.pendingSettleIds = null;
@@ -521,7 +526,7 @@ export class TspClient {
       this.pendingOps.push(...extraOps);
     }
 
-    if (this.inFlight >= this.maxCredits) {
+    if (!this.hasCreditOrScheduleReset()) {
       // Fold renders while waiting for ack credits
       this.pendingRender = regions;
       this.pendingSettleIds = settleIds ?? null;
@@ -533,7 +538,7 @@ export class TspClient {
 
   sendOps(ops: TspOp[]): void {
     if (this.closed || !this.surfaceOpen || ops.length === 0) return;
-    if (this.inFlight >= this.maxCredits) {
+    if (!this.hasCreditOrScheduleReset()) {
       this.pendingOps.push(...ops);
       return;
     }
@@ -564,6 +569,7 @@ export class TspClient {
       clearTimeout(this.blobTimer);
       this.blobTimer = null;
     }
+    this.resetCredits();
 
     if (this.surfaceOpen) {
       this.sendMessage("x", { id: this.surfaceId, keep });
@@ -690,9 +696,63 @@ export class TspClient {
     }
   }
 
+  private clearAckStallTimer(): void {
+    if (this.ackStallTimer) {
+      clearTimeout(this.ackStallTimer);
+      this.ackStallTimer = null;
+    }
+  }
+
+  private resetCredits(): void {
+    this.unackedFrames = [];
+    this.inFlight = 0;
+    this.clearAckStallTimer();
+  }
+
+  private flushPendingIfCredit(): void {
+    if (this.closed || !this.surfaceOpen || this.inFlight >= this.maxCredits) return;
+    if (this.pendingRender) {
+      const next = this.pendingRender;
+      const nextSettle = this.pendingSettleIds ?? undefined;
+      this.pendingRender = null;
+      this.pendingSettleIds = null;
+      this.flushRender(next, nextSettle);
+    } else if (this.pendingOps.length > 0) {
+      const ops = this.pendingOps;
+      this.pendingOps = [];
+      this.sendFrame(ops);
+    }
+  }
+
+  private hasCreditOrScheduleReset(): boolean {
+    if (this.inFlight < this.maxCredits) return true;
+    const oldest = this.unackedFrames[0];
+    if (!oldest) {
+      this.inFlight = 0;
+      this.clearAckStallTimer();
+      return true;
+    }
+    const waited = Date.now() - oldest.sentAt;
+    if (waited >= this.stalledAckMs) {
+      this.resetCredits();
+      return true;
+    }
+    if (!this.ackStallTimer) {
+      const wait = Math.max(1, this.stalledAckMs - waited);
+      this.ackStallTimer = setTimeout(() => {
+        this.ackStallTimer = null;
+        this.resetCredits();
+        this.flushPendingIfCredit();
+      }, wait);
+      this.ackStallTimer.unref?.();
+    }
+    return false;
+  }
+
   private sendFrame(ops: TspOp[]): void {
     this.seq += 1;
-    this.inFlight += 1;
+    this.unackedFrames.push({ s: this.seq, sentAt: Date.now() });
+    this.inFlight = this.unackedFrames.length;
     this.sendMessage("f", {
       sf: this.surfaceId,
       s: this.seq,
@@ -819,18 +879,16 @@ export class TspClient {
       const ev = item.payload;
       if (ev.ev === "ack") {
         if (ev.sf && ev.sf !== this.surfaceId) return;
-        this.inFlight = Math.max(0, this.inFlight - 1);
-        if (this.pendingRender && this.inFlight < this.maxCredits) {
-          const next = this.pendingRender;
-          const nextSettle = this.pendingSettleIds ?? undefined;
-          this.pendingRender = null;
-          this.pendingSettleIds = null;
-          this.flushRender(next, nextSettle);
-        } else if (this.pendingOps.length > 0 && this.inFlight < this.maxCredits) {
-          const ops = this.pendingOps;
-          this.pendingOps = [];
-          this.sendFrame(ops);
+        if (typeof ev.s === "number") {
+          this.unackedFrames = this.unackedFrames.filter((f) => f.s > ev.s!);
+        } else {
+          this.unackedFrames.shift();
         }
+        this.inFlight = this.unackedFrames.length;
+        if (this.inFlight < this.maxCredits) {
+          this.clearAckStallTimer();
+        }
+        this.flushPendingIfCredit();
         return;
       }
       if (ev.ev === "resize" && typeof ev.cols === "number") {
