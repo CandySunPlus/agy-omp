@@ -31,7 +31,7 @@ curl -fsSL https://github.com/CandySunPlus/agy-omp/releases/latest/download/inst
 Install a specific version, skip the Tern plugin, or uninstall:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.sh | bash -s -- --version v0.1.0
+curl -fsSL https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.sh | bash -s -- --version v1.0.0
 curl -fsSL https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.sh | bash -s -- --no-plugin
 curl -fsSL https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.sh | bash -s -- --uninstall
 ```
@@ -45,7 +45,7 @@ irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1 | ie
 With options (pinned version, skip plugin, or uninstall):
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1))) -Version v0.1.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1))) -Version v1.0.0
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1))) -NoPlugin
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1))) -Uninstall
 ```
