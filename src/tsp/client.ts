@@ -42,6 +42,7 @@ export class TspClient {
   private reduceMotion = false;
   private visible = true;
   private hour12 = false;
+  private locale: string | null = null;
   private supportedFeatures = new Set<string>();
   private supportedKinds = new Set<string>();
   private checkoutShown = false;
@@ -85,6 +86,10 @@ export class TspClient {
     return this.hour12;
   }
 
+  getLocale(): string | null {
+    return this.locale;
+  }
+
   isReduceMotion(): boolean {
     return this.reduceMotion;
   }
@@ -92,7 +97,6 @@ export class TspClient {
   isVisible(): boolean {
     return this.visible;
   }
-
   hasFeature(name: string): boolean {
     return this.supportedFeatures.has(name);
   }
@@ -462,6 +466,9 @@ export class TspClient {
         if (typeof reply.dark === "boolean") this.dark = reply.dark;
         if (typeof reply.reduceMotion === "boolean") this.reduceMotion = reply.reduceMotion;
         if (typeof reply.hour12 === "boolean") this.hour12 = reply.hour12;
+        if (typeof reply.locale === "string" && reply.locale.trim()) {
+          this.locale = reply.locale.trim();
+        }
         if (Array.isArray(reply.features)) {
           this.supportedFeatures = new Set(reply.features);
         }

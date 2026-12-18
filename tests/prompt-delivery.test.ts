@@ -81,6 +81,7 @@ function createHarness(initialSettings: Partial<UiSettings> = {}) {
   writeFileSync(
     settingsPath,
     JSON.stringify({
+      language: "en",
       syncAgySettings: false,
       queuedMessages: "queue",
       ...initialSettings,

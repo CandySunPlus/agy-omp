@@ -1,0 +1,491 @@
+import { describe, expect, test } from "bun:test";
+import {
+  buildEnrichedConfigOptions,
+  buildEnrichedLegacyModes,
+  buildTernAvailableCommands,
+  formatSkillsMarkdown,
+  ORCH_EXECUTOR_CONFIG_ID,
+  ORCH_PLANNER_CONFIG_ID,
+  ORCH_PRESET_CONFIG_ID,
+} from "../src/acp-proxy.ts";
+import {
+  formatQuotaSummarySeg,
+  formatResetCountdown,
+  formatUsageMarkdown,
+  parseAgyUsageJson,
+} from "../src/acp/agy-usage.ts";
+import type { AcpConfigOption, AcpLegacyModel } from "../src/acp/types.ts";
+import { formatExitResumeHint } from "../src/app.ts";
+import { CommandRegistry } from "../src/commands/registry.ts";
+import {
+  createTranslator,
+  detectSystemLocale,
+  en,
+  localeFromSettings,
+  normalizeLanguagePreference,
+  normalizeLocale,
+  resolveLocale,
+  t,
+  zh,
+} from "../src/i18n/index.ts";
+import { buildDockRegion } from "../src/ui/composer.ts";
+import { buildLayerRegion } from "../src/ui/overlays.ts";
+import { buildPrefsNode, DEFAULT_HOST_CHIPS, DEFAULT_ORCH_EXECUTOR, DEFAULT_ORCH_PLANNER, DEFAULT_TOOL_PREVIEW_LINES } from "../src/ui/prefs.ts";
+import { buildMainRegion, type UiSettings } from "../src/ui/transcript.ts";
+
+function extractPlaceholders(str: string): string[] {
+  const matches = [...str.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]!);
+  return [...new Set(matches)].sort();
+}
+
+describe("i18n catalogs & locale resolution", () => {
+  test("en and zh catalogs have identical keys, non-empty strings, and matching placeholders", () => {
+    const enKeys = Object.keys(en).sort();
+    const zhKeys = Object.keys(zh).sort();
+    expect(zhKeys).toEqual(enKeys);
+
+    for (const k of enKeys) {
+      const key = k as keyof typeof en;
+      expect(en[key].trim().length).toBeGreaterThan(0);
+      expect(zh[key].trim().length).toBeGreaterThan(0);
+      expect(extractPlaceholders(zh[key])).toEqual(extractPlaceholders(en[key]));
+    }
+  });
+
+  test("normalizes locales, preferences, and system/host resolution precedence", () => {
+    expect(normalizeLocale("zh_CN.UTF-8")).toBe("zh");
+    expect(normalizeLocale("zh-Hans")).toBe("zh");
+    expect(normalizeLocale("en-US")).toBe("en");
+    expect(normalizeLocale("C.UTF-8")).toBe("en");
+    expect(normalizeLocale("auto")).toBeNull();
+    expect(normalizeLocale("fr-FR")).toBeNull();
+
+    expect(normalizeLanguagePreference("zh")).toBe("zh");
+    expect(normalizeLanguagePreference("中文")).toBe("zh");
+    expect(normalizeLanguagePreference("English")).toBe("en");
+    expect(normalizeLanguagePreference("unknown")).toBe("auto");
+    expect(normalizeLanguagePreference(undefined)).toBe("auto");
+
+    expect(detectSystemLocale({ AGY_OMP_LANG: "zh", LANG: "en_US.UTF-8" }, "en-US")).toBe("zh");
+    expect(detectSystemLocale({ LC_ALL: "zh_CN.UTF-8", LANG: "en_US.UTF-8" }, "en-US")).toBe("zh");
+    expect(detectSystemLocale({ LANG: "en_GB.UTF-8" }, "zh-CN")).toBe("en");
+    expect(detectSystemLocale({}, "zh-CN")).toBe("zh");
+    expect(detectSystemLocale({}, "fr-FR")).toBe("en");
+
+    // Explicit preference beats AGY_OMP_LANG and hostLocale
+    expect(
+      resolveLocale("en", { hostLocale: "zh-CN", env: { AGY_OMP_LANG: "zh" }, intlLocale: "zh-CN" }),
+    ).toBe("en");
+    // Auto uses AGY_OMP_LANG -> hostLocale -> system
+    expect(
+      resolveLocale("auto", { hostLocale: "en-US", env: { AGY_OMP_LANG: "zh" }, intlLocale: "en-US" }),
+    ).toBe("zh");
+    expect(
+      resolveLocale("auto", { hostLocale: "zh-CN", env: {}, intlLocale: "en-US" }),
+    ).toBe("zh");
+    expect(
+      resolveLocale("auto", { hostLocale: null, env: { LANG: "zh_CN.UTF-8" }, intlLocale: "en-US" }),
+    ).toBe("zh");
+
+    expect(localeFromSettings({ language: "zh" })).toBe("zh");
+    expect(localeFromSettings({ language: "auto" })).toBe("en");
+    expect(localeFromSettings({ language: "en" }, "zh")).toBe("zh");
+
+    const tr = createTranslator("zh");
+    expect(tr("prefs.title")).toBe("Antigravity 设置");
+    expect(t("en", "composer.queuedCount", { count: 3 })).toBe("3 queued");
+    expect(t("zh", "composer.queuedCount", { count: 3 })).toBe("已排队 3 条");
+  });
+});
+
+describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () => {
+  const zhSettings: UiSettings = {
+    diffMode: "auto",
+    foldThinking: false,
+    toolPreviewLines: DEFAULT_TOOL_PREVIEW_LINES,
+    showRate: true,
+    showUsage: true,
+    language: "zh",
+    syncAgySettings: true,
+    permissionStyle: "inline",
+    showTodoHud: true,
+    useToasts: true,
+    attachmentStyle: "tile",
+    autocompleteStyle: "bar",
+    hostChips: [...DEFAULT_HOST_CHIPS],
+  };
+
+  test("renders Chinese transcript, dock, prefs, help, context, usage, permission, and completion", () => {
+    const main = buildMainRegion({
+      agentName: "Antigravity",
+      agentVersion: "1.5.32",
+      cwd: "/workspace",
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLabel: "High",
+      connecting: true,
+      connectionError: null,
+      settings: zhSettings,
+      now: 5000,
+      items: [
+        {
+          id: "th1",
+          kind: "thought",
+          at: 1000,
+          data: { id: "th1", text: "思考", startedAt: 1000, live: true },
+        },
+        {
+          id: "th2",
+          kind: "thought",
+          at: 2000,
+          data: { id: "th2", text: "完成", startedAt: 2000, endedAt: 2500, live: false },
+        },
+        {
+          id: "tb1",
+          kind: "tool",
+          at: 3000,
+          data: {
+            id: "tb1",
+            toolCallId: "tc-bash",
+            name: "bash",
+            title: "ls",
+            kind: "execute",
+            status: "completed",
+            startedAt: 3000,
+            endedAt: 3200,
+            rawInput: { command: "ls" },
+            content: [],
+            locations: [],
+          },
+        },
+      ],
+    });
+    const welcome = main.c?.[0]?.c?.[1];
+    expect(
+      welcome?.c?.find((n) => n.id === "main.e0.lockup")?.c?.find((n) => n.id === "main.e0.lockup.mark")
+        ?.c?.find((n) => n.id === "main.e0.lockup.mark.version")?.p?.spans,
+    ).toEqual([{ t: "正在连接…", s: "dim mono" }]);
+    expect(main.c?.[1]?.c?.[0]?.c?.[0]?.c?.[1]?.p?.spans).toEqual([{ t: "思考中…", s: "muted" }]);
+    expect(main.c?.[2]?.c?.[0]?.c?.[0]?.p?.spans).toEqual([{ t: "已思考", s: "muted" }]);
+    expect(main.c?.[3]?.p?.title).toBe("命令");
+    expect(main.c?.[3]?.p?.tools).toEqual([{ id: "copy", label: "复制" }]);
+
+    const dock = buildDockRegion({
+      draftText: "",
+      cursor: 0,
+      decor: [],
+      busy: true,
+      connecting: false,
+      workingLabel: "思考中",
+      turnStartedAt: 1000,
+      queuedPrompts: ["下一步"],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: "High",
+      hasModeOption: true,
+      hasEffortOption: true,
+      usage: { used: 10000, size: 100000 },
+      tokensPerSec: 12.5,
+      settings: zhSettings,
+      now: 2000,
+    });
+    expect(dock.c?.[0]?.c?.[0]?.c?.find((n) => n.id === "dock.hud.working.stop")?.c?.[1]?.p?.text).toBe("停止");
+    const composer = dock.c?.[2];
+    const editor = composer?.c?.find((n) => n.id === "dock.composer.line")?.c?.[0];
+    expect(editor?.p?.placeholder).toContain("排队后续消息");
+    const extras = composer?.c
+      ?.find((n) => n.id === "dock.composer.bar")
+      ?.c?.find((n) => n.id === "dock.composer.bar.extras");
+    expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")?.p?.text).toBe("排队");
+
+    const steerDock = buildDockRegion({
+      draftText: "",
+      cursor: 0,
+      decor: [],
+      busy: true,
+      connecting: false,
+      workingLabel: "正在引导…",
+      turnStartedAt: 1000,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: "High",
+      hasModeOption: true,
+      hasEffortOption: true,
+      usage: null,
+      tokensPerSec: 0,
+      settings: { ...zhSettings, queuedMessages: "send-immediately" },
+      now: 2000,
+    });
+    const steerExtras = steerDock.c?.[1]
+      ?.c?.find((n) => n.id === "dock.composer.bar")
+      ?.c?.find((n) => n.id === "dock.composer.bar.extras");
+    expect(steerExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")?.p?.text).toBe("引导");
+
+    const idleDock = buildDockRegion({
+      draftText: "",
+      cursor: 0,
+      decor: [],
+      busy: false,
+      connecting: false,
+      workingLabel: "处理中",
+      turnStartedAt: null,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: "High",
+      hasModeOption: true,
+      hasEffortOption: true,
+      usage: null,
+      tokensPerSec: 0,
+      settings: zhSettings,
+      now: 2000,
+    });
+    expect(idleDock.c?.[0]?.c?.find((n) => n.id === "dock.composer.line")?.c?.[0]?.p?.placeholder).toContain(
+      "向 Antigravity 提问",
+    );
+
+    const sessionPrefsNode = buildPrefsNode(
+      { page: "session", query: "", cursor: 0, focus: null },
+      {
+        settings: zhSettings,
+        configOptions: [],
+        legacyModels: null,
+        modes: null,
+        modelId: "neon",
+        modelLabel: "Gemini 4 Neon",
+        modeId: "default",
+        effortValue: "high",
+        effortSteps: [{ id: "high", label: "High" }],
+        orchestrator: { planner: DEFAULT_ORCH_PLANNER, executor: DEFAULT_ORCH_EXECUTOR },
+        isOrchestrator: false,
+      },
+    );
+    const sessionSections = sessionPrefsNode.p?.sections as Array<{
+      id: string;
+      rows: Array<{ id: string; label: string }>;
+    }>;
+    expect(
+      sessionSections.find((s) => s.id === "execution")?.rows.find((r) => r.id === "ui:queuedMessages")?.label,
+    ).toBe("排队消息");
+
+    const pastePreviewLayer = buildLayerRegion({
+      locale: "zh",
+      overlay: {
+        type: "paste-preview",
+        data: {
+          paste: {
+            n: 2,
+            token: "[Paste #2, +3 lines]",
+            content: "a\nb\nc",
+            lineCount: 3,
+            charCount: 5,
+          },
+          supportsDocKind: true,
+        },
+      },
+      completion: null,
+      permission: null,
+    });
+    expect(pastePreviewLayer.c?.[0]?.p?.head).toBe("粘贴 #2");
+    expect(pastePreviewLayer.c?.[0]?.p?.meta).toBe("+3 行");
+
+    const prefsNode = buildPrefsNode(
+      { page: "display", query: "", cursor: 0, focus: null },
+      {
+        settings: zhSettings,
+        configOptions: [],
+        legacyModels: null,
+        modes: null,
+        modelId: "neon",
+        modelLabel: "Gemini 4 Neon",
+        modeId: "default",
+        effortValue: "high",
+        effortSteps: [{ id: "high", label: "High" }],
+        orchestrator: { planner: DEFAULT_ORCH_PLANNER, executor: DEFAULT_ORCH_EXECUTOR },
+        isOrchestrator: false,
+      },
+    );
+    expect(prefsNode.p?.title).toBe("Antigravity 设置");
+    const sections = prefsNode.p?.sections as Array<{ id: string; title: string; rows: Array<{ id: string; label: string }> }>;
+    expect(sections.find((s) => s.id === "language")?.title).toBe("语言");
+    expect(sections.find((s) => s.id === "transcript")?.rows.find((r) => r.id === "ui:foldThinking")?.label).toBe(
+      "始终折叠思考过程",
+    );
+
+    const helpLayer = buildLayerRegion({
+      locale: "zh",
+      overlay: { type: "help" },
+      completion: null,
+      permission: null,
+    });
+    expect(helpLayer.c?.[0]?.p?.head).toBe("命令与快捷键");
+
+    const ctxLayer = buildLayerRegion({
+      locale: "zh",
+      overlay: {
+        type: "context",
+        data: {
+          sessionId: "s1",
+          cwd: "/workspace",
+          modelLabel: "Neon",
+          effortLabel: "High",
+          modeLabel: "Default",
+          isOrchestrator: false,
+          orchestratorSummary: "",
+          usage: { used: 1000, size: 10000 },
+          turnCount: 1,
+          skillCount: 2,
+          toolCount: 3,
+        },
+      },
+      completion: null,
+      permission: null,
+    });
+    expect(ctxLayer.c?.[0]?.p?.head).toBe("上下文与会话");
+
+    const permLayer = buildLayerRegion({
+      locale: "zh",
+      overlay: { type: "none" },
+      completion: null,
+      permission: {
+        toolCallId: "tc1",
+        title: "执行命令？",
+        options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+      },
+    });
+    expect(
+      permLayer.c?.[0]?.c?.[1]?.c?.find((n) => n.id === "layer.permission.foot.deny")?.c?.[0]?.p?.text,
+    ).toBe("拒绝");
+
+    const compLayer = buildLayerRegion({
+      locale: "zh",
+      autocompleteStyle: "bar",
+      overlay: { type: "none" },
+      completion: {
+        trigger: { kind: "flag", triggerStart: 6, queryStart: 6, queryEnd: 6, query: "", commandName: "ck:cook" },
+        items: [{ id: "flag:--fast", label: "--fast", detail: "快速", value: "recommended" }],
+        selectedId: "flag:--fast",
+      },
+      permission: null,
+    });
+    expect(compLayer.c?.[0]?.p?.placeholder).toBe("筛选参数…");
+    expect((compLayer.c?.[0]?.p?.items as Array<{ badges?: Array<{ text: string }> }>)[0]?.badges).toEqual([
+      { text: "推荐", tone: "accent" },
+    ]);
+  });
+
+  test("localizes CommandRegistry, quota formatters, exit hint, and ACP proxy helpers", () => {
+    const reg = new CommandRegistry([], "zh");
+    reg.setAcpCommands([{ name: "ck:cook", description: "Implement features" }]);
+    expect(reg.getByName("lang")?.name).toBe("lang");
+    expect(reg.getByName("language")?.name).toBe("lang");
+    expect(reg.getByName("model")?.group).toBe("会话");
+    expect(reg.getByName("ck:cook")?.group).toBe("ClaudeKit");
+    expect(reg.getFlagsForCommand("lang")[0]?.detail).toContain("跟随");
+    expect(reg.getInputHint("ck:cook")).toContain("<任务>");
+
+    reg.setLocale("en");
+    expect(reg.getByName("model")?.group).toBe("Session");
+    expect(reg.getInputHint("ck:cook")).toContain("<task>");
+
+    const nowMs = Date.parse("2026-12-17T08:05:00Z");
+    const snap = parseAgyUsageJson(
+      JSON.stringify({
+        command: {
+          data: {
+            groups: [
+              {
+                name: "Gemini Models",
+                description: "Gemini 4 Neon",
+                buckets: [
+                  {
+                    id: "g-5h",
+                    name: "Five Hour",
+                    window: "5h",
+                    remaining_fraction: 0.9,
+                    reset_time: "2026-12-17T11:57:24Z",
+                  },
+                  {
+                    id: "g-wk",
+                    name: "Weekly",
+                    window: "weekly",
+                    remaining_fraction: 0.5,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      }),
+      nowMs,
+    )!;
+    expect(formatResetCountdown("2026-12-17T11:57:24Z", nowMs, "zh")).toBe("3小时52分");
+    const seg = formatQuotaSummarySeg(snap, "Gemini 4 Neon", nowMs, "zh")!;
+    expect(seg.text).toBe("5h 90% · 周 50%");
+    expect(seg.tooltip).toContain("Gemini Models（当前）");
+    expect(seg.tooltip).toContain("3小时52分后重置");
+    const md = formatUsageMarkdown(snap, "Gemini 4 Neon", nowMs, "zh");
+    expect(md).toContain("**Antigravity 配额**（Gemini Models）");
+    expect(md).toContain("| 分组 | 窗口 | 剩余 | 重置倒计时 |");
+    expect(md).toContain("已满");
+
+    expect(
+      formatExitResumeHint("sess-1", {}, { isTTY: false, locale: "zh" }),
+    ).toBe("可通过以下命令恢复此会话：\nagy-omp --resume sess-1\n");
+
+    const legacyModels: AcpLegacyModel[] = [
+      { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+      { modelId: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)" },
+      { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    ];
+    const baseOpts: AcpConfigOption[] = [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "gemini-pro-orchestrator-neon",
+        options: [{ value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" }],
+      },
+      {
+        id: "mode",
+        name: "Mode",
+        category: "mode",
+        type: "select",
+        currentValue: "default",
+        options: [{ value: "default", name: "Default" }],
+      },
+    ];
+    const enriched = buildEnrichedConfigOptions(
+      baseOpts,
+      legacyModels,
+      { planner: "Gemini 4 Neon (High)", executor: "Gemini 4 Hydrogen (High)" },
+      false,
+      "zh",
+    );
+    expect(enriched.find((o) => o.id === ORCH_PLANNER_CONFIG_ID)?.name).toBe("Orchestrator 规划器");
+    expect(enriched.find((o) => o.id === ORCH_EXECUTOR_CONFIG_ID)?.name).toBe("Orchestrator 执行器");
+    expect(enriched.find((o) => o.id === ORCH_PRESET_CONFIG_ID)?.name).toBe("Orchestrator 预设");
+    const modes = buildEnrichedLegacyModes(
+      { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] },
+      true,
+      "zh",
+    );
+    expect(modes?.availableModes.find((m) => m.id === "yolo")?.description).toContain("自动批准");
+
+    reg.setLocale("zh");
+    reg.setLocalSkills([
+      { name: "proj-check", description: "项目检查", skillPath: "/tmp/SKILL.md", source: "project" },
+    ]);
+    const ternCmds = buildTernAvailableCommands(reg, "zh");
+    expect(ternCmds.find((c) => c.name === "proj-check")?.description).toStartWith("[项目] ");
+    expect(formatSkillsMarkdown(reg, "", "zh")).toContain("已安装技能");
+  });
+});

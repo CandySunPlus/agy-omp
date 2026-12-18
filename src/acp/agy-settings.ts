@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { type Locale, t } from "../i18n/index.ts";
 import type { AcpConfigOption, AcpLegacyModel } from "./types.ts";
 import { flattenConfigOptions } from "./types.ts";
 
@@ -94,6 +95,25 @@ export const ORCHESTRATOR_PRESETS: OrchestratorPreset[] = [
     executor: "Gemini 4 Neon (High)",
   },
 ];
+
+const PRESET_DETAIL_KEY: Record<string, Parameters<typeof t>[1]> = {
+  "neon-balanced": "preset.neonBalanced",
+  "neon-max": "preset.neonMax",
+  "neon-deep": "preset.neonDeep",
+  "carbon-balanced": "preset.carbonBalanced",
+  "carbon-max": "preset.carbonMax",
+  "carbon-neon": "preset.carbonNeon",
+};
+
+export function getOrchestratorPresets(locale: Locale = "en"): OrchestratorPreset[] {
+  return ORCHESTRATOR_PRESETS.map((p) => {
+    const key = PRESET_DETAIL_KEY[p.id];
+    return {
+      ...p,
+      detail: key ? t(locale, key) : p.detail,
+    };
+  });
+}
 
 export const FALLBACK_WORKER_MODELS: string[] = [
   "Gemini 4 Neon (High)",
@@ -220,6 +240,7 @@ export function updateAgyCliSettings(
  */
 export function getOrchestratorWorkerCandidates(
   legacyModels?: AcpLegacyModel[] | null,
+  locale: Locale = "en",
 ): Array<{ id: string; name: string; group: string }> {
   const source =
     legacyModels && legacyModels.length > 0
@@ -229,16 +250,16 @@ export function getOrchestratorWorkerCandidates(
   return source.map((m) => ({
     id: m.name,
     name: m.name,
-    group: classifyModelGroup(m.name),
+    group: classifyModelGroup(m.name, locale),
   }));
 }
 
-export function classifyModelGroup(modelNameOrId: string): string {
+export function classifyModelGroup(modelNameOrId: string, locale: Locale = "en"): string {
   const low = modelNameOrId.toLowerCase();
   if (low.includes("orchestrator")) return "Orchestrator";
   if (low.includes("gemini")) return "Gemini 4";
   if (low.includes("claude")) return "Claude";
-  return "Other";
+  return t(locale, "common.other");
 }
 
 /**

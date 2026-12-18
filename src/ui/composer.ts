@@ -2,6 +2,7 @@ import { type AgyQuotaSnapshot, formatQuotaSummarySeg } from "../acp/agy-usage.t
 import type { AcpPlanEntry, AcpUsageUpdate } from "../acp/types.ts";
 import { type AttachedImage, formatImageMeta, type PastedTextChip } from "../editor/clipboard.ts";
 import type { EditorDecor } from "../editor/state.ts";
+import { type Locale, localeFromSettings, t } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
 import type { UiSettings } from "./transcript.ts";
 
@@ -33,6 +34,7 @@ export interface ComposerContext {
   supportsRateKind?: boolean;
   planEntries?: AcpPlanEntry[];
   settings: UiSettings;
+  locale?: Locale;
   now: number;
 }
 
@@ -44,6 +46,7 @@ export const DRAFT_EDITOR_ID = "dock.composer.line.input";
  * top-edge context meter, attachments chips row, `dock.composer.line.input`, and `dock.composer.bar`.
  */
 export function buildDockRegion(ctx: ComposerContext): TspNode {
+  const locale = localeFromSettings(ctx.settings, ctx.locale);
   const dockChildren: TspNode[] = [];
   const queuedMode =
     ctx.settings.queuedMessages === "send-immediately" ? "send-immediately" : "queue";
@@ -99,7 +102,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
               id: "dock.hud.working.label",
               k: "shimmer",
               p: {
-                spans: [{ t: ctx.workingLabel || "Working", s: "muted" }],
+                spans: [{ t: ctx.workingLabel || t(locale, "common.working"), s: "muted" }],
                 key: "label",
                 mode: "classic",
                 palette: {
@@ -126,7 +129,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
                 gap: "xs",
                 key: "stop",
                 role: "omp.working.stop",
-                title: "Stop  esc",
+                title: t(locale, "composer.stopTitle"),
                 actions: { click: "cancel-turn" },
               },
               c: [
@@ -138,7 +141,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
                 {
                   id: "dock.hud.working.stop.t",
                   k: "text",
-                  p: { text: "Stop", key: "t" },
+                  p: { text: t(locale, "common.stop"), key: "t" },
                 },
               ],
             },
@@ -178,10 +181,10 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           id: `${qid}.n`,
           k: "badge",
           p: {
-            text: `${count} queued`,
+            text: t(locale, "composer.queuedCount", { count }),
             key: "n",
             role: "omp.queue.count",
-            title: `${count} messages queued`,
+            title: t(locale, "composer.queuedTitle", { count }),
           },
         });
       }
@@ -195,7 +198,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
             gap: "xs",
             key: "edit",
             role: "omp.queue.edit",
-            title: "Edit",
+            title: t(locale, "common.edit"),
             actions: { click: "edit-last-queued" },
           },
           c: [
@@ -207,7 +210,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
             {
               id: `${qid}.edit.t`,
               k: "text",
-              p: { text: "Edit", key: "t" },
+              p: { text: t(locale, "common.edit"), key: "t" },
             },
           ],
         });
@@ -221,7 +224,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           gap: "sm",
           key: `q${idx}`,
           role: "omp.queue.item",
-          title: "Click to edit queued message",
+          title: t(locale, "composer.queuedItemTitle"),
           actions: { click: `edit-queued:${idx}` },
         },
         c: rowChildren,
@@ -300,7 +303,11 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         label: `${pct}%`,
         total: formatCompact(size),
         thresholds: { warn: 0.6, bad: 0.85 },
-        title: `Context ${pct}% used\n${formatCompact(used)} of ${formatCompact(size)} tokens`,
+        title: t(locale, "composer.contextTitle", {
+          pct,
+          used: formatCompact(used),
+          size: formatCompact(size),
+        }),
       },
     });
   }
@@ -330,7 +337,9 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       .map((line) => line.slice(0, 14))
       .join("\n");
     const countLabel =
-      paste.lineCount > 1 ? `+${paste.lineCount} lines` : `${paste.charCount} chars`;
+      paste.lineCount > 1
+        ? t(locale, "composer.pasteLines", { count: paste.lineCount })
+        : t(locale, "composer.pasteChars", { count: paste.charCount });
     chipNodes.push({
       id: `dock.composer.chips.paste:${paste.n}`,
       k: "card",
@@ -340,11 +349,18 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         kind: "paste",
         expansion: paste.content,
         tone: "accent",
-        head: [{ t: `Paste #${paste.n}`, s: "strong" }],
-        title: "Click to preview & edit · right-click to remove",
+        head: [{ t: t(locale, "composer.pasteChipTitle", { n: paste.n }), s: "strong" }],
+        title: t(locale, "composer.pastePreviewHint"),
         actions: {
           click: `preview-paste=${paste.n}`,
-          menu: [{ id: `remove-paste=${paste.n}`, label: "Remove", icon: "x", danger: true }],
+          menu: [
+            {
+              id: `remove-paste=${paste.n}`,
+              label: t(locale, "common.remove"),
+              icon: "x",
+              danger: true,
+            },
+          ],
         },
       },
       c: [
@@ -387,9 +403,9 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
 
   const editorPlaceholder = ctx.busy
     ? queuedMode === "send-immediately"
-      ? "Steer active turn (Enter) · Queue after turn (Alt+Enter / Ctrl+Enter)"
-      : "Queue follow-up (Enter) · Steer now (Alt+Enter / Ctrl+Enter)"
-    : "Ask Antigravity — / commands · @ files · Ctrl+V image";
+      ? t(locale, "composer.placeholder.busySteer")
+      : t(locale, "composer.placeholder.busyQueue")
+    : t(locale, "composer.placeholder");
 
   // Editor input row
   composerChildren.push({
@@ -434,7 +450,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         level: normalizeEffortLevel(ctx.effortLevel),
         key: "effort",
         role: "omp.composer.model.effort",
-        title: `Thinking: ${capitalize(ctx.effortLevel)} · click to cycle  ⇧⇥`,
+        title: t(locale, "composer.effortTitle", { level: capitalize(ctx.effortLevel) }),
         actions: { click: ctx.hasEffortOption ? "cycle-effort" : "open-effort" },
       },
     });
@@ -465,7 +481,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       key: "model",
       role: "omp.composer.model",
       composerPart: "model",
-      title: `Model: ${ctx.modelLabel} · click to switch`,
+      title: t(locale, "composer.modelTitle", { model: ctx.modelLabel }),
       actions: { click: "open-model" },
     },
     c: modelChildren,
@@ -502,8 +518,8 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         role: "omp.composer.mode",
         ...(isYolo ? { tone: "warning" } : {}),
         title: isYolo
-          ? "Mode: YOLO (auto-approving all permissions) · click to switch"
-          : `Mode: ${ctx.modeLabel} · click to switch`,
+          ? t(locale, "composer.modeYoloTitle")
+          : t(locale, "composer.modeTitle", { mode: ctx.modeLabel }),
         actions: { click: "open-mode" },
       },
       c: modeChildren,
@@ -520,13 +536,13 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         icon: "cpu",
         text: ctx.orchestratorSummary,
         priority: 20,
-        title: "Orchestrator Planner → Worker (/orch, Alt+O)",
+        title: t(locale, "composer.orchTitle"),
         actions: { click: "open-orchestrator" },
       },
     });
   }
   if (ctx.settings.showUsage && ctx.quota && ctx.quota.groups.length > 0) {
-    const seg = formatQuotaSummarySeg(ctx.quota, ctx.modelLabel, ctx.now);
+    const seg = formatQuotaSummarySeg(ctx.quota, ctx.modelLabel, ctx.now, locale);
     if (seg) {
       extraSegs.push({
         id: "dock.composer.bar.extras.quota",
@@ -549,13 +565,16 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       k: "seg",
       p: {
         side: "right",
-        text: queuedMode === "send-immediately" ? "Steer" : "Queue",
+        text:
+          queuedMode === "send-immediately"
+            ? t(locale, "composer.delivery.steer")
+            : t(locale, "composer.delivery.queue"),
         tone: queuedMode === "send-immediately" ? "accent" : "muted",
         priority: 15,
         title:
           queuedMode === "send-immediately"
-            ? "Enter steers active turn · Alt+Enter / Ctrl+Enter queues · click to switch"
-            : "Enter queues after turn · Alt+Enter / Ctrl+Enter steers · click to switch",
+            ? t(locale, "composer.delivery.steerTitle")
+            : t(locale, "composer.delivery.queueTitle"),
         actions: { click: "toggle-queued-messages" },
       },
     });
@@ -567,7 +586,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       k: "seg",
       p: {
         side: "right",
-        text: `${ctx.tokensPerSec.toFixed(1)} tok/s`,
+        text: t(locale, "composer.rate", { rate: ctx.tokensPerSec.toFixed(1) }),
         tone: "muted",
         priority: 10,
       },
@@ -583,7 +602,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         role: "omp.composer.rate",
         value: Number(ctx.tokensPerSec.toFixed(1)),
         unit: "tok/s",
-        title: "Generation rate",
+        title: t(locale, "composer.rateTitle"),
       },
     });
   }
@@ -611,10 +630,10 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       id: "dock.composer.bar.stop",
       k: "text",
       p: {
-        text: "Stop",
+        text: t(locale, "common.stop"),
         key: "stop",
         role: "omp.composer.stop",
-        title: "Stop  esc",
+        title: t(locale, "composer.stopTitle"),
         tone: "error",
         actions: { click: "cancel-turn" },
       },
@@ -622,9 +641,9 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
   } else {
     const sendTitle = ctx.busy
       ? queuedMode === "send-immediately"
-        ? "Steer turn  ⏎  (Queue  ⌥⏎ / ⌃⏎)"
-        : "Queue  ⏎  (Steer  ⌥⏎ / ⌃⏎)"
-      : "Send  ⏎";
+        ? t(locale, "composer.send.steerTitle")
+        : t(locale, "composer.send.queueTitle")
+      : t(locale, "composer.sendTitle");
     barChildren.push({
       id: "dock.composer.bar.send",
       k: "kbd",

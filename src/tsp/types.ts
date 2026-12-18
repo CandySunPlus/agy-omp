@@ -35,6 +35,7 @@ export interface TspHelloReply {
   dark?: boolean;
   reduceMotion?: boolean;
   hour12?: boolean;
+  locale?: string;
 }
 
 export interface TspEvent {
