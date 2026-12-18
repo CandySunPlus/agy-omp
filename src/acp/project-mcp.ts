@@ -238,6 +238,9 @@ export function parseJsoncObject(
 ): { ok: true; data: Record<string, unknown> } | { ok: false; error: string } {
   try {
     const stripped = stripJsonCommentsAndTrailingCommas(raw);
+    if (stripped.trim().length === 0) {
+      return { ok: true, data: {} };
+    }
     const parsed = JSON.parse(stripped) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return { ok: false, error: "Expected a JSON object at top level" };

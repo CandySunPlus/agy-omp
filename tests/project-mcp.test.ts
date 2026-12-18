@@ -497,4 +497,66 @@ describe("project-mcp JSONC, discovery, normalization & trust", () => {
     const afterEnable = JSON.parse(readFileSync(projFile, "utf8")) as Record<string, any>;
     expect("disabled" in afterEnable.mcpServers.fs).toBe(false);
   });
+
+  test("treats empty, whitespace, BOM, and comment-only JSONC as empty object while rejecting malformed JSON", () => {
+    for (const emptyInput of ["", "  \r\n\t ", "\uFEFF", "\uFEFF  \n", "// comment\n/* block */"]) {
+      expect(parseJsoncObject(emptyInput)).toEqual({ ok: true, data: {} });
+    }
+
+    expect(parseJsoncObject('{ "mcpServers": {').ok).toBe(false);
+    expect(parseJsoncObject("[]").ok).toBe(false);
+    expect(parseJsoncObject("null").ok).toBe(false);
+  });
+
+  test("ignores empty or comment-only global, project, and plugin mcp_config.json without warnings while still warning on invalid JSON", () => {
+    const root = makeTempDir("mcp-empty-");
+    const home = makeTempDir("mcp-empty-home-");
+    mkdirSync(join(root, ".git"), { recursive: true });
+    mkdirSync(join(root, ".agents"), { recursive: true });
+    mkdirSync(join(home, ".gemini", "config", "plugins", "empty-plug"), { recursive: true });
+
+    const globalCfg = join(home, ".gemini", "config", "mcp_config.json");
+    const projectCfg = join(root, ".agents", "mcp_config.json");
+    const pluginCfg = join(home, ".gemini", "config", "plugins", "empty-plug", "mcp_config.json");
+
+    writeFileSync(globalCfg, "");
+    writeFileSync(projectCfg, "");
+    writeFileSync(
+      join(home, ".gemini", "config", "plugins", "empty-plug", "plugin.json"),
+      JSON.stringify({ name: "Empty Plug" }),
+    );
+    writeFileSync(pluginCfg, "// comment\n/* block */\n");
+
+    const invEmpty = loadMcpInventory({
+      cwd: root,
+      homeDir: home,
+      mode: "always",
+    });
+    expect(invEmpty.servers).toEqual([]);
+    expect(invEmpty.warnings).toEqual([]);
+
+    writeFileSync(projectCfg, "\uFEFF// comment-only project config\n");
+    const invComment = loadMcpInventory({
+      cwd: root,
+      homeDir: home,
+      mode: "always",
+    });
+    expect(invComment.servers).toEqual([]);
+    expect(invComment.warnings).toEqual([]);
+
+    writeFileSync(globalCfg, '{ "mcpServers": {');
+    const invInvalid = loadMcpInventory({
+      cwd: root,
+      homeDir: home,
+      mode: "always",
+    });
+    expect(
+      invInvalid.warnings.some(
+        (w) =>
+          w.code === "parse_error" &&
+          w.sourcePath === globalCfg &&
+          w.message.includes("mcp_config.json"),
+      ),
+    ).toBe(true);
+  });
 });
