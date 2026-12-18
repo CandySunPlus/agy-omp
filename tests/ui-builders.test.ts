@@ -23,17 +23,20 @@ const SETTINGS: UiSettings = {
 };
 
 describe("OMP UI Builders (Tern ACP parity)", () => {
-  test("charts settled comparisons without changing streamed, interrupted or unsupported replies", () => {
-    const table = "| 文件 | 耗时 |\n| --- | ---: |\n| [a.ts](file:///a.ts) | 10 ms |\n| `b.ts` | **25 ms** |";
+  test("charts completed tables as native SVG without mutating the message or duplicating usage", () => {
+    const table = "| Quarter | Revenue |\n| --- | ---: |\n| Q1 | 10 |\n| Q2 | 20 |\n| Q3 | 30 |\n| Q4 | 40 |";
     const text = `${table}\n\n说明\n\n${table}`;
     const reply: TranscriptItem = { id: "r", kind: "reply", text, at: 1, live: true };
-    const render = (supportsChartKind = true) => buildMainRegion({
+    const render = (autoGraph = true) => buildMainRegion({
       agentName: "Antigravity", agentVersion: "1.6", cwd: "/workspace",
       modelLabel: "Test", modeLabel: "Default", effortLabel: null,
       connecting: false, connectionError: null, now: 10, settings: SETTINGS,
-      items: [reply], supportsChartKind,
+      items: [reply], autoGraph,
     }).c![1]!.c!;
-    expect(render()[0]?.p).toMatchObject({ text, stream: true });
+    const streaming = render();
+    expect(streaming[1]?.p?.text).toStartWith("```svg\n<svg");
+    expect(streaming[2]?.p?.stream).toBe(true);
+    expect(streaming[2]?.p?.text).not.toContain("Q4");
     reply.live = false;
     expect(render(false).map(n => n.p?.text)).toEqual([text]);
     reply.interrupted = true;
@@ -41,16 +44,20 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     reply.interrupted = false;
     reply.durationMs = 9;
     const nodes = render();
-    expect(nodes.map(n => n.k)).toEqual(["md", "chart", "md", "chart", "row"]);
-    expect(nodes[1]?.p?.series).toMatchObject([{ label: "a.ts", value: 10 }, { label: "b.ts", value: 25 }]);
-    expect(nodes.filter(n => n.k === "md").map(n => n.p?.text).join("\n")).toBe(text);
+    expect(nodes.map(n => n.k)).toEqual(["md", "md", "md", "md", "row"]);
+    for (const chart of [nodes[1], nodes[3]]) {
+      expect(chart?.p?.text).toStartWith("```svg\n<svg");
+      expect(chart?.p?.text).toContain("var(--");
+      expect(chart?.p?.text).toContain("Revenue");
+    }
+    expect(`${nodes[0]?.p?.text}${nodes[2]?.p?.text}`).toBe(text);
+    expect(reply.text).toBe(text);
     expect(render().filter(n => n.k === "row")).toHaveLength(1);
     delete reply.durationMs;
     for (const source of [
       `\`\`\`md\n\n${table}\n\`\`\``, `~~~md\n\n${table}\n\n~~~`,
-      `:::details Sample\n\n${table}\n\n:::`, table.replace("25 ms", "25 s"),
-      table.replace("25 ms", "N/A"), table.replace("25 ms", "10 ms"),
-      `${table}\n| c | 7 ms | extra |`,
+      `:::details Sample\n\n${table}\n\n:::`, table.replace(/\d0/g, "10"),
+      table.replace(/\d0/g, "N/A"), table.split("\n").slice(0, 4).join("\n"),
     ]) {
       reply.text = source;
       expect(render().map(n => n.p?.text)).toEqual([source]);

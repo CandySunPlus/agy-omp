@@ -10,7 +10,10 @@
         "packages/wire",
         "packages/tui",
         "packages/coding-agent/src/modes",
-        "packages/coding-agent/src/ui"
+        "packages/coding-agent/src/ui",
+        "packages/coding-agent/src/auto-graph",
+        "packages/coding-agent/src/session/transcript",
+        "packages/utils/src"
       ],
       "watchPaths": [
         "packages/wire/src/tsp.ts",
@@ -18,7 +21,12 @@
         "packages/tui/src/native",
         "packages/tui/src",
         "packages/coding-agent/src/modes/interactive",
-        "packages/coding-agent/src/ui"
+        "packages/coding-agent/src/ui",
+        "packages/coding-agent/src/auto-graph",
+        "packages/coding-agent/src/session/transcript/table-chart.ts",
+        "packages/utils/src/marked",
+        "packages/utils/src/math-delimiters.ts",
+        "packages/utils/src/ansi-escape.ts"
       ],
       "scanPaths": [
         "packages/wire/src",
@@ -76,6 +84,24 @@
       ],
       "ternSdk": [
         "typescript"
+      ]
+    },
+    {
+      "area": "Reply figures and Markdown (vendored OMP e685ac7, native Tern surface)",
+      "local": [
+        "src/omp",
+        "src/ui/reply-figures.ts",
+        "src/ui/reply-directives.ts",
+        "src/ui/reply-embeds.ts"
+      ],
+      "omp": [
+        "packages/coding-agent/src/auto-graph",
+        "packages/coding-agent/src/session/transcript/table-chart.ts",
+        "packages/coding-agent/src/ui/transcript/figures",
+        "packages/tui/src/text/markdown",
+        "packages/utils/src/marked",
+        "packages/utils/src/math-delimiters.ts",
+        "packages/utils/src/ansi-escape.ts"
       ]
     },
     {
@@ -173,6 +199,11 @@
         "src/acp/omp-settings.ts"
       ],
       "reason": "Client-side virtual YOLO execution mode with warning tone and bolt icon."
+    },
+    {
+      "id": "acp-native-figures",
+      "scope": ["src/omp", "src/ui/reply-figures.ts", "src/ui/reply-embeds.ts"],
+      "reason": "Use OMP's local auto-graph path, not its private model judge. Tern owns SVG, Mermaid, image loading and web previews; ACP carries Markdown, not TSP nodes."
     },
     {
       "id": "acp-backend-mapping",
