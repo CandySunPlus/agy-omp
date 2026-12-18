@@ -80,6 +80,13 @@ export const BUILTIN_COMMANDS: Array<{
     aliases: ["skill"],
     shortcut: ["alt", "s"],
   },
+  {
+    name: "mcp",
+    detail: "Inspect & manage project, global, and plugin MCP servers",
+    icon: "layers",
+    instant: true,
+    aliases: ["mcps"],
+  },
   { name: "mode", detail: "Switch execution mode (Default / Accept edits / Auto / Plan / YOLO)", icon: "sliders", instant: true, shortcut: ["alt", "m"] },
   { name: "yolo", detail: "Toggle YOLO mode (auto-approve all tool permissions)", icon: "bolt", instant: true },
   { name: "effort", detail: "Switch reasoning effort level (Low / Medium / High / Extra)", icon: "brain", instant: true, shortcut: ["shift", "tab"] },
@@ -105,6 +112,7 @@ const BUILTIN_DETAIL_KEYS: Record<string, MessageKey> = {
   model: "cmd.model.detail",
   orchestrator: "cmd.orchestrator.detail",
   skills: "cmd.skills.detail",
+  mcp: "cmd.mcp.detail",
   mode: "cmd.mode.detail",
   yolo: "cmd.yolo.detail",
   effort: "cmd.effort.detail",
@@ -263,6 +271,15 @@ export const COMMAND_FLAGS: Record<string, CommandFlagDef[]> = {
     { flag: "--no-plugin", detail: "Skip updating the Tern Luau plugin" },
     { flag: "--version", detail: "Install a specific release version (e.g. v0.2.0)" },
   ],
+  mcp: [
+    { flag: "list", detail: "Inspect all configured MCP servers and their statuses", recommended: true },
+    { flag: "status", detail: "Show unified MCP server status summary" },
+    { flag: "reload", detail: "Reload project MCP configs and restart session worker" },
+    { flag: "trust", detail: "Trust this repository's .agents/mcp_config.json" },
+    { flag: "untrust", detail: "Revoke MCP trust approval for this repository" },
+    { flag: "enable", detail: "Enable a disabled project or global MCP server" },
+    { flag: "disable", detail: "Disable a project or global MCP server" },
+  ],
 };
 
 const FLAG_DETAIL_KEYS: Record<string, Record<string, MessageKey>> = {
@@ -370,6 +387,15 @@ const FLAG_DETAIL_KEYS: Record<string, Record<string, MessageKey>> = {
     "--force": "flag.update.force",
     "--no-plugin": "flag.update.noPlugin",
     "--version": "flag.update.version",
+  },
+  mcp: {
+    list: "flag.mcp.list",
+    status: "flag.mcp.status",
+    reload: "flag.mcp.reload",
+    trust: "flag.mcp.trust",
+    untrust: "flag.mcp.untrust",
+    enable: "flag.mcp.enable",
+    disable: "flag.mcp.disable",
   },
 };
 

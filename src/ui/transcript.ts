@@ -1,5 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import type { QueuedMessageMode } from "../acp/agy-settings.ts";
+import type { ProjectMcpMode } from "../acp/omp-settings.ts";
 import type {
   AcpPermissionOption,
   AcpPlanEntry,
@@ -108,6 +109,7 @@ export interface UiSettings {
   autocompleteStyle?: "bar" | "list";
   hostChips?: Array<"place" | "git" | "pull">;
   defaultMode?: string;
+  projectMcpMode?: ProjectMcpMode;
 }
 
 export interface ToastData {

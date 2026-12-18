@@ -4,6 +4,8 @@ import type {
   AcpContentBlock,
   AcpInitializeResult,
   AcpListSessionsResult,
+  AcpMcpCapabilities,
+  AcpMcpServer,
   AcpNewSessionResult,
   AcpPromptResult,
   AcpRequestPermissionParams,
@@ -120,39 +122,56 @@ export class AcpClient {
     }
   }
 
-  async newSession(cwd: string, additionalDirectories?: string[]): Promise<AcpNewSessionResult> {
+  getMcpCapabilities(): AcpMcpCapabilities {
+    return this.initResult?.agentCapabilities?.mcpCapabilities ?? {};
+  }
+
+  async newSession(
+    cwd: string,
+    additionalDirectories?: string[],
+    mcpServers?: AcpMcpServer[],
+  ): Promise<AcpNewSessionResult> {
     return this.request<AcpNewSessionResult>("session/new", {
       cwd,
-      mcpServers: [],
+      mcpServers: mcpServers ?? [],
       ...(additionalDirectories && additionalDirectories.length > 0
         ? { additionalDirectories }
         : {}),
     });
   }
 
-  async loadSession(sessionId: string, cwd: string): Promise<AcpNewSessionResult> {
+  async loadSession(
+    sessionId: string,
+    cwd: string,
+    mcpServers?: AcpMcpServer[],
+  ): Promise<AcpNewSessionResult> {
     const caps = this.initResult?.agentCapabilities;
+    const servers = mcpServers ?? [];
     if (caps?.loadSession) {
       const res = await this.request<Omit<AcpNewSessionResult, "sessionId">>("session/load", {
         sessionId,
         cwd,
-        mcpServers: [],
+        mcpServers: servers,
       });
       return { sessionId, ...res };
     }
     const res = await this.request<Omit<AcpNewSessionResult, "sessionId">>("session/resume", {
       sessionId,
       cwd,
-      mcpServers: [],
+      mcpServers: servers,
     });
     return { sessionId, ...res };
   }
 
-  async forkSession(sessionId: string, cwd: string): Promise<AcpNewSessionResult> {
+  async forkSession(
+    sessionId: string,
+    cwd: string,
+    mcpServers?: AcpMcpServer[],
+  ): Promise<AcpNewSessionResult> {
     return this.request<AcpNewSessionResult>("session/fork", {
       sessionId,
       cwd,
-      mcpServers: [],
+      mcpServers: mcpServers ?? [],
     });
   }
 

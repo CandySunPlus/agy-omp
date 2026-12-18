@@ -1,6 +1,12 @@
 #!/usr/bin/env bun
 import { resolve } from "node:path";
-import { readSavedLanguage } from "./acp/omp-settings.ts";
+import { readAgyCliSettings } from "./acp/agy-settings.ts";
+import {
+  readProjectMcpMode,
+  readSavedLanguage,
+  readTrustedMcpProjects,
+} from "./acp/omp-settings.ts";
+import { formatMcpListMarkdown, loadMcpInventory } from "./acp/project-mcp.ts";
 import { AgyOmpApp, type AppLaunchOptions } from "./app.ts";
 import {
   type Locale,
@@ -22,6 +28,7 @@ function parseArgs(argv: string[]): { opts: AppLaunchOptions; showHelp: boolean;
   const opts: AppLaunchOptions = {
     cwd: process.cwd(),
     addDirs: [],
+    mcpConfigPaths: [],
   };
   let showHelp = false;
   let showVersion = false;
@@ -49,6 +56,13 @@ function parseArgs(argv: string[]): { opts: AppLaunchOptions; showHelp: boolean;
       opts.agent = argv[++i];
     } else if (a === "--add-dir" && i + 1 < argv.length) {
       opts.addDirs!.push(resolve(argv[++i]!));
+    } else if (a === "--mcp-config" && i + 1 < argv.length) {
+      opts.mcpConfigPaths!.push(resolve(argv[++i]!));
+    } else if (a.startsWith("--mcp-config=")) {
+      const val = a.slice("--mcp-config=".length).trim();
+      if (val) opts.mcpConfigPaths!.push(resolve(val));
+    } else if (a === "--no-project-mcp") {
+      opts.disableProjectMcp = true;
     } else if (a === "--sandbox") {
       opts.sandbox = true;
     } else if (a === "--dangerously-skip-permissions") {
@@ -86,6 +100,8 @@ function printHelp(locale: Locale): void {
       `  --lang <lang>                   ${t(locale, "cli.help.lang")}`,
       `  --cwd <dir>                     ${t(locale, "cli.help.cwd")}`,
       `  --add-dir <dir>                 ${t(locale, "cli.help.addDir")}`,
+      `  --mcp-config <path>             ${t(locale, "cli.help.mcpConfig")}`,
+      `  --no-project-mcp                ${t(locale, "cli.help.noProjectMcp")}`,
       `  --agent <name>                  ${t(locale, "cli.help.agent")}`,
       `  --sandbox                       ${t(locale, "cli.help.sandbox")}`,
       `  --dangerously-skip-permissions  ${t(locale, "cli.help.skipPerms")}`,
@@ -94,6 +110,7 @@ function printHelp(locale: Locale): void {
       `  -h, --help                      ${t(locale, "cli.help.help")}`,
       "",
       t(locale, "cli.help.commands"),
+      `  mcp [list] [options]            ${t(locale, "cli.help.mcpCmd")}`,
       `  update [check] [options]        ${t(locale, "cli.help.updateCmd")}`,
       "",
     ].join("\n"),
@@ -260,7 +277,94 @@ async function runUpdateCommand(argv: string[]): Promise<number> {
   }
 }
 
+async function runMcpCommand(argv: string[]): Promise<number> {
+  let cwd = process.cwd();
+  let json = false;
+  let showHelp = false;
+  let disableProjectMcp = false;
+  let language: ReturnType<typeof normalizeLanguagePreference> | undefined;
+  const mcpConfigPaths: string[] = [];
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "-h" || a === "--help") {
+      showHelp = true;
+    } else if (a === "--json") {
+      json = true;
+    } else if (a === "--no-project-mcp") {
+      disableProjectMcp = true;
+    } else if (a === "--cwd" && i + 1 < argv.length) {
+      cwd = resolve(argv[++i]!);
+    } else if (a === "--mcp-config" && i + 1 < argv.length) {
+      mcpConfigPaths.push(resolve(argv[++i]!));
+    } else if (a.startsWith("--mcp-config=")) {
+      const val = a.slice("--mcp-config=".length).trim();
+      if (val) mcpConfigPaths.push(resolve(val));
+    } else if (a === "--lang" && i + 1 < argv.length) {
+      language = normalizeLanguagePreference(argv[++i]);
+    } else if (a === "list" || a === "status") {
+      continue;
+    }
+  }
+
+  const locale = resolveLocale(language ?? readSavedLanguage(), {
+    hostLocale: readTernHostLocale(),
+  });
+
+  if (showHelp) {
+    process.stdout.write(
+      [
+        t(locale, "cli.mcp.tagline"),
+        "",
+        t(locale, "cli.mcp.usage"),
+        "",
+        t(locale, "cli.help.options"),
+        `  --cwd <dir>                     ${t(locale, "cli.help.cwd")}`,
+        `  --mcp-config <path>             ${t(locale, "cli.help.mcpConfig")}`,
+        `  --no-project-mcp                ${t(locale, "cli.help.noProjectMcp")}`,
+        `  --json                          ${t(locale, "cli.update.optJson")}`,
+        `  -h, --help                      ${t(locale, "cli.help.help")}`,
+        "",
+      ].join("\n"),
+    );
+    return 0;
+  }
+
+  const snapshot = loadMcpInventory({
+    cwd,
+    mode: readProjectMcpMode(),
+    disableAutoProjectMcp: disableProjectMcp,
+    trustedProjects: readTrustedMcpProjects(),
+    agySettings: readAgyCliSettings(),
+    extraConfigPaths: mcpConfigPaths,
+    locale,
+  });
+
+  if (json) {
+    const safeSnapshot = {
+      projectRoot: snapshot.projectRoot,
+      cwd: snapshot.cwd,
+      mode: snapshot.mode,
+      projectTrusted: snapshot.projectTrusted,
+      projectFingerprint: snapshot.projectFingerprint,
+      projectConfigFiles: snapshot.projectConfigFiles,
+      globalConfigFile: snapshot.globalConfigFile,
+      servers: snapshot.servers.map(({ acpServer: _omit, ...rest }) => rest),
+      warnings: snapshot.warnings,
+    };
+    process.stdout.write(`${JSON.stringify(safeSnapshot, null, 2)}\n`);
+    return 0;
+  }
+
+  process.stdout.write(`${formatMcpListMarkdown(snapshot, locale)}\n`);
+  return 0;
+}
+
 const rawArgv = process.argv.slice(2);
+if (rawArgv[0] === "mcp") {
+  const exitCode = await runMcpCommand(rawArgv.slice(1));
+  process.exit(exitCode);
+}
 if (rawArgv[0] === "update") {
   const exitCode = await runUpdateCommand(rawArgv.slice(1));
   process.exit(exitCode);
