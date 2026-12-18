@@ -21,7 +21,7 @@ import type { TspNode } from "../tsp/types.ts";
 import { AGY_OMP_VERSION } from "../version.ts";
 import { buildActivity, extractToolExitCode } from "./activity.ts";
 import { buildDiffHunks, formatDiffStat } from "./diff-util.ts";
-import { chartedReply } from "./reply-charts.ts";
+import { replyFigures } from "./reply-figures.ts";
 import type { SplashStyle } from "./splash/art.ts";
 
 export const ANTIGRAVITY_LOGO_SVG = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -148,7 +148,10 @@ export interface TranscriptContext {
   locale?: Locale;
   toast?: ToastData | null;
   supportsJsonKind?: boolean;
-  supportsChartKind?: boolean;
+  autoGraph?: boolean;
+  supportsWebKind?: boolean;
+  supportsStatsKind?: boolean;
+  supportsTreeKind?: boolean;
   now: number;
 }
 
@@ -176,7 +179,7 @@ export function buildMainRegion(ctx: TranscriptContext): TspNode {
         break;
       }
       case "reply":
-        children.push(buildTextReplyNode(item, ctx.supportsChartKind));
+        children.push(buildTextReplyNode(item, ctx));
         break;
       case "agent-notice":
         children.push(buildAgentNoticeNode(item));
@@ -1015,31 +1018,10 @@ export function buildInlineApprovalProps(
 }
 
 type Reply = Extract<TranscriptItem, { kind: "reply" }>;
-const chartCache = new WeakMap<Reply, { text: string; nodes?: TspNode[] }>();
 
-function buildTextReplyNode(item: Reply, charts = false): TspNode {
+function buildTextReplyNode(item: Reply, ctx: TranscriptContext): TspNode {
   const baseId = `main.${item.id}`;
-  let parts: TspNode[] | undefined;
-  if (charts && !item.live && !item.interrupted && item.text.includes("|")) {
-    let cached = chartCache.get(item);
-    if (cached?.text !== item.text) {
-      cached = { text: item.text, nodes: chartedReply(item.text, baseId) };
-      chartCache.set(item, cached);
-    }
-    parts = cached.nodes;
-  }
-  const children: TspNode[] = parts ? [...parts] : [
-    {
-      id: `${baseId}.body`,
-      k: "md",
-      p: {
-        text: item.text,
-        key: "body",
-        ...(item.live ? { stream: true } : {}),
-      },
-    },
-  ];
-
+  const children = [...replyFigures(item, ctx)];
   if (!item.live && item.durationMs !== undefined) {
     children.push({
       id: `${baseId}.usage`,

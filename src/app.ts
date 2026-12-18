@@ -7956,7 +7956,10 @@ export class AgyOmpApp {
       locale,
       toast: this.toast,
       supportsJsonKind: this.tsp.hasKind("json"),
-      supportsChartKind: this.tsp.hasKind("chart"),
+      autoGraph: process.env.AGY_OMP_AUTO_GRAPH !== "0",
+      supportsWebKind: this.tspHelloReceived && this.tsp.hasKind("web") && process.env.AGY_OMP_WEB !== "0",
+      supportsStatsKind: this.tsp.hasKind("stats"),
+      supportsTreeKind: this.tsp.hasKind("tree"),
       now,
     });
 

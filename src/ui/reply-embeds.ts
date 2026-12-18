@@ -1,0 +1,76 @@
+import { isAbsolute, relative, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { Token } from "../omp/markdown/lexer.ts";
+import type { TspNode } from "../tsp/types.ts";
+
+const embedLine = /^ {0,3}<(?:img|iframe)\b/i;
+const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'" };
+
+// OMP's standalone embed grammar. Consume whole attributes so `src` inside a
+// quoted title (or srcdoc) cannot turn an example into a live page.
+function parseEmbed(source: string) {
+  const tag = /^<(img|iframe)(\s[^>]*)?>\s*(<\/iframe>)?$/i.exec(source.trim());
+  if (!tag) return;
+  const frame = tag[1].toLowerCase() === "iframe";
+  if (!frame && tag[3]) return;
+  const attrs = tag[2]?.trimEnd() ?? "";
+  const attr = /\s*\/$|\s+([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+)))?/gy;
+  let src = "";
+  let title = "";
+  while (attr.lastIndex < attrs.length) {
+    const match = attr.exec(attrs);
+    if (!match) return;
+    if (!match[1]) break;
+    const name = match[1].toLowerCase();
+    if (name !== "src" && name !== "title") continue;
+    const value = (match[2] ?? match[3] ?? match[4] ?? "")
+      .replace(/&(amp|lt|gt|quot|apos|#39);/g, (_, key) => entities[key])
+      .trim();
+    if (name === "src") src ||= value;
+    else title ||= value;
+  }
+  if (src) return { frame, src, title };
+}
+
+/** Keep a half-written final embed line out of streaming Markdown. */
+export function holdPartialEmbed(text: string): string {
+  const start = text.lastIndexOf("\n") + 1;
+  const line = text.slice(start);
+  return embedLine.test(line) && !parseEmbed(line) ? text.slice(0, start) : text;
+}
+
+// Resolve addresses only. The Tern host, not this process, loads the page.
+function pageUrl(src: string, cwd: string): string | undefined {
+  if (/[\\\x00-\x1f\x7f]/.test(src) || src.startsWith("//")) return;
+  try {
+    if (/^https?:\/\/[^/]/i.test(src)) return new URL(src).href;
+    if (!isAbsolute(cwd) || (/^[a-z][\w+.-]*:/i.test(src) && !/^file:\/\//i.test(src))) return;
+    const url = new URL(src, pathToFileURL(cwd + sep));
+    if (url.protocol !== "file:" || url.host || url.pathname.startsWith("//")) return;
+    const file = fileURLToPath(url);
+    const path = relative(cwd, file);
+    if (!path || path === ".." || isAbsolute(path) || path.startsWith(`..${sep}`)) return;
+    if (!/\.html?$/i.test(file) || /[\\\x00-\x1f\x7f]/.test(file)) return;
+    return url.href;
+  } catch {
+    // Malformed addresses and encoded path separators stay literal Markdown.
+    return;
+  }
+}
+
+export function renderEmbed(
+  token: Token,
+  id: string,
+  ctx: { cwd: string; supportsWebKind?: boolean; supportsStatsKind?: boolean; supportsTreeKind?: boolean },
+): TspNode | undefined {
+  // Tern's md already renders <img> with its original dimensions and cwd.
+  if ((token.type !== "html" && token.type !== "paragraph") || !/^ {0,3}<iframe\b/i.test(token.raw)) return;
+  const embed = parseEmbed(token.raw);
+  if (!embed?.frame) return;
+  const url = pageUrl(embed.src, ctx.cwd);
+  if (!url) return;
+  const { title } = embed;
+  return ctx.supportsWebKind
+    ? { id, k: "web", p: { key: id, url, ...(title ? { title } : {}) } }
+    : { id, k: "text", p: { key: id, spans: [{ t: title || embed.src, href: url }] } };
+}

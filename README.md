@@ -143,7 +143,11 @@ You can bind any preferred shortcuts to these commands in **Settings › Keyboar
 
 On agents supporting system prompt append, new sessions in both clients ask for brief progress at milestones and rich Markdown when useful. Updates are model-generated, not periodic timers. Set `AGY_OMP_GUIDANCE=0` before starting a new session to opt out. Resuming a session keeps its existing instructions.
 
-In `agy-omp`, Tern folds thoughts with tool work, leaving progress messages visible. Three or more consecutive successful reads or searches share an expandable summary. Tern renders Mermaid, static SVG, callouts, tabs and columns in Markdown. On hosts supporting charts, short two-column comparisons (category and numeric value, consistent units) also get a bar chart after streaming finishes.
+In `agy-omp`, Tern folds thoughts with tool work, leaving progress messages visible. Three or more consecutive successful reads or searches share an expandable summary.
+
+- Completed numeric tables use [OMP's local chart planner](https://github.com/can1357/oh-my-pi/tree/e685ac70ca400aa0817e881a554ef27554fb690b/packages/coding-agent/src/auto-graph). It draws a theme-aware SVG when a chart adds information, including for multi-column tables. Small or uniform comparisons may stay tables. No extra model request is made. Set `AGY_OMP_AUTO_GRAPH=0` to disable automatic charts.
+- Replies support Mermaid, static SVG, images, callouts, tabs, columns, stats, steps, cards and directory trees. Put an `<iframe src="demo.html" title="Preview"></iframe>` on its own line to preview a workspace HTML page or an HTTP(S) URL. **Tern may load a page when it becomes visible.** Set `AGY_OMP_WEB=0` to show links instead.
+- The transparent proxy passes Markdown through; its host controls rendering. The standalone renderer does not change saved messages.
 
 ## Slash Commands & Shortcuts (`agy-omp`)
 
