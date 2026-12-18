@@ -2,7 +2,13 @@
 import { resolve } from "node:path";
 import { readSavedLanguage } from "./acp/omp-settings.ts";
 import { AgyOmpApp, type AppLaunchOptions } from "./app.ts";
-import { type Locale, normalizeLanguagePreference, resolveLocale, t } from "./i18n/index.ts";
+import {
+  type Locale,
+  normalizeLanguagePreference,
+  readTernHostLocale,
+  resolveLocale,
+  t,
+} from "./i18n/index.ts";
 
 function parseArgs(argv: string[]): { opts: AppLaunchOptions; showHelp: boolean } {
   const opts: AppLaunchOptions = {
@@ -76,7 +82,9 @@ function printHelp(locale: Locale): void {
 
 const { opts, showHelp } = parseArgs(process.argv.slice(2));
 if (showHelp) {
-  const locale = resolveLocale(opts.initialLanguage ?? readSavedLanguage());
+  const locale = resolveLocale(opts.initialLanguage ?? readSavedLanguage(), {
+    hostLocale: readTernHostLocale(),
+  });
   printHelp(locale);
   process.exit(0);
 }

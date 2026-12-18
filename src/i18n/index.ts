@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { en } from "./en.ts";
 import { zh } from "./zh.ts";
 
@@ -41,16 +44,34 @@ export function normalizeLanguagePreference(raw?: unknown): LanguagePreference {
 }
 
 /**
+ * Parses a colon-separated `LANGUAGE` preference list (GNU gettext format, e.g.
+ * `zh_CN:zh:en_US:en`) and returns the first supported locale, or `null`.
+ */
+export function parseLanguageList(raw?: string | null): Locale | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  for (const entry of raw.split(":")) {
+    const normalized = normalizeLocale(entry);
+    if (normalized) return normalized;
+  }
+  return null;
+}
+
+/**
  * Detects the best matching locale from environment variables (`AGY_OMP_LANG`, `LC_ALL`,
- * `LC_MESSAGES`, `LANG`) and `Intl.DateTimeFormat`, falling back to `"en"`.
+ * `LANGUAGE`, `LC_MESSAGES`, `LANG`) and `Intl.DateTimeFormat`, falling back to `"en"`.
  */
 export function detectSystemLocale(
   env: Record<string, string | undefined> = process.env,
   intlLocale?: string,
 ): Locale {
-  for (const candidate of [env.AGY_OMP_LANG, env.LC_ALL, env.LC_MESSAGES, env.LANG]) {
-    const normalized = normalizeLocale(candidate);
-    if (normalized) return normalized;
+  for (const candidate of [
+    normalizeLocale(env.AGY_OMP_LANG),
+    normalizeLocale(env.LC_ALL),
+    parseLanguageList(env.LANGUAGE),
+    normalizeLocale(env.LC_MESSAGES),
+    normalizeLocale(env.LANG),
+  ]) {
+    if (candidate) return candidate;
   }
 
   let resolvedIntl = intlLocale;
@@ -65,8 +86,43 @@ export function detectSystemLocale(
 }
 
 /**
+ * Resolves the state file path written by the Tern host/window plugin whenever Tern UI's
+ * active locale is detected or switched (`${XDG_STATE_HOME:-~/.local/state}/agy-omp/tern-locale.json`).
+ */
+export function resolveTernLocaleStatePath(
+  env: Record<string, string | undefined> = process.env,
+  home = homedir(),
+): string {
+  const xdg = env.XDG_STATE_HOME?.trim();
+  const baseDir = xdg && xdg.length > 0 ? xdg : join(home, ".local", "state");
+  return join(baseDir, "agy-omp", "tern-locale.json");
+}
+
+/**
+ * Reads the persisted Tern UI host locale from `tern-locale.json`, returning `null` if absent,
+ * unreadable, or not a recognized supported locale.
+ */
+export function readTernHostLocale(
+  filePath?: string,
+  env: Record<string, string | undefined> = process.env,
+  home = homedir(),
+): Locale | null {
+  const target = filePath ?? resolveTernLocaleStatePath(env, home);
+  try {
+    const raw = readFileSync(target, "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const rawLocale = (parsed as { locale?: unknown }).locale;
+    return typeof rawLocale === "string" ? normalizeLocale(rawLocale) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Resolves the effective UI locale from user preference, optional explicit `AGY_OMP_LANG`
- * override, optional Tern host locale (`hello.locale`), and system locale.
+ * override, optional Tern host locale (`hello.locale` / `readTernHostLocale()` /
+ * `AGY_OMP_HOST_LOCALE`), and system locale.
  */
 export function resolveLocale(
   pref?: LanguagePreference | string | null,
@@ -88,7 +144,7 @@ export function resolveLocale(
   const envOverride = normalizeLocale(env.AGY_OMP_LANG);
   if (envOverride) return envOverride;
 
-  const host = normalizeLocale(opts?.hostLocale);
+  const host = normalizeLocale(opts?.hostLocale) ?? normalizeLocale(env.AGY_OMP_HOST_LOCALE);
   if (host) return host;
 
   return detectSystemLocale(env, opts?.intlLocale);

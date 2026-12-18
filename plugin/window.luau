@@ -16,6 +16,7 @@ type PaneRecoveryRecord = {
 
 local KV_AUTO_RESUME = "auto_resume"
 local KV_INTERRUPTED = "interrupted_sessions"
+local KV_TERN_UI_LOCALE = "tern_ui_locale"
 local MAX_RECORD_AGE_MS = 7 * 24 * 60 * 60 * 1000
 local MAX_STATE_BYTES = 65536
 local MAX_SETTINGS_BYTES = 16384
@@ -86,7 +87,20 @@ local function resolve_ui_locale(): string
 			return normalized
 		end
 	end
-	for _, var_name in { "LC_ALL", "LC_MESSAGES", "LANG" } do
+	local lc_all = normalize_locale_tag(tern.getenv("LC_ALL"))
+	if lc_all ~= nil then
+		return lc_all
+	end
+	local raw_language = tern.getenv("LANGUAGE")
+	if type(raw_language) == "string" and raw_language ~= "" then
+		for entry in raw_language:gmatch("[^:]+") do
+			local val = normalize_locale_tag(entry)
+			if val ~= nil then
+				return val
+			end
+		end
+	end
+	for _, var_name in { "LC_MESSAGES", "LANG" } do
 		local val = normalize_locale_tag(tern.getenv(var_name))
 		if val ~= nil then
 			return val
@@ -139,10 +153,10 @@ local function now_unix_ms(): number
 	return 0
 end
 
-local function pane_state_dir(): string?
+local function agy_omp_state_dir(): string?
 	local xdg = tern.getenv("XDG_STATE_HOME")
 	if xdg ~= nil and xdg ~= "" then
-		return xdg:gsub("[/\\]+$", "") .. "/agy-omp/panes"
+		return xdg:gsub("[/\\]+$", "") .. "/agy-omp"
 	end
 	local home = tern.getenv("HOME")
 	if home == nil or home == "" then
@@ -151,7 +165,96 @@ local function pane_state_dir(): string?
 	if home == nil or home == "" then
 		return nil
 	end
-	return home:gsub("[/\\]+$", "") .. "/.local/state/agy-omp/panes"
+	return home:gsub("[/\\]+$", "") .. "/.local/state/agy-omp"
+end
+
+local function pane_state_dir(): string?
+	local base = agy_omp_state_dir()
+	if base == nil then
+		return nil
+	end
+	return base .. "/panes"
+end
+
+local function tern_locale_state_path(): string?
+	local base = agy_omp_state_dir()
+	if base == nil then
+		return nil
+	end
+	return base .. "/tern-locale.json"
+end
+
+local function read_tern_locale_file(path: string): string?
+	local ok_ex, exists = pcall(tern.fs.exists, path)
+	if not ok_ex or not exists then
+		return nil
+	end
+	local ok_read, raw = pcall(tern.fs.read, path, MAX_SETTINGS_BYTES)
+	if not ok_read or type(raw) ~= "string" or raw == "" then
+		return nil
+	end
+	local ok_dec, decoded = pcall(tern.json.decode, raw)
+	if not ok_dec or type(decoded) ~= "table" then
+		return nil
+	end
+	local loc = (decoded :: { [string]: any }).locale
+	if type(loc) ~= "string" then
+		return nil
+	end
+	local trimmed = loc:match("^%s*(.-)%s*$") or loc
+	if trimmed == "" then
+		return nil
+	end
+	return trimmed
+end
+
+local function persist_tern_ui_locale(raw_locale: string?): ()
+	local candidate: string? = raw_locale
+	if candidate == nil then
+		local ok_loc, host_loc = pcall(tern.i18n.locale)
+		if ok_loc and type(host_loc) == "string" then
+			candidate = host_loc
+		end
+	end
+	if candidate == nil then
+		return
+	end
+	local trimmed = candidate:match("^%s*(.-)%s*$") or candidate
+	if trimmed == "" then
+		return
+	end
+
+	local updated_at = now_unix_ms()
+	local ok_kv, existing_kv = pcall(tern.kv.get, KV_TERN_UI_LOCALE)
+	local kv_matches = ok_kv
+		and type(existing_kv) == "table"
+		and (existing_kv :: { [string]: any }).locale == trimmed
+	if not kv_matches then
+		pcall(tern.kv.set, KV_TERN_UI_LOCALE, {
+			locale = trimmed,
+			updatedAt = updated_at,
+		})
+	end
+
+	local state_dir = agy_omp_state_dir()
+	local state_path = tern_locale_state_path()
+	if state_dir == nil or state_path == nil then
+		return
+	end
+	if read_tern_locale_file(state_path) == trimmed then
+		return
+	end
+	local ok_dir, dir_exists = pcall(tern.fs.exists, state_dir)
+	if not ok_dir or not dir_exists then
+		pcall(tern.fs.mkdir, state_dir)
+	end
+	local ok_enc, encoded = pcall(tern.json.encode, {
+		locale = trimmed,
+		updatedAt = updated_at,
+	})
+	if ok_enc and type(encoded) == "string" then
+		pcall(tern.fs.write, state_path, encoded)
+	end
 end
 
 local function sanitize_pane_key(raw: string?): string?
@@ -508,3 +611,13 @@ tern.command({
 		)
 	end,
 })
+
+persist_tern_ui_locale(nil)
+
+tern.on("window_start", function(_cx: WindowCx): ()
+	persist_tern_ui_locale(nil)
+end)
+
+tern.on("locale", function(ev: LocaleEvent, _cx: WindowCx): ()
+	persist_tern_ui_locale(ev.locale)
+end)

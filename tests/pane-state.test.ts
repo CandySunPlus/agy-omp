@@ -314,9 +314,15 @@ describe("Tern plugin manifest & Luau scripts sanity", () => {
     ] as const) {
       expect(src.startsWith("--!strict"), name).toBe(true);
       expect(src.includes("require("), name).toBe(false);
-      expect(src.includes("agy-omp/panes"), name).toBe(true);
+      expect(src.includes("agy-omp"), name).toBe(true);
+      expect(src.includes("/panes"), name).toBe(true);
       expect(src.includes("auto_resume"), name).toBe(true);
       expect(src.includes("interrupted_sessions"), name).toBe(true);
+      expect(src.includes("tern_ui_locale"), name).toBe(true);
+      expect(src.includes("tern-locale.json"), name).toBe(true);
+      expect(src.includes('tern.on("locale"'), name).toBe(true);
     }
+    expect(win.includes('tern.on("window_start"')).toBe(true);
+    expect(host.includes("AGY_OMP_HOST_LOCALE")).toBe(true);
   });
 });

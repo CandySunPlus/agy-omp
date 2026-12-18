@@ -99,6 +99,7 @@ import {
   type MessageKey,
   type MessageParams,
   normalizeLanguagePreference,
+  readTernHostLocale,
   resolveLocale,
   t,
 } from "./i18n/index.ts";
@@ -599,7 +600,7 @@ export class AgyOmpApp {
 
   private getLocale(): Locale {
     return resolveLocale(this.opts.initialLanguage ?? this.settings.language, {
-      hostLocale: this.tsp?.getLocale?.() ?? null,
+      hostLocale: this.tsp?.getLocale?.() ?? readTernHostLocale(),
     });
   }
 

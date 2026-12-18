@@ -224,7 +224,7 @@ export const en = {
   "prefs.section.language": "Language",
   "prefs.row.language.label": "Language",
   "prefs.row.language.hint":
-    "Follow system locale (Auto) or lock UI language to English / 中文",
+    "Follow Tern UI / system locale (Auto) or lock UI language to English / 中文",
   "prefs.section.transcript": "Transcript & Tools",
   "prefs.row.diffMode.label": "Diff layout",
   "prefs.row.diffMode.hint": "Auto follows Tern Settings › Agents › Chat › Edits",

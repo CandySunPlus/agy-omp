@@ -225,7 +225,7 @@ export const zh: Record<EnMessageKey, string> = {
   "prefs.section.acpExtra": "Antigravity ACP 选项",
   "prefs.section.language": "语言",
   "prefs.row.language.label": "界面语言",
-  "prefs.row.language.hint": "跟随系统语言（自动），或固定为 English / 中文",
+  "prefs.row.language.hint": "跟随 Tern 界面 / 系统语言（自动），或固定为 English / 中文",
   "prefs.section.transcript": "对话记录与工具",
   "prefs.row.diffMode.label": "Diff 布局",
   "prefs.row.diffMode.hint": "自动模式跟随 Tern 设置 › Agents › Chat › Edits",

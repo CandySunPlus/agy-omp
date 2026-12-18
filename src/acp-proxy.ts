@@ -58,7 +58,7 @@ import type {
 } from "./acp/types.ts";
 import { flattenConfigOptions } from "./acp/types.ts";
 import { CommandRegistry, scanLocalSkills } from "./commands/registry.ts";
-import { type Locale, resolveLocale, t } from "./i18n/index.ts";
+import { type Locale, readTernHostLocale, resolveLocale, t } from "./i18n/index.ts";
 
 export const ORCH_PRESET_CONFIG_ID = "orchestrator_preset";
 export const ORCH_PLANNER_CONFIG_ID = "orchestrator_planner";
@@ -391,7 +391,9 @@ export class AgyAcpProxy {
   }
 
   private getLocale(): Locale {
-    return resolveLocale(readSavedLanguage());
+    return resolveLocale(readSavedLanguage(), {
+      hostLocale: readTernHostLocale(),
+    });
   }
 
   async start(): Promise<void> {

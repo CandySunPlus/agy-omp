@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   buildEnrichedConfigOptions,
   buildEnrichedLegacyModes,
@@ -24,7 +27,10 @@ import {
   localeFromSettings,
   normalizeLanguagePreference,
   normalizeLocale,
+  parseLanguageList,
+  readTernHostLocale,
   resolveLocale,
+  resolveTernLocaleStatePath,
   t,
   zh,
 } from "../src/i18n/index.ts";
@@ -66,8 +72,23 @@ describe("i18n catalogs & locale resolution", () => {
     expect(normalizeLanguagePreference("unknown")).toBe("auto");
     expect(normalizeLanguagePreference(undefined)).toBe("auto");
 
+    expect(parseLanguageList("zh_CN:zh:en_US:en")).toBe("zh");
+    expect(parseLanguageList("fr_FR:zh_TW:en")).toBe("zh");
+    expect(parseLanguageList(":en_US:zh_CN")).toBe("en");
+    expect(parseLanguageList("fr:de")).toBeNull();
+    expect(parseLanguageList(undefined)).toBeNull();
+
     expect(detectSystemLocale({ AGY_OMP_LANG: "zh", LANG: "en_US.UTF-8" }, "en-US")).toBe("zh");
     expect(detectSystemLocale({ LC_ALL: "zh_CN.UTF-8", LANG: "en_US.UTF-8" }, "en-US")).toBe("zh");
+    expect(
+      detectSystemLocale({ LANGUAGE: "zh_CN:zh", LANG: "en_US.UTF-8" }, "en-US"),
+    ).toBe("zh");
+    expect(
+      detectSystemLocale({ LC_ALL: "en_US.UTF-8", LANGUAGE: "zh_CN:zh" }, "zh-CN"),
+    ).toBe("en");
+    expect(
+      detectSystemLocale({ LC_ALL: "", LANGUAGE: "fr_FR:zh_TW", LANG: "en_US.UTF-8" }, "en-US"),
+    ).toBe("zh");
     expect(detectSystemLocale({ LANG: "en_GB.UTF-8" }, "zh-CN")).toBe("en");
     expect(detectSystemLocale({}, "zh-CN")).toBe("zh");
     expect(detectSystemLocale({}, "fr-FR")).toBe("en");
@@ -76,16 +97,69 @@ describe("i18n catalogs & locale resolution", () => {
     expect(
       resolveLocale("en", { hostLocale: "zh-CN", env: { AGY_OMP_LANG: "zh" }, intlLocale: "zh-CN" }),
     ).toBe("en");
-    // Auto uses AGY_OMP_LANG -> hostLocale -> system
+    // Auto uses AGY_OMP_LANG -> hostLocale -> AGY_OMP_HOST_LOCALE -> system
     expect(
-      resolveLocale("auto", { hostLocale: "en-US", env: { AGY_OMP_LANG: "zh" }, intlLocale: "en-US" }),
+      resolveLocale("auto", {
+        hostLocale: "en-US",
+        env: { AGY_OMP_LANG: "zh", AGY_OMP_HOST_LOCALE: "en-US" },
+        intlLocale: "en-US",
+      }),
     ).toBe("zh");
     expect(
-      resolveLocale("auto", { hostLocale: "zh-CN", env: {}, intlLocale: "en-US" }),
+      resolveLocale("auto", {
+        hostLocale: "zh-CN",
+        env: { AGY_OMP_HOST_LOCALE: "en-US" },
+        intlLocale: "en-US",
+      }),
+    ).toBe("zh");
+    expect(
+      resolveLocale("auto", {
+        hostLocale: "en-US",
+        env: { AGY_OMP_HOST_LOCALE: "zh-CN" },
+        intlLocale: "zh-CN",
+      }),
+    ).toBe("en");
+    expect(
+      resolveLocale("auto", {
+        hostLocale: null,
+        env: { AGY_OMP_HOST_LOCALE: "zh-CN", LANG: "en_US.UTF-8" },
+        intlLocale: "en-US",
+      }),
     ).toBe("zh");
     expect(
       resolveLocale("auto", { hostLocale: null, env: { LANG: "zh_CN.UTF-8" }, intlLocale: "en-US" }),
     ).toBe("zh");
+
+    expect(resolveTernLocaleStatePath({ XDG_STATE_HOME: "/tmp/custom-state" }, "/home/u")).toBe(
+      "/tmp/custom-state/agy-omp/tern-locale.json",
+    );
+    expect(resolveTernLocaleStatePath({}, "/home/u")).toBe(
+      "/home/u/.local/state/agy-omp/tern-locale.json",
+    );
+
+    const tmpStateDir = mkdtempSync(join(tmpdir(), "agy-omp-locale-"));
+    try {
+      expect(readTernHostLocale(join(tmpStateDir, "missing.json"))).toBeNull();
+
+      const badFile = join(tmpStateDir, "bad.json");
+      writeFileSync(badFile, "{not valid json", "utf8");
+      expect(readTernHostLocale(badFile)).toBeNull();
+
+      const unsupportedFile = join(tmpStateDir, "unsupported.json");
+      writeFileSync(unsupportedFile, JSON.stringify({ locale: "fr-FR" }), "utf8");
+      expect(readTernHostLocale(unsupportedFile)).toBeNull();
+
+      const validFile = join(tmpStateDir, "valid.json");
+      writeFileSync(validFile, JSON.stringify({ locale: "zh-CN", updatedAt: 123 }), "utf8");
+      expect(readTernHostLocale(validFile)).toBe("zh");
+
+      const xdgSubdir = join(tmpStateDir, "agy-omp");
+      mkdirSync(xdgSubdir, { recursive: true });
+      writeFileSync(join(xdgSubdir, "tern-locale.json"), JSON.stringify({ locale: "en-US" }), "utf8");
+      expect(readTernHostLocale(undefined, { XDG_STATE_HOME: tmpStateDir })).toBe("en");
+    } finally {
+      rmSync(tmpStateDir, { recursive: true, force: true });
+    }
 
     expect(localeFromSettings({ language: "zh" })).toBe("zh");
     expect(localeFromSettings({ language: "auto" })).toBe("en");
