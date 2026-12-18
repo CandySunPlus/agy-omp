@@ -249,9 +249,9 @@ export function formatExitResumeHint(
   if (!cmd) return null;
   const label = t(env?.locale ?? "en", "cli.resumeHint");
   if (env?.isTTY) {
-    return `\n\x1b[2m${label}\x1b[0m\n\x1b[2m${cmd}\x1b[0m\n`;
+    return `\x1b[2m${label}\x1b[0m\n\x1b[2m${cmd}\x1b[0m\n`;
   }
-  return `\n${label}\n${cmd}\n`;
+  return `${label}\n${cmd}\n`;
 }
 
 interface PendingPermission {

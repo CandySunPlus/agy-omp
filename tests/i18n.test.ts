@@ -338,7 +338,7 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
 
     expect(
       formatExitResumeHint("sess-1", {}, { isTTY: false, locale: "zh" }),
-    ).toBe("\n可通过以下命令恢复此会话：\nagy-omp --resume sess-1\n");
+    ).toBe("可通过以下命令恢复此会话：\nagy-omp --resume sess-1\n");
 
     const legacyModels: AcpLegacyModel[] = [
       { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
