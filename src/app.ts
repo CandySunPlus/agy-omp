@@ -7,9 +7,12 @@ import {
   classifyModelGroup,
   formatAgySettingsModelName,
   formatOrchestratorSummary,
+  getOrchestratorPresets,
   getOrchestratorWorkerCandidates,
   isOrchestratorModelId,
+  normalizeQueuedMessageMode,
   ORCHESTRATOR_PRESETS,
+  type QueuedMessageMode,
   readAgyCliSettings,
   readOrchestratorConfig,
   resolveAcpModelTarget,
@@ -17,6 +20,7 @@ import {
 } from "./acp/agy-settings.ts";
 import { type AgyQuotaSnapshot, fetchAgyUsage, formatQuotaSummarySeg } from "./acp/agy-usage.ts";
 import {
+  getYoloModeDescription,
   isModeConfigOption,
   isYoloModeId,
   pickAutoApproveOption,
@@ -25,7 +29,6 @@ import {
   resolveYoloBackingMode,
   saveDefaultMode,
   updateOmpSettings,
-  YOLO_MODE_DESCRIPTION,
   YOLO_MODE_ID,
   YOLO_MODE_LABEL,
 } from "./acp/omp-settings.ts";
@@ -72,6 +75,15 @@ import {
 import { type DetectedSecret, detectSecretsInText, redactSecretsInText } from "./editor/secrets.ts";
 import { type FileEntry, fuzzyMatch, getFileIconName, scanWorkspaceFiles } from "./editor/files.ts";
 import { EditorState } from "./editor/state.ts";
+import {
+  type LanguagePreference,
+  type Locale,
+  type MessageKey,
+  type MessageParams,
+  normalizeLanguagePreference,
+  resolveLocale,
+  t,
+} from "./i18n/index.ts";
 import { TspClient } from "./tsp/client.ts";
 import type { KeyEvent, TspEvent, TspNode, TspPicture } from "./tsp/types.ts";
 import {
@@ -131,6 +143,7 @@ export interface AppLaunchOptions {
   continueLatest?: boolean;
   initialModel?: string;
   initialMode?: string;
+  initialLanguage?: LanguagePreference;
   sandbox?: boolean;
   skipPermissions?: boolean;
   agent?: string;
@@ -233,17 +246,45 @@ export interface ShutdownOptions {
 export function formatExitResumeHint(
   sessionId: string | null | undefined,
   opts?: Partial<AppLaunchOptions>,
-  env?: { currentCwd?: string; isTTY?: boolean; platform?: NodeJS.Platform },
+  env?: {
+    currentCwd?: string;
+    isTTY?: boolean;
+    platform?: NodeJS.Platform;
+    locale?: Locale;
+  },
 ): string | null {
   const cmd = buildResumeCommand(sessionId, opts, {
     currentCwd: env?.currentCwd,
     platform: env?.platform,
   });
   if (!cmd) return null;
+  const label = t(env?.locale ?? "en", "cli.resumeHint");
   if (env?.isTTY) {
-    return `\n\x1b[2mResume this session with:\x1b[0m\n\x1b[2m${cmd}\x1b[0m\n`;
+    return `\x1b[2m${label}\x1b[0m\n\x1b[2m${cmd}\x1b[0m\n`;
   }
-  return `\nResume this session with:\n${cmd}\n`;
+  return `${label}\n${cmd}\n`;
+}
+
+export const QUOTA_TURN_MIN_INTERVAL_MS = 15_000;
+export const QUOTA_POLL_INTERVAL_MS = 300_000;
+export const QUOTA_POLL_MIN_INTERVAL_MS = 240_000;
+export const QUOTA_TOGGLE_MIN_INTERVAL_MS = 60_000;
+
+export function shouldRefreshQuota(opts: {
+  force: boolean;
+  disposed: boolean;
+  showUsage: boolean;
+  lastFetchAt: number;
+  now: number;
+  minIntervalMs: number;
+}): boolean {
+  if (opts.disposed) return false;
+  if (opts.force) return true;
+  if (!opts.showUsage) return false;
+  if (opts.lastFetchAt > 0 && opts.now - opts.lastFetchAt < opts.minIntervalMs) {
+    return false;
+  }
+  return true;
 }
 
 interface PendingPermission {
@@ -267,7 +308,10 @@ interface QueuedPrompt {
   text: string;
   displayText?: string;
   images?: AttachedImage[];
+  pastedTexts?: PastedTextChip[];
 }
+
+type SubmitDeliveryIntent = "default" | "flip" | "queue" | "steer";
 
 const DEFAULT_SETTINGS: UiSettings = {
   diffMode: "auto",
@@ -275,7 +319,9 @@ const DEFAULT_SETTINGS: UiSettings = {
   toolPreviewLines: DEFAULT_TOOL_PREVIEW_LINES,
   showRate: true,
   showUsage: true,
+  language: "auto",
   syncAgySettings: true,
+  queuedMessages: "queue",
   recentCommands: [],
   permissionStyle: "inline",
   showTodoHud: true,
@@ -330,6 +376,8 @@ export class AgyOmpApp {
   private quotaLoading = false;
   private lastQuotaFetchAt = 0;
   private quotaFetchInFlight: Promise<void> | null = null;
+  private quotaPollTimer: ReturnType<typeof setInterval> | null = null;
+  private quotaAbortController: AbortController | null = null;
   private sessions: AcpSessionInfo[] = [];
   private workspaceFiles: FileEntry[] = [];
 
@@ -347,9 +395,15 @@ export class AgyOmpApp {
   private toast: ToastData | null = null;
   private toastSeq = 0;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private compactionSummaryNoticeId: string | null = null;
 
-  private busy = false;
-  private workingLabel = "Working";
+  private inFlightPrompts = new Set<number>();
+  private promptSeq = 0;
+  private turnCancelled = false;
+  private workingState: { kind: "key"; key: MessageKey } | { kind: "raw"; text: string } = {
+    kind: "key",
+    key: "common.working",
+  };
   private turnStartedAt: number | null = null;
   private streamChars = 0;
   private streamStartedAt: number | null = null;
@@ -363,6 +417,14 @@ export class AgyOmpApp {
   private permissionArmTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSecretPaste: PendingSecretPaste | null = null;
   private usageTab: "overview" | "groups" = "overview";
+
+  private get busy(): boolean {
+    return this.inFlightPrompts.size > 0;
+  }
+
+  private get workingLabel(): string {
+    return this.getWorkingLabel();
+  }
 
   // UI overlays & completion
   private overlay: ActiveOverlay = { type: "none" };
@@ -384,9 +446,17 @@ export class AgyOmpApp {
     if (opts.skipPermissions) {
       this.yoloMode = true;
     }
-    this.commands = new CommandRegistry(this.settings.recentCommands ?? []);
+    this.commands = new CommandRegistry(this.settings.recentCommands ?? [], this.getLocale());
     const agyCliSettings = readAgyCliSettings();
     this.savedAgyModel = typeof agyCliSettings.model === "string" ? agyCliSettings.model : undefined;
+    if (this.settings.syncAgySettings !== false) {
+      const agyQueued = normalizeQueuedMessageMode(agyCliSettings.queuedMessages);
+      if (agyQueued) {
+        this.settings.queuedMessages = agyQueued;
+      }
+    }
+    this.settings.queuedMessages =
+      normalizeQueuedMessageMode(this.settings.queuedMessages) ?? "queue";
     this.orchestratorConfig = readOrchestratorConfig();
 
     this.tsp = new TspClient(
@@ -396,6 +466,7 @@ export class AgyOmpApp {
         onPaste: (text) => this.handlePaste(text),
         onEvent: (ev) => this.handleTspEvent(ev),
         onHello: () => {
+          this.commands.setLocale(this.getLocale());
           if (this.tsp.hasFeature("styles")) {
             this.tsp.sendStylesheet("agy-omp", AGY_OMP_SURFACE_CSS);
           }
@@ -420,14 +491,34 @@ export class AgyOmpApp {
       onExit: (code) => {
         if (!this.disposed) {
           this.connecting = false;
-          this.busy = false;
-          this.connectionError = `Antigravity ACP process exited (code ${code ?? "unknown"}).`;
-          this.addNotice("error", "Antigravity disconnected", this.connectionError);
+          this.inFlightPrompts.clear();
+          this.turnCancelled = false;
+          this.queuedPrompts = [];
+          this.connectionError = this.t("notice.disconnected.body", {
+            code: code ?? this.t("common.unknown"),
+          });
+          this.addNotice("error", this.t("notice.disconnected.title"), this.connectionError);
           this.emitProgramStatus("done");
           this.scheduleRender();
         }
       },
     });
+  }
+
+  private getLocale(): Locale {
+    return resolveLocale(this.opts.initialLanguage ?? this.settings.language, {
+      hostLocale: this.tsp?.getLocale?.() ?? null,
+    });
+  }
+
+  private t(key: MessageKey, params?: MessageParams): string {
+    return t(this.getLocale(), key, params);
+  }
+
+  private getWorkingLabel(): string {
+    return this.workingState.kind === "key"
+      ? this.t(this.workingState.key)
+      : this.workingState.text;
   }
 
   async run(): Promise<void> {
@@ -527,6 +618,8 @@ export class AgyOmpApp {
 
       this.emitProgramStatus("idle");
       this.scheduleRender();
+      this.startQuotaPolling();
+      void this.refreshQuota(false, 0);
 
       if (this.opts.initialPrompt) {
         void this.submitPromptText(this.opts.initialPrompt);
@@ -534,8 +627,10 @@ export class AgyOmpApp {
     } catch (err) {
       this.connecting = false;
       this.connectionError =
-        err instanceof Error ? err.message : `Failed to start agy acp: ${String(err)}`;
-      this.addNotice("error", "Could not connect to Antigravity ACP", this.connectionError);
+        err instanceof Error
+          ? err.message
+          : this.t("notice.connectFailed.fallback", { error: String(err) });
+      this.addNotice("error", this.t("notice.connectFailed.title"), this.connectionError);
       this.scheduleRender();
     }
   }
@@ -543,6 +638,7 @@ export class AgyOmpApp {
   shutdown(keepTranscript = false, options: ShutdownOptions = {}): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.stopQuotaPolling();
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;
@@ -601,6 +697,7 @@ export class AgyOmpApp {
     const hint = formatExitResumeHint(this.sessionId, this.opts, {
       currentCwd: process.cwd(),
       isTTY: Boolean(process.stdout.isTTY),
+      locale: this.getLocale(),
     });
     if (!hint) return;
     try {
@@ -613,10 +710,7 @@ export class AgyOmpApp {
   private handleNoTsp(): void {
     this.acp.stop();
     this.tsp.close(false);
-    process.stderr.write(
-      "agy-omp requires Tern with Native Program Surfaces enabled (TERM_PROGRAM=tern, TERN_TSP!=0).\n" +
-        "Run inside Tern, or run `agy` directly for standard CLI mode.\n",
-    );
+    process.stderr.write(this.t("cli.noTsp"));
     process.exit(1);
   }
 
@@ -697,7 +791,7 @@ export class AgyOmpApp {
       const cur = this.modes.availableModes.find((m) => m.id === this.modes!.currentModeId);
       return cur?.name ?? this.modes.currentModeId;
     }
-    return "Default";
+    return this.t("common.default");
   }
 
   private getEffortLabel(): string | null {
@@ -822,7 +916,7 @@ export class AgyOmpApp {
       if (persist) {
         this.settings.defaultMode = YOLO_MODE_ID;
         saveDefaultMode(YOLO_MODE_ID);
-        this.showToast("warning", "YOLO mode enabled", "Auto-approving all tool permissions");
+        this.showToast("warning", this.t("toast.yoloEnabled.title"), this.t("toast.yoloEnabled.sub"));
       }
       this.scheduleRender();
       return;
@@ -846,11 +940,15 @@ export class AgyOmpApp {
         if (this.opts.skipPermissions) {
           this.showToast(
             "warning",
-            "YOLO UI disabled",
-            "Launched with --dangerously-skip-permissions; restart without it to require prompts",
+            this.t("toast.yoloUiDisabled.title"),
+            this.t("toast.yoloUiDisabled.sub"),
           );
         } else {
-          this.showToast("info", "YOLO mode disabled", `Switched to ${this.getModeLabel()}`);
+          this.showToast(
+            "info",
+            this.t("toast.yoloDisabled.title"),
+            this.t("toast.yoloDisabled.sub", { mode: this.getModeLabel() }),
+          );
         }
       }
     }
@@ -917,7 +1015,7 @@ export class AgyOmpApp {
     const idx = bar.steps.findIndex((s) => s.id === bar.value);
     const next = bar.steps[(idx + 1) % bar.steps.length]!;
     void this.selectEffort(next.id).catch((e) =>
-      this.addNotice("error", "Effort switch failed", String(e)),
+      this.addNotice("error", this.t("notice.effortSwitchFailed"), String(e)),
     );
   }
 
@@ -935,8 +1033,8 @@ export class AgyOmpApp {
     if (!writeRes.ok) {
       this.addNotice(
         "error",
-        "Could not save Orchestrator settings",
-        writeRes.error ?? "Failed to write ~/.gemini/antigravity-cli/settings.json",
+        this.t("notice.orchSaveFailed.title"),
+        writeRes.error ?? this.t("notice.orchSaveFailed.fallback"),
       );
       this.scheduleRender();
       return;
@@ -944,18 +1042,21 @@ export class AgyOmpApp {
 
     if (switchToOrchestratorModelId) {
       await this.selectModel(switchToOrchestratorModelId, true).catch((e) =>
-        this.addNotice("error", "Model switch failed", String(e)),
+        this.addNotice("error", this.t("notice.modelSwitchFailed"), String(e)),
       );
     }
 
-    const summary = `Planner: **${next.planner}** · Worker: **${next.executor}**`;
+    const summary = this.t("toast.orchSummaryPair", {
+      planner: next.planner,
+      executor: next.executor,
+    });
     if (this.isOrchestratorActive() && !this.busy && this.sessionId) {
       await this.reloadOrchestratorSession(summary);
     } else {
       this.showToast(
         "success",
-        "Orchestrator updated",
-        `${next.planner} → ${next.executor}${this.busy ? " (run /orchestrator reload after turn)" : ""}`,
+        this.t("toast.orchUpdated.title"),
+        `${next.planner} → ${next.executor}${this.busy ? this.t("toast.orchUpdated.busySuffix") : ""}`,
       );
     }
   }
@@ -965,8 +1066,8 @@ export class AgyOmpApp {
     if (this.busy) {
       this.addNotice(
         "warning",
-        "Session busy",
-        "Wait for the current turn to finish (or press Esc) before reloading the Orchestrator worker.",
+        this.t("notice.orchReloadBusy.title"),
+        this.t("notice.orchReloadBusy.body"),
       );
       this.scheduleRender();
       return;
@@ -998,11 +1099,14 @@ export class AgyOmpApp {
       }
 
       const detail =
-        extraDetail?.replace(/\*\*/g, "") ??
-        `Planner: ${this.orchestratorConfig.planner} · Worker: ${this.orchestratorConfig.executor}`;
-      this.showToast("success", "Orchestrator worker reloaded", detail);
+        extraDetail ??
+        this.t("toast.orchSummaryPair", {
+          planner: this.orchestratorConfig.planner,
+          executor: this.orchestratorConfig.executor,
+        });
+      this.showToast("success", this.t("toast.orchReloaded.title"), detail);
     } catch (err) {
-      this.addNotice("error", "Orchestrator worker reload failed", String(err));
+      this.addNotice("error", this.t("notice.orchReloadFailed"), String(err));
     }
     this.scheduleRender();
   }
@@ -1082,7 +1186,7 @@ export class AgyOmpApp {
         const txt = extractBlockText(update.content);
         if (!txt) break;
         this.finishOpenText();
-        this.workingLabel = "Thinking";
+        this.workingState = { kind: "key", key: "common.thinking" };
         this.recordStreamChars(txt.length, now);
         if (this.activeThoughtItem && this.activeThoughtItem.data.live) {
           this.activeThoughtItem.data.text += txt;
@@ -1113,7 +1217,7 @@ export class AgyOmpApp {
           this.syncPaneRecoveryState();
         }
         this.finishOpenThoughts();
-        this.workingLabel = "Responding";
+        this.workingState = { kind: "key", key: "common.responding" };
         this.recordStreamChars(txt.length, now);
         this.lastAssistantText += txt;
         if (this.activeTextItem) {
@@ -1159,7 +1263,7 @@ export class AgyOmpApp {
         }
         const activeEntry = entries.find((e) => e.status === "in_progress");
         if (activeEntry) {
-          this.workingLabel = activeEntry.content;
+          this.workingState = { kind: "raw", text: activeEntry.content };
         }
         break;
       }
@@ -1227,11 +1331,14 @@ export class AgyOmpApp {
 
       case "compaction_update": {
         if (update.status === "in_progress") {
-          this.workingLabel = "Compacting context";
+          this.workingState = { kind: "key", key: "common.compactingContext" };
+          this.compactionSummaryNoticeId = null;
         } else if (update.status === "completed") {
-          this.addNotice("info", "Context compacted");
+          this.compactionSummaryNoticeId = null;
+          this.addNotice("info", this.t("notice.compacted"));
         } else if (update.status === "failed" && update.error) {
-          this.addNotice("error", "Compaction failed", update.error);
+          this.compactionSummaryNoticeId = null;
+          this.addNotice("error", this.t("notice.compactionFailed"), update.error);
         }
         break;
       }
@@ -1240,15 +1347,23 @@ export class AgyOmpApp {
         const txt = extractBlockText(update.content);
         if (!txt) break;
         const last = this.items[this.items.length - 1];
-        if (last && last.kind === "agent-notice" && last.title === "Compaction Summary") {
+        if (
+          last &&
+          last.kind === "agent-notice" &&
+          this.compactionSummaryNoticeId !== null &&
+          last.id === this.compactionSummaryNoticeId
+        ) {
+          last.title = this.t("notice.compactionSummary");
           last.description = (last.description ?? "") + txt;
         } else {
+          const id = this.nextId("n");
+          this.compactionSummaryNoticeId = id;
           this.items.push({
-            id: this.nextId("n"),
+            id,
             kind: "agent-notice",
             at: now,
             severity: "info",
-            title: "Compaction Summary",
+            title: this.t("notice.compactionSummary"),
             description: txt,
           });
         }
@@ -1334,7 +1449,9 @@ export class AgyOmpApp {
     }
 
     if (tool.status === "in_progress" || tool.status === "pending") {
-      this.workingLabel = tool.title || "Running tool";
+      this.workingState = tool.title
+        ? { kind: "raw", text: tool.title }
+        : { kind: "key", key: "common.runningTool" };
     }
   }
 
@@ -1360,7 +1477,12 @@ export class AgyOmpApp {
       }
     }
 
-    const overlay = buildPermissionDataFromToolCall(params.toolCall, tool, params.options);
+    const overlay = buildPermissionDataFromToolCall(
+      params.toolCall,
+      tool,
+      params.options,
+      this.getLocale(),
+    );
 
     const allowOpts = params.options.filter(
       (o) => o.kind !== "reject_once" && o.kind !== "reject_always",
@@ -1380,7 +1502,7 @@ export class AgyOmpApp {
       tool.pendingApproval = undefined;
     }
 
-    this.workingLabel = "Waiting for approval";
+    this.workingState = { kind: "key", key: "common.waitingApproval" };
     this.emitProgramStatus("blocked");
 
     if (this.permissionArmTimer) {
@@ -1476,7 +1598,7 @@ export class AgyOmpApp {
       }
     }
 
-    this.workingLabel = "Working";
+    this.workingState = { kind: "key", key: "common.working" };
     this.emitProgramStatus("working");
     this.syncFocus();
     this.scheduleRender();
@@ -1596,7 +1718,7 @@ export class AgyOmpApp {
       } catch (err) {
         this.addNotice(
           "warning",
-          "Could not attach image",
+          this.t("notice.attachImageFailed"),
           err instanceof Error ? err.message : String(err),
         );
         this.scheduleRender();
@@ -1663,7 +1785,7 @@ export class AgyOmpApp {
     this.syncFocus();
 
     if (choice === "cancel") {
-      this.showToast("info", "Paste cancelled");
+      this.showToast("info", this.t("toast.pasteCancelled"));
       this.scheduleRender();
       return;
     }
@@ -1673,7 +1795,7 @@ export class AgyOmpApp {
     }
     const redacted = redactSecretsInText(pending.text, pending.secrets);
     this.insertPastedText(redacted, pending.raw, true);
-    this.showToast("success", "Secrets redacted before paste");
+    this.showToast("success", this.t("toast.redactedSecrets", { count: pending.secrets.length }));
   }
 
   private async handleClipboardPaste(raw = false): Promise<void> {
@@ -1693,7 +1815,7 @@ export class AgyOmpApp {
       if (txt) {
         this.insertPastedText(txt, true);
       } else {
-        this.showToast("info", "No text in clipboard to paste");
+        this.showToast("info", this.t("toast.clipboardNoText"));
       }
       return;
     }
@@ -1711,23 +1833,104 @@ export class AgyOmpApp {
     } else if (res.kind === "text") {
       this.insertPastedText(res.text, false);
     } else {
-      this.showToast("info", "Clipboard is empty");
+      this.showToast("info", this.t("toast.clipboardEmpty"));
     }
   }
 
-  private async submitDraft(): Promise<void> {
+  private getQueuedMessageMode(): QueuedMessageMode {
+    return this.settings.queuedMessages === "send-immediately" ? "send-immediately" : "queue";
+  }
+
+  private setQueuedMessageMode(mode: QueuedMessageMode, notify = false): void {
+    this.settings.queuedMessages = mode;
+    saveSettings(this.settings);
+    if (this.settings.syncAgySettings !== false) {
+      updateAgyCliSettings({ queuedMessages: mode });
+    }
+    if (notify) {
+      this.showToast(
+        "info",
+        mode === "send-immediately"
+          ? this.t("toast.midTurnSteer")
+          : this.t("toast.midTurnQueue"),
+      );
+    }
+    this.scheduleRender();
+  }
+
+  private resolveBusyDelivery(intent: SubmitDeliveryIntent): QueuedMessageMode {
+    if (intent === "queue") return "queue";
+    if (intent === "steer") return "send-immediately";
+    const current = this.getQueuedMessageMode();
+    if (intent === "flip") {
+      return current === "queue" ? "send-immediately" : "queue";
+    }
+    return current;
+  }
+
+  private restoreQueuedEntriesToEditor(entries: QueuedPrompt[]): number {
+    if (entries.length === 0) return 0;
+
+    const restoredTexts = entries
+      .map((e) => (e.displayText ?? e.text).trim())
+      .filter((t) => t.length > 0);
+    const restoredBlock = restoredTexts.join("\n\n");
+
+    if (restoredBlock) {
+      if (this.editor.text.trim().length > 0) {
+        this.editor.setText(`${restoredBlock}\n\n${this.editor.text}`, restoredBlock.length);
+      } else {
+        this.editor.setText(restoredBlock, restoredBlock.length);
+      }
+    }
+
+    for (const entry of entries) {
+      if (entry.images && entry.images.length > 0) {
+        for (const img of entry.images) {
+          if (!this.attachedImages.some((existing) => existing.id === img.id)) {
+            this.attachedImages.push(img);
+          }
+        }
+      }
+      if (entry.pastedTexts && entry.pastedTexts.length > 0) {
+        for (const pt of entry.pastedTexts) {
+          if (!this.pastedTexts.some((existing) => existing.token === pt.token)) {
+            this.pastedTexts.push(pt);
+          }
+        }
+      }
+    }
+
+    this.completionDismissedAtText = null;
+    this.completionSelectedId = null;
+    return entries.length;
+  }
+
+  private dequeueMessageAt(index: number): boolean {
+    if (index < 0 || index >= this.queuedPrompts.length) return false;
+    const [entry] = this.queuedPrompts.splice(index, 1);
+    if (!entry) return false;
+    this.restoreQueuedEntriesToEditor([entry]);
+    this.showToast("info", this.t("toast.queuedRestoredOne"));
+    this.syncFocus();
+    this.scheduleRender();
+    return true;
+  }
+
+  private async submitDraft(intent: SubmitDeliveryIntent = "default"): Promise<void> {
     const raw = this.editor.text.trim();
     const images = [...this.attachedImages];
     if (!raw && images.length === 0) return;
 
-    const expanded = expandPasteTokens(raw, this.pastedTexts);
+    const pastedTexts = pruneUnusedPastes(raw, [...this.pastedTexts]);
+    const expanded = expandPasteTokens(raw, pastedTexts);
     if (raw) this.editor.recordHistory(raw);
     this.editor.clear();
     this.attachedImages = [];
     this.pastedTexts = [];
     this.completionDismissedAtText = null;
     this.completionSelectedId = null;
-    await this.submitPromptText(expanded, images, raw || undefined);
+    await this.submitPromptText(expanded, images, raw || undefined, intent, pastedTexts);
   }
 
   private recordCommandUsage(cmdName: string): void {
@@ -1740,6 +1943,8 @@ export class AgyOmpApp {
     raw: string,
     images: AttachedImage[] = [],
     displayPrompt?: string,
+    intent: SubmitDeliveryIntent = "default",
+    pastedTexts: PastedTextChip[] = [],
   ): Promise<void> {
     if (raw.startsWith("/")) {
       const space = raw.search(/\s/);
@@ -1755,7 +1960,7 @@ export class AgyOmpApp {
     }
 
     if (!this.sessionId) {
-      this.addNotice("warning", "Not connected", "Waiting for Antigravity ACP session.");
+      this.addNotice("warning", this.t("notice.notConnected.title"), this.t("notice.notConnected.body"));
       this.scheduleRender();
       return;
     }
@@ -1767,16 +1972,32 @@ export class AgyOmpApp {
 
     const shownPrompt = displayPrompt ?? raw;
     if (this.busy) {
-      this.queuedPrompts.push({
-        text: resolved.text,
-        ...(shownPrompt !== resolved.text ? { displayText: shownPrompt } : {}),
-        ...(images.length > 0 ? { images } : {}),
+      const delivery = this.resolveBusyDelivery(intent);
+      if (delivery === "queue" || this.pendingPermission !== null) {
+        this.queuedPrompts.push({
+          text: resolved.text,
+          ...(shownPrompt !== resolved.text ? { displayText: shownPrompt } : {}),
+          ...(images.length > 0 ? { images } : {}),
+          ...(pastedTexts.length > 0 ? { pastedTexts } : {}),
+        });
+        if (delivery === "send-immediately" && this.pendingPermission !== null) {
+          this.showToast("info", this.t("toast.queuedWhilePermission"));
+        }
+        this.scheduleRender();
+        return;
+      }
+
+      await this.executeTurn(resolved.text, shownPrompt, images, {
+        isSteer: true,
+        pastedTexts,
       });
-      this.scheduleRender();
       return;
     }
 
-    await this.executeTurn(resolved.text, shownPrompt, images);
+    await this.executeTurn(resolved.text, shownPrompt, images, {
+      isSteer: false,
+      pastedTexts,
+    });
   }
 
   private async tryRunBuiltinCommand(cmd: string, arg: string): Promise<boolean> {
@@ -1784,7 +2005,7 @@ export class AgyOmpApp {
       case "model":
         if (arg) {
           await this.selectModel(arg).catch((e) =>
-            this.addNotice("error", "Model switch failed", String(e)),
+            this.addNotice("error", this.t("notice.modelSwitchFailed"), String(e)),
           );
         } else {
           this.openModelPicker();
@@ -1831,7 +2052,7 @@ export class AgyOmpApp {
       case "mode":
         if (arg) {
           await this.selectMode(arg).catch((e) =>
-            this.addNotice("error", "Mode switch failed", String(e)),
+            this.addNotice("error", this.t("notice.modeSwitchFailed"), String(e)),
           );
         } else {
           this.openModePicker();
@@ -1843,12 +2064,17 @@ export class AgyOmpApp {
         if (sub === "status") {
           this.addNotice(
             this.yoloMode ? "warning" : "info",
-            `YOLO mode is ${this.yoloMode ? "ON" : "OFF"}`,
-            `Current mode: ${this.getModeLabel()} · saved default: ${this.settings.defaultMode ?? "none"}`,
+            this.t("notice.yoloStatus.title", {
+              state: this.yoloMode ? this.t("common.on") : this.t("common.off"),
+            }),
+            this.t("notice.yoloStatus.body", {
+              mode: this.getModeLabel(),
+              saved: this.settings.defaultMode ?? this.t("common.none"),
+            }),
           );
         } else if (sub === "on" || sub === "enable" || (!sub && !this.yoloMode)) {
           await this.selectMode(YOLO_MODE_ID).catch((e) =>
-            this.addNotice("error", "Failed to enable YOLO mode", String(e)),
+            this.addNotice("error", this.t("notice.yoloEnableFailed"), String(e)),
           );
         } else if (sub === "off" || sub === "disable" || (!sub && this.yoloMode)) {
           const fallback =
@@ -1856,10 +2082,10 @@ export class AgyOmpApp {
               ? this.lastNonYoloModeId
               : "default";
           await this.selectMode(fallback).catch((e) =>
-            this.addNotice("error", "Failed to disable YOLO mode", String(e)),
+            this.addNotice("error", this.t("notice.yoloDisableFailed"), String(e)),
           );
         } else {
-          this.addNotice("warning", "Usage: /yolo [on | off | status]");
+          this.addNotice("warning", this.t("notice.yoloUsage"));
         }
         return true;
       }
@@ -1867,7 +2093,7 @@ export class AgyOmpApp {
       case "effort":
         if (arg) {
           await this.selectEffort(arg).catch((e) =>
-            this.addNotice("error", "Effort switch failed", String(e)),
+            this.addNotice("error", this.t("notice.effortSwitchFailed"), String(e)),
           );
         } else {
           this.openEffortPicker();
@@ -1894,10 +2120,10 @@ export class AgyOmpApp {
       case "copy": {
         const text = this.lastAssistantText.trim();
         if (!text) {
-          this.showToast("info", "Nothing to copy yet");
+          this.showToast("info", this.t("toast.nothingToCopy"));
         } else {
           this.tsp.copyToClipboard(text);
-          this.showToast("success", "Copied last answer to clipboard");
+          this.showToast("success", this.t("toast.copiedAnswer"));
         }
         return true;
       }
@@ -1909,8 +2135,9 @@ export class AgyOmpApp {
         this.activePlanItem = null;
         this.latestPlanEntries = [];
         this.toolsByCallId.clear();
+        this.compactionSummaryNoticeId = null;
         this.lastAssistantText = "";
-        this.tsp.resetSettledState();
+        this.tsp?.resetSettledState?.();
         return true;
 
       case "context":
@@ -1928,6 +2155,29 @@ export class AgyOmpApp {
       case "config":
         this.openConfigPicker();
         return true;
+
+      case "lang":
+      case "language": {
+        const sub = arg.trim().toLowerCase();
+        if (!sub) {
+          this.openLanguagePicker();
+        } else if (
+          sub === "auto" ||
+          sub === "自动" ||
+          sub === "en" ||
+          sub === "english" ||
+          sub === "英文" ||
+          sub === "zh" ||
+          sub === "zh-cn" ||
+          sub === "chinese" ||
+          sub === "中文"
+        ) {
+          await this.selectLanguage(normalizeLanguagePreference(sub));
+        } else {
+          this.addNotice("warning", this.t("notice.langUsage"));
+        }
+        return true;
+      }
 
       case "help":
         this.overlay = { type: "help" };
@@ -1948,29 +2198,46 @@ export class AgyOmpApp {
     promptText: string,
     displayPrompt?: string,
     images: AttachedImage[] = [],
+    opts?: { isSteer?: boolean; pastedTexts?: PastedTextChip[] },
   ): Promise<void> {
     if (!this.sessionId) return;
     this.sessionHasTurns = true;
     this.syncPaneRecoveryState();
 
+    const isSteer = Boolean(opts?.isSteer && this.inFlightPrompts.size > 0);
+    const promptId = ++this.promptSeq;
+    const promptItemId = this.nextId("e");
+
+    if (isSteer) {
+      this.finishOpenThoughts();
+      this.finishOpenText();
+      this.activePlanItem = null;
+      this.lastAssistantText = "";
+      this.workingState = { kind: "key", key: "common.steering" };
+    } else {
+      this.activeThoughtItem = null;
+      this.activeTextItem = null;
+      this.activePlanItem = null;
+      this.lastAssistantText = "";
+      this.turnCancelled = false;
+      this.workingState = { kind: "key", key: "common.working" };
+      this.turnStartedAt = Date.now();
+      this.streamChars = 0;
+      this.streamStartedAt = null;
+      this.tokensPerSec = 0;
+    }
+
     this.items.push({
-      id: this.nextId("e"),
+      id: promptItemId,
       kind: "prompt",
       at: Date.now(),
       text: displayPrompt ?? promptText,
       ...(images.length > 0 ? { images } : {}),
     });
-    this.activeThoughtItem = null;
-    this.activeTextItem = null;
-    this.activePlanItem = null;
-    this.lastAssistantText = "";
-    this.busy = true;
-    this.workingLabel = "Working";
-    this.turnStartedAt = Date.now();
-    this.streamChars = 0;
-    this.streamStartedAt = null;
-    this.tokensPerSec = 0;
-    this.emitProgramStatus("working");
+    this.inFlightPrompts.add(promptId);
+    if (!isSteer) {
+      this.emitProgramStatus("working");
+    }
     this.scheduleRender();
 
     const blocks: AcpContentBlock[] = images.map((img) => ({
@@ -1984,42 +2251,80 @@ export class AgyOmpApp {
 
     try {
       const res = await this.acp.prompt(this.sessionId, blocks);
-      this.finishOpenThoughts();
-      const finishedText = this.activeTextItem as Extract<TranscriptItem, { kind: "reply" }> | null;
-      if (finishedText) {
-        finishedText.live = false;
-        if (this.turnStartedAt !== null) {
-          finishedText.durationMs = Math.max(0, Date.now() - this.turnStartedAt);
+      const isLastInFlight =
+        this.inFlightPrompts.size === 1 && this.inFlightPrompts.has(promptId);
+      if (isLastInFlight) {
+        this.finishOpenThoughts();
+        const finishedText = this.activeTextItem as Extract<TranscriptItem, { kind: "reply" }> | null;
+        if (finishedText) {
+          finishedText.live = false;
+          if (this.turnStartedAt !== null) {
+            finishedText.durationMs = Math.max(0, Date.now() - this.turnStartedAt);
+          }
+          if (res.stopReason === "cancelled" && this.turnCancelled) {
+            finishedText.interrupted = true;
+          }
         }
-        if (res.stopReason === "cancelled") {
-          finishedText.interrupted = true;
+        const finishedPlan = this.activePlanItem as Extract<TranscriptItem, { kind: "plan" }> | null;
+        if (finishedPlan) {
+          finishedPlan.status = "done";
         }
-      }
-      const finishedPlan = this.activePlanItem as Extract<TranscriptItem, { kind: "plan" }> | null;
-      if (finishedPlan) {
-        finishedPlan.status = "done";
       }
     } catch (err) {
-      this.finishOpenThoughts();
-      this.finishOpenText();
-      this.addNotice(
-        "error",
-        "Prompt failed",
-        err instanceof Error ? err.message : String(err),
-      );
+      const otherStillRunning = this.inFlightPrompts.size > 1;
+      if (isSteer && otherStillRunning) {
+        const idx = this.items.findIndex((it) => it.id === promptItemId);
+        if (idx !== -1) {
+          this.items.splice(idx, 1);
+        }
+        this.queuedPrompts.unshift({
+          text: promptText,
+          ...(displayPrompt && displayPrompt !== promptText ? { displayText: displayPrompt } : {}),
+          ...(images.length > 0 ? { images } : {}),
+          ...(opts?.pastedTexts?.length ? { pastedTexts: opts.pastedTexts } : {}),
+        });
+        if (this.workingState.kind === "key" && this.workingState.key === "common.steering") {
+          this.workingState = { kind: "key", key: "common.working" };
+        }
+        this.showToast(
+          "warning",
+          this.t("toast.steerFallbackQueued"),
+          err instanceof Error ? err.message : String(err),
+        );
+      } else {
+        this.finishOpenThoughts();
+        this.finishOpenText();
+        this.addNotice(
+          "error",
+          this.t("notice.promptFailed"),
+          err instanceof Error ? err.message : String(err),
+        );
+      }
     } finally {
-      this.busy = false;
-      this.turnStartedAt = null;
-      this.tokensPerSec = 0;
-      this.activeThoughtItem = null;
-      this.activeTextItem = null;
-      this.activePlanItem = null;
-      this.emitProgramStatus("done");
-      this.scheduleRender();
+      this.inFlightPrompts.delete(promptId);
+      if (this.inFlightPrompts.size === 0) {
+        const wasCancelled = this.turnCancelled;
+        this.turnCancelled = false;
+        this.turnStartedAt = null;
+        this.tokensPerSec = 0;
+        this.activeThoughtItem = null;
+        this.activeTextItem = null;
+        this.activePlanItem = null;
+        this.emitProgramStatus("done");
+        this.scheduleRender();
+        void this.refreshQuota(false, QUOTA_TURN_MIN_INTERVAL_MS);
 
-      const next = this.queuedPrompts.shift();
-      if (next && !this.disposed) {
-        void this.executeTurn(next.text, next.displayText ?? next.text, next.images ?? []);
+        if (!wasCancelled && !this.disposed) {
+          const next = this.queuedPrompts.shift();
+          if (next) {
+            void this.executeTurn(next.text, next.displayText ?? next.text, next.images ?? [], {
+              isSteer: false,
+              pastedTexts: next.pastedTexts,
+            });
+          }
+        }
+      } else {
+        this.scheduleRender();
       }
     }
   }
@@ -2030,7 +2335,20 @@ export class AgyOmpApp {
       return;
     }
     if (this.busy && this.sessionId) {
-      this.workingLabel = "Stopping…";
+      this.turnCancelled = true;
+      this.workingState = { kind: "key", key: "common.stopping" };
+      if (this.queuedPrompts.length > 0) {
+        const withdrawn = this.queuedPrompts.splice(0);
+        const count = this.restoreQueuedEntriesToEditor(withdrawn);
+        if (count > 0) {
+          this.showToast(
+            "info",
+            count === 1
+              ? this.t("toast.queuedRestoredOne")
+              : this.t("toast.queuedRestoredMany", { count }),
+          );
+        }
+      }
       this.acp.cancel(this.sessionId);
       this.scheduleRender();
     }
@@ -2055,17 +2373,19 @@ export class AgyOmpApp {
         await this.selectMode(targetMode, false).catch(() => {});
       }
       this.items = [];
+      this.queuedPrompts = [];
       this.activeThoughtItem = null;
       this.activeTextItem = null;
       this.activePlanItem = null;
       this.latestPlanEntries = [];
       this.toolsByCallId.clear();
+      this.compactionSummaryNoticeId = null;
       this.usage = null;
       this.lastAssistantText = "";
-      this.tsp.resetSettledState();
-      this.showToast("info", "New session started");
+      this.tsp?.resetSettledState?.();
+      this.showToast("info", this.t("toast.newSession"));
     } catch (err) {
-      this.addNotice("error", "Failed to start new session", String(err));
+      this.addNotice("error", this.t("notice.newSessionFailed"), String(err));
     }
     this.scheduleRender();
   }
@@ -2092,7 +2412,7 @@ export class AgyOmpApp {
   private async forkCurrentSession(): Promise<void> {
     if (!this.sessionId) return;
     if (this.busy) {
-      this.addNotice("warning", "Session busy", "Wait for the current turn to finish before forking.");
+      this.addNotice("warning", this.t("notice.forkBusy.title"), this.t("notice.forkBusy.body"));
       this.scheduleRender();
       return;
     }
@@ -2112,9 +2432,9 @@ export class AgyOmpApp {
       if (targetMode) {
         await this.selectMode(targetMode, false).catch(() => {});
       }
-      this.showToast("success", "Session forked", res.sessionId);
+      this.showToast("success", this.t("toast.sessionForked"), res.sessionId);
     } catch (err) {
-      this.addNotice("error", "Failed to fork session", String(err));
+      this.addNotice("error", this.t("notice.forkFailed"), String(err));
     }
     this.scheduleRender();
   }
@@ -2129,13 +2449,15 @@ export class AgyOmpApp {
 
     this.overlay = { type: "none" };
     this.items = [];
+    this.queuedPrompts = [];
     this.activeThoughtItem = null;
     this.activeTextItem = null;
     this.activePlanItem = null;
     this.latestPlanEntries = [];
     this.toolsByCallId.clear();
+    this.compactionSummaryNoticeId = null;
     this.lastAssistantText = "";
-    this.tsp.resetSettledState();
+    this.tsp?.resetSettledState?.();
     this.syncFocus();
     this.scheduleRender();
 
@@ -2152,9 +2474,9 @@ export class AgyOmpApp {
       }
       this.finishOpenThoughts();
       this.finishOpenText();
-      this.showToast("info", "Session resumed", sessionId);
+      this.showToast("info", this.t("toast.sessionResumed"), sessionId);
     } catch (err) {
-      this.addNotice("error", "Failed to resume session", String(err));
+      this.addNotice("error", this.t("notice.resumeFailed"), String(err));
     }
     this.syncFocus();
     this.scheduleRender();
@@ -2163,6 +2485,7 @@ export class AgyOmpApp {
   // ---- Overlays & Pickers ----
 
   private openModelPicker(): void {
+    const locale = this.getLocale();
     const opt = this.getModelConfigOption();
     let items: PickerItemData[] = [];
     let currentId: string | null = null;
@@ -2184,7 +2507,7 @@ export class AgyOmpApp {
             : "other";
       const mark = isOrch ? undefined : buildModelMark(label);
       const detail = isOrch
-        ? `Planner → Worker: ${orchSummary} (/orch)`
+        ? this.t("picker.model.orchDetail", { summary: orchSummary })
         : (description ?? undefined);
       return {
         id,
@@ -2202,20 +2525,20 @@ export class AgyOmpApp {
     if (opt && opt.type === "select") {
       currentId = String(opt.currentValue);
       items = flattenConfigOptions(opt.options).map((o) =>
-        makeModelItem(o.value, o.name, o.group ?? classifyModelGroup(o.name), o.description),
+        makeModelItem(o.value, o.name, o.group ?? classifyModelGroup(o.name, locale), o.description),
       );
     } else if (this.legacyModels) {
       currentId = this.legacyModels.currentModelId;
       items = this.legacyModels.availableModels.map((m) =>
-        makeModelItem(m.modelId, m.name, classifyModelGroup(m.name), m.description),
+        makeModelItem(m.modelId, m.name, classifyModelGroup(m.name, locale), m.description),
       );
     }
 
     const countByScope = (s: string) => items.filter((it) => it.scopeId === s).length;
     const scopes: PickerScope[] = [
-      { id: "all", label: "All models", icon: "sparkle", count: items.length },
+      { id: "all", label: this.t("picker.model.scopeAll"), icon: "sparkle", count: items.length },
       ...(countByScope("orchestrator") > 0
-        ? [{ id: "orchestrator", label: "Orchestrator", icon: "cpu", count: countByScope("orchestrator") }]
+        ? [{ id: "orchestrator", label: this.t("picker.model.scopeOrch"), icon: "cpu", count: countByScope("orchestrator") }]
         : []),
       ...(countByScope("google") > 0
         ? [
@@ -2243,13 +2566,13 @@ export class AgyOmpApp {
       type: "picker",
       state: {
         kind: "model",
-        title: "Model",
-        noun: "models",
+        title: this.t("picker.model.title"),
+        noun: this.t("picker.model.noun"),
         query: "",
         selectedId: currentId ?? items[0]?.id ?? null,
         currentId,
         loading: false,
-        error: items.length === 0 ? "Antigravity ACP has not advertised models yet." : null,
+        error: items.length === 0 ? this.t("picker.model.emptyError") : null,
         items,
         scopes: scopes.length > 2 ? scopes : undefined,
         scope: scopes.length > 2 ? "all" : undefined,
@@ -2264,61 +2587,64 @@ export class AgyOmpApp {
 
   private openOrchestratorMenu(): void {
     const orch = this.orchestratorConfig;
+    const rolesGroup = this.t("picker.orch.menu.groupRoles");
+    const switchGroup = this.t("picker.orch.menu.groupSwitch");
+    const sessionGroup = this.t("group.session");
     const items: PickerItemData[] = [
       {
         id: "orch:planner",
-        label: `Planner · ${orch.planner}`,
-        detail: "High-reasoning planner (agy settings.json › orchestrator.planner)",
-        group: "Planner & Worker",
+        label: this.t("picker.orch.menu.plannerLabel", { model: orch.planner }),
+        detail: this.t("picker.orch.menu.plannerDetail"),
+        group: rolesGroup,
         icon: "sparkle",
       },
       {
         id: "orch:executor",
-        label: `Worker (Executor) · ${orch.executor}`,
-        detail: "Execution worker model (agy settings.json › orchestrator.executor)",
-        group: "Planner & Worker",
+        label: this.t("picker.orch.menu.executorLabel", { model: orch.executor }),
+        detail: this.t("picker.orch.menu.executorDetail"),
+        group: rolesGroup,
         icon: "cpu",
       },
       {
         id: "orch:preset",
-        label: "Apply Neon / Carbon Preset…",
-        detail: "One-click Planner → Worker pairings",
-        group: "Planner & Worker",
+        label: this.t("picker.orch.menu.presetLabel"),
+        detail: this.t("picker.orch.menu.presetDetail"),
+        group: rolesGroup,
         icon: "bolt",
       },
       {
         id: "orch:switch:gemini-pro-orchestrator-neon",
-        label: "Use Orchestrator (Neon)",
+        label: this.t("picker.orch.menu.useModel", { name: "Orchestrator (Neon)" }),
         detail: formatOrchestratorSummary(orch),
-        group: "Switch Orchestrator Model",
+        group: switchGroup,
         icon: "cpu",
       },
       {
         id: "orch:switch:gemini-pro-orchestrator",
-        label: "Use Orchestrator (Carbon)",
+        label: this.t("picker.orch.menu.useModel", { name: "Orchestrator (Carbon)" }),
         detail: formatOrchestratorSummary(orch),
-        group: "Switch Orchestrator Model",
+        group: switchGroup,
         icon: "cpu",
       },
       {
         id: "orch:switch:gemini-pro-orchestrator-argon",
-        label: "Use Orchestrator (Argon)",
+        label: this.t("picker.orch.menu.useModel", { name: "Orchestrator (Argon)" }),
         detail: formatOrchestratorSummary(orch),
-        group: "Switch Orchestrator Model",
+        group: switchGroup,
         icon: "cpu",
       },
       {
         id: "orch:reload",
-        label: "Reload ACP Session Worker Now",
-        detail: "Respawn worker so updated planner/worker apply immediately",
-        group: "Session",
+        label: this.t("picker.orch.menu.reloadLabel"),
+        detail: this.t("picker.orch.menu.reloadDetail"),
+        group: sessionGroup,
         icon: "repeat",
       },
       {
         id: "orch:settings",
-        label: "Open Settings (/config)",
-        detail: "View all ACP session options & display preferences",
-        group: "Session",
+        label: this.t("picker.orch.menu.settingsLabel"),
+        detail: this.t("picker.orch.menu.settingsDetail"),
+        group: sessionGroup,
         icon: "gear",
       },
     ];
@@ -2327,8 +2653,8 @@ export class AgyOmpApp {
       type: "picker",
       state: {
         kind: "orchestrator-menu",
-        title: `Orchestrator · ${formatOrchestratorSummary(orch)}`,
-        noun: "options",
+        title: this.t("picker.orch.title", { summary: formatOrchestratorSummary(orch) }),
+        noun: this.t("picker.orch.noun"),
         query: "",
         selectedId: items[0]!.id,
         currentId: null,
@@ -2343,7 +2669,10 @@ export class AgyOmpApp {
   }
 
   private openOrchestratorRolePicker(role: "planner" | "executor"): void {
-    const candidates = getOrchestratorWorkerCandidates(this.legacyModels?.availableModels);
+    const candidates = getOrchestratorWorkerCandidates(
+      this.legacyModels?.availableModels,
+      this.getLocale(),
+    );
     const current =
       role === "planner" ? this.orchestratorConfig.planner : this.orchestratorConfig.executor;
 
@@ -2364,7 +2693,7 @@ export class AgyOmpApp {
     const gCount = items.filter((it) => it.scopeId === "google").length;
     const aCount = items.filter((it) => it.scopeId === "anthropic").length;
     const scopes: PickerScope[] = [
-      { id: "all", label: "All models", icon: "sparkle", count: items.length },
+      { id: "all", label: this.t("picker.model.scopeAll"), icon: "sparkle", count: items.length },
       ...(gCount > 0
         ? [{ id: "google", label: "Google Gemini", mark: { text: "Google", icon: "provider:google" }, count: gCount }]
         : []),
@@ -2377,8 +2706,11 @@ export class AgyOmpApp {
       type: "picker",
       state: {
         kind: role === "planner" ? "orchestrator-planner" : "orchestrator-executor",
-        title: role === "planner" ? "Orchestrator Planner Model" : "Orchestrator Worker Model",
-        noun: "models",
+        title:
+          role === "planner"
+            ? this.t("picker.orch.plannerTitle")
+            : this.t("picker.orch.executorTitle"),
+        noun: this.t("picker.model.noun"),
         query: "",
         selectedId: current,
         currentId: current,
@@ -2396,7 +2728,7 @@ export class AgyOmpApp {
   }
 
   private openOrchestratorPresetPicker(): void {
-    const items: PickerItemData[] = ORCHESTRATOR_PRESETS.map((p) => ({
+    const items: PickerItemData[] = getOrchestratorPresets(this.getLocale()).map((p) => ({
       id: p.id,
       label: p.label,
       detail: p.detail,
@@ -2408,8 +2740,8 @@ export class AgyOmpApp {
       type: "picker",
       state: {
         kind: "orchestrator-preset",
-        title: "Orchestrator Presets",
-        noun: "presets",
+        title: this.t("picker.orch.presetTitle"),
+        noun: this.t("picker.orch.presetNoun"),
         query: "",
         selectedId: items[0]?.id ?? null,
         currentId: null,
@@ -2432,12 +2764,14 @@ export class AgyOmpApp {
         id: m.entry.name,
         label: m.entry.label,
         detail: m.entry.description,
-        group: m.isRecent ? "Recent" : m.entry.group,
+        group: m.isRecent ? this.t("common.recent") : m.entry.group,
         icon: m.entry.icon,
         scopeId: m.entry.category,
         scopeIds,
-        ...(m.isRecent ? { badges: [{ text: "recent", tone: "accent" }] } : {}),
-        ...(flags.length > 0 ? { facts: { flags: `${flags.length} flags` } } : {}),
+        ...(m.isRecent ? { badges: [{ text: this.t("common.recent"), tone: "accent" }] } : {}),
+        ...(flags.length > 0
+          ? { facts: { flags: this.t("picker.skills.flagsCount", { count: flags.length }) } }
+          : {}),
         mono: true,
       };
     });
@@ -2445,12 +2779,12 @@ export class AgyOmpApp {
     const countScope = (s: string) =>
       items.filter((it) => it.scopeIds?.includes(s) || it.scopeId === s).length;
     const scopes: PickerScope[] = [
-      { id: "all", label: "All skills", icon: "layers", count: items.length },
+      { id: "all", label: this.t("picker.skills.scopeAll"), icon: "layers", count: items.length },
       ...(countScope("recent") > 0
-        ? [{ id: "recent", label: "Recent", icon: "history", count: countScope("recent") }]
+        ? [{ id: "recent", label: this.t("common.recent"), icon: "history", count: countScope("recent") }]
         : []),
       ...(countScope("project") > 0
-        ? [{ id: "project", label: "Project", icon: "folder", count: countScope("project") }]
+        ? [{ id: "project", label: this.t("picker.skills.scopeProject"), icon: "folder", count: countScope("project") }]
         : []),
       ...(countScope("ck") > 0
         ? [{ id: "ck", label: "ClaudeKit", icon: "wand", count: countScope("ck") }]
@@ -2459,7 +2793,7 @@ export class AgyOmpApp {
         ? [{ id: "omp", label: "OMP", icon: "bolt", count: countScope("omp") }]
         : []),
       ...(countScope("skill") > 0
-        ? [{ id: "skill", label: "Plugins", icon: "sparkle", count: countScope("skill") }]
+        ? [{ id: "skill", label: this.t("picker.skills.scopePlugins"), icon: "sparkle", count: countScope("skill") }]
         : []),
     ];
 
@@ -2470,18 +2804,20 @@ export class AgyOmpApp {
       type: "picker",
       state: {
         kind: "skills",
-        title: `Skills (${items.length})`,
-        noun: "skills",
+        title: this.t("picker.skills.title", { count: items.length }),
+        noun: this.t("picker.skills.noun"),
         query: initialQuery,
         selectedId,
         currentId: null,
         loading: false,
-        error: items.length === 0 ? "No skills discovered yet (waiting for ACP)." : null,
+        error: items.length === 0 ? this.t("picker.skills.emptyError") : null,
         items,
         scopes: scopes.length > 2 ? scopes : undefined,
         scope: scopes.length > 2 ? "all" : undefined,
         scopeStyle: scopes.length > 2 ? "column" : undefined,
-        columns: [{ id: "flags", head: "Flags", format: "dim", priority: 50 }],
+        columns: [
+          { id: "flags", head: this.t("picker.skills.flagsCol"), format: "dim", priority: 50 },
+        ],
         previewMode: "side",
       },
     };
@@ -2513,9 +2849,9 @@ export class AgyOmpApp {
       items.push({
         id: YOLO_MODE_ID,
         label: YOLO_MODE_LABEL,
-        detail: YOLO_MODE_DESCRIPTION,
+        detail: getYoloModeDescription(this.getLocale()),
         icon: "bolt",
-        badges: [{ text: "No prompts", tone: "warning" }],
+        badges: [{ text: this.t("picker.mode.noPromptsBadge"), tone: "warning" }],
       });
     }
 
@@ -2525,8 +2861,8 @@ export class AgyOmpApp {
       type: "picker",
       state: {
         kind: "mode",
-        title: "Mode",
-        noun: "modes",
+        title: this.t("picker.mode.title"),
+        noun: this.t("picker.mode.noun"),
         query: "",
         selectedId: currentId ?? items[0]?.id ?? null,
         currentId,
@@ -2552,13 +2888,13 @@ export class AgyOmpApp {
       type: "picker",
       state: {
         kind: "effort",
-        title: "Reasoning Effort",
-        noun: "effort levels",
+        title: this.t("picker.effort.title"),
+        noun: this.t("picker.effort.noun"),
         query: "",
         selectedId: currentId ?? items[0]?.id ?? null,
         currentId,
         loading: false,
-        error: items.length === 0 ? "Current Antigravity model has no separate effort selector." : null,
+        error: items.length === 0 ? this.t("picker.effort.emptyError") : null,
         items,
       },
     };
@@ -2566,20 +2902,76 @@ export class AgyOmpApp {
     this.scheduleRender();
   }
 
+  private openLanguagePicker(): void {
+    const currentId = normalizeLanguagePreference(this.settings.language);
+    const items: PickerItemData[] = [
+      {
+        id: "auto",
+        label: this.t("picker.language.autoLabel"),
+        detail: this.t("picker.language.autoDetail"),
+        icon: "globe",
+      },
+      {
+        id: "en",
+        label: this.t("picker.language.enLabel"),
+        detail: this.t("picker.language.enDetail"),
+        icon: "globe",
+      },
+      {
+        id: "zh",
+        label: this.t("picker.language.zhLabel"),
+        detail: this.t("picker.language.zhDetail"),
+        icon: "globe",
+      },
+    ];
+
+    this.overlay = {
+      type: "picker",
+      state: {
+        kind: "language",
+        title: this.t("picker.language.title"),
+        noun: this.t("picker.language.noun"),
+        query: "",
+        selectedId: currentId,
+        currentId,
+        loading: false,
+        error: null,
+        items,
+      },
+    };
+    this.syncFocus();
+    this.scheduleRender();
+  }
+
+  private async selectLanguage(pref: LanguagePreference): Promise<void> {
+    this.opts.initialLanguage = undefined;
+    this.settings.language = normalizeLanguagePreference(pref);
+    saveSettings(this.settings);
+    this.commands.setLocale(this.getLocale());
+    const label =
+      this.settings.language === "auto"
+        ? this.t("picker.language.autoLabel")
+        : this.settings.language === "zh"
+          ? this.t("picker.language.zhLabel")
+          : this.t("picker.language.enLabel");
+    this.showToast("success", this.t("toast.langUpdated", { label }));
+  }
+
   private async openResumePicker(allFolders = false): Promise<void> {
+    const locale = this.getLocale();
     const canDelete = Boolean(
       this.acp.getInitializeResult()?.agentCapabilities?.sessionCapabilities?.delete,
     );
     const customActions: Array<Record<string, unknown>> = [
-      { id: "use", keys: ["enter"], label: "Resume", primary: true },
-      ...(canDelete ? [{ id: "delete", label: "Delete", danger: true }] : []),
-      { end: true, id: "close", keys: ["esc"], label: "Close" },
+      { id: "use", keys: ["enter"], label: this.t("picker.action.resume"), primary: true },
+      ...(canDelete ? [{ id: "delete", label: this.t("common.delete"), danger: true }] : []),
+      { end: true, id: "close", keys: ["esc"], label: this.t("common.close") },
     ];
 
     const pickerState: ModalPickerState = {
       kind: "sessions",
-      title: "Sessions",
-      noun: "sessions",
+      title: this.t("picker.sessions.title"),
+      noun: this.t("picker.sessions.noun"),
       query: "",
       selectedId: null,
       currentId: this.sessionId,
@@ -2588,8 +2980,8 @@ export class AgyOmpApp {
       items: [],
       allFolders,
       tabs: [
-        { id: "folder", label: "This folder" },
-        { id: "all", label: "All folders" },
+        { id: "folder", label: this.t("picker.action.thisFolder") },
+        { id: "all", label: this.t("picker.action.allFolders") },
       ],
       tab: allFolders ? "all" : "folder",
       previewMode: "side",
@@ -2608,17 +3000,17 @@ export class AgyOmpApp {
         label: s.title || s.sessionId,
         detail: allFolders && s.cwd ? s.cwd : undefined,
         title: formatSessionTooltip(s.updatedAt),
-        group: classifySessionDateGroup(s.updatedAt),
-        facts: { when: formatCompactAge(s.updatedAt) },
+        group: classifySessionDateGroup(s.updatedAt, locale),
+        facts: { when: formatCompactAge(s.updatedAt, locale) },
         ...(s.sessionId === this.sessionId
-          ? { badges: [{ text: "current", tone: "accent" }] }
+          ? { badges: [{ text: this.t("common.current"), tone: "accent" }] }
           : {}),
       }));
       pickerState.selectedId = pickerState.items[0]?.id ?? null;
     } catch (err) {
       pickerState.loading = false;
       pickerState.error =
-        err instanceof Error ? err.message : "Could not list sessions from Antigravity ACP.";
+        err instanceof Error ? err.message : this.t("picker.sessions.listError");
     }
     this.scheduleRender();
   }
@@ -2645,11 +3037,11 @@ export class AgyOmpApp {
       sessionUsage: this.usage,
       turnCount: this.items.filter((it) => it.kind === "prompt").length,
       tab: this.usageTab,
-      supportsTabsKind: this.tsp.hasKind("tabs"),
-      supportsChartKind: this.tsp.hasKind("chart"),
-      supportsRuleKind: this.tsp.hasKind("rule"),
-      supportsButtonKind: this.tsp.hasKind("button"),
-      supportsButtonsKind: this.tsp.hasKind("buttons"),
+      supportsTabsKind: this.tsp?.hasKind?.("tabs") ?? false,
+      supportsChartKind: this.tsp?.hasKind?.("chart") ?? false,
+      supportsRuleKind: this.tsp?.hasKind?.("rule") ?? false,
+      supportsButtonKind: this.tsp?.hasKind?.("button") ?? false,
+      supportsButtonsKind: this.tsp?.hasKind?.("buttons") ?? false,
       now: Date.now(),
     };
   }
@@ -2676,10 +3068,40 @@ export class AgyOmpApp {
     void this.refreshQuota(forceRefresh);
   }
 
-  private async refreshQuota(force = false): Promise<void> {
-    if (this.disposed) return;
-    const now = Date.now();
-    if (!force && this.lastQuotaFetchAt > 0 && now - this.lastQuotaFetchAt < 60_000) {
+  private startQuotaPolling(): void {
+    if (this.quotaPollTimer) {
+      clearInterval(this.quotaPollTimer);
+    }
+    this.quotaPollTimer = setInterval(() => {
+      if (!this.disposed && !this.busy) {
+        void this.refreshQuota(false, QUOTA_POLL_MIN_INTERVAL_MS);
+      }
+    }, QUOTA_POLL_INTERVAL_MS);
+    (this.quotaPollTimer as { unref?: () => void }).unref?.();
+  }
+
+  private stopQuotaPolling(): void {
+    if (this.quotaPollTimer) {
+      clearInterval(this.quotaPollTimer);
+      this.quotaPollTimer = null;
+    }
+    if (this.quotaAbortController) {
+      this.quotaAbortController.abort();
+      this.quotaAbortController = null;
+    }
+  }
+
+  private async refreshQuota(force = false, minIntervalMs = 60_000): Promise<void> {
+    if (
+      !shouldRefreshQuota({
+        force,
+        disposed: this.disposed,
+        showUsage: this.settings.showUsage,
+        lastFetchAt: this.lastQuotaFetchAt,
+        now: Date.now(),
+        minIntervalMs,
+      })
+    ) {
       return;
     }
     if (this.quotaFetchInFlight) {
@@ -2692,15 +3114,25 @@ export class AgyOmpApp {
       this.scheduleRender();
     }
 
+    const ac = new AbortController();
+    this.quotaAbortController = ac;
+
     const job = (async () => {
       try {
-        const snap = await fetchAgyUsage({ binary: this.opts.agyBinary });
-        if (this.disposed) return;
+        const snap = await fetchAgyUsage({
+          binary: this.opts.agyBinary,
+          locale: this.getLocale(),
+          signal: ac.signal,
+        });
+        if (this.disposed || ac.signal.aborted) return;
         this.lastQuotaFetchAt = Date.now();
         if (snap.groups.length > 0 || !this.quota || this.quota.groups.length === 0) {
           this.quota = snap;
         }
       } finally {
+        if (this.quotaAbortController === ac) {
+          this.quotaAbortController = null;
+        }
         this.quotaLoading = false;
         this.quotaFetchInFlight = null;
         if (!this.disposed) {
@@ -2730,11 +3162,11 @@ export class AgyOmpApp {
       skillCount: this.commands.getSkills().length,
       toolCount: this.toolsByCallId.size,
       touchedFiles: this.collectTouchedFiles(),
-      supportsRuleKind: this.tsp.hasKind("rule"),
-      supportsProgressKind: this.tsp.hasKind("progress"),
-      supportsTreeKind: this.tsp.hasKind("tree"),
-      supportsButtonKind: this.tsp.hasKind("button"),
-      supportsButtonsKind: this.tsp.hasKind("buttons"),
+      supportsRuleKind: this.tsp?.hasKind?.("rule") ?? false,
+      supportsProgressKind: this.tsp?.hasKind?.("progress") ?? false,
+      supportsTreeKind: this.tsp?.hasKind?.("tree") ?? false,
+      supportsButtonKind: this.tsp?.hasKind?.("button") ?? false,
+      supportsButtonsKind: this.tsp?.hasKind?.("buttons") ?? false,
     };
     this.overlay = { type: "context", data };
     this.syncFocus();
@@ -2755,25 +3187,26 @@ export class AgyOmpApp {
       effortSteps: effortBar?.steps ?? [],
       orchestrator: this.orchestratorConfig,
       isOrchestrator: this.isOrchestratorActive(),
+      locale: this.getLocale(),
     };
   }
 
   private async applyPrefsChange(itemId: string, value: unknown): Promise<void> {
     if (itemId === "model" && typeof value === "string") {
       await this.selectModel(value).catch((e) =>
-        this.addNotice("error", "Model switch failed", String(e)),
+        this.addNotice("error", this.t("notice.modelSwitchFailed"), String(e)),
       );
       return;
     }
     if (itemId === "effort" && typeof value === "string") {
       await this.selectEffort(value).catch((e) =>
-        this.addNotice("error", "Effort switch failed", String(e)),
+        this.addNotice("error", this.t("notice.effortSwitchFailed"), String(e)),
       );
       return;
     }
     if (itemId === "mode" && typeof value === "string") {
       await this.selectMode(value).catch((e) =>
-        this.addNotice("error", "Mode switch failed", String(e)),
+        this.addNotice("error", this.t("notice.modeSwitchFailed"), String(e)),
       );
       return;
     }
@@ -2785,7 +3218,7 @@ export class AgyOmpApp {
           .then((res) => {
             if (res.configOptions) this.configOptions = res.configOptions;
           })
-          .catch((e) => this.addNotice("error", "Option update failed", String(e)));
+          .catch((e) => this.addNotice("error", this.t("notice.optionUpdateFailed"), String(e)));
       }
       this.scheduleRender();
       return;
@@ -2811,7 +3244,11 @@ export class AgyOmpApp {
       return;
     }
 
-    if (itemId === "ui:syncAgySettings") {
+    if (itemId === "ui:language") {
+      this.opts.initialLanguage = undefined;
+      this.settings.language = normalizeLanguagePreference(value);
+      this.commands.setLocale(this.getLocale());
+    } else if (itemId === "ui:syncAgySettings") {
       this.settings.syncAgySettings = value === null ? true : Boolean(value);
     } else if (itemId === "ui:permissionStyle") {
       const nextStyle = value === "modal" || value === "dock" ? value : "inline";
@@ -2834,6 +3271,10 @@ export class AgyOmpApp {
       this.settings.compactThinkingLevel = value === null ? false : Boolean(value);
     } else if (itemId === "ui:secretPasteGuard") {
       this.settings.secretPasteGuard = value === null ? true : Boolean(value);
+    } else if (itemId === "ui:queuedMessages") {
+      const mode: QueuedMessageMode = value === "send-immediately" ? "send-immediately" : "queue";
+      this.setQueuedMessageMode(mode, false);
+      return;
     } else if (itemId === "ui:diffMode") {
       this.settings.diffMode =
         value === "unified" || value === "split" ? value : "auto";
@@ -2849,7 +3290,11 @@ export class AgyOmpApp {
     } else if (itemId === "ui:useToasts") {
       this.settings.useToasts = value === null ? true : Boolean(value);
     } else if (itemId === "ui:showUsage") {
+      const wasShown = this.settings.showUsage;
       this.settings.showUsage = value === null ? true : Boolean(value);
+      if (!wasShown && this.settings.showUsage) {
+        void this.refreshQuota(false, QUOTA_TOGGLE_MIN_INTERVAL_MS);
+      }
     } else if (itemId === "ui:showRate") {
       this.settings.showRate = value === null ? true : Boolean(value);
     } else if (itemId === "ui:autocompleteStyle") {
@@ -2915,20 +3360,20 @@ export class AgyOmpApp {
         isOrchestratorModelId(item.label);
 
       const kvItems: Array<{ k: string; v: string }> = [
-        { k: "Selection", v: item.label },
-        ...(state.kind === "model" ? [{ k: "Model ID", v: item.id }] : []),
-        ...(item.group ? [{ k: "Family", v: item.group }] : []),
+        { k: this.t("picker.pv.selection"), v: item.label },
+        ...(state.kind === "model" ? [{ k: this.t("picker.pv.modelId"), v: item.id }] : []),
+        ...(item.group ? [{ k: this.t("picker.pv.family"), v: item.group }] : []),
       ];
 
       if (state.kind === "model" && state.level) {
         const curStep = state.level.steps.find((s) => s.id === state.level!.value);
-        kvItems.push({ k: "Effort", v: curStep?.label ?? state.level.value });
+        kvItems.push({ k: this.t("picker.pv.effort"), v: curStep?.label ?? state.level.value });
       }
 
       if (isOrch) {
         kvItems.push(
-          { k: "Planner", v: this.orchestratorConfig.planner },
-          { k: "Worker", v: this.orchestratorConfig.executor },
+          { k: this.t("picker.pv.planner"), v: this.orchestratorConfig.planner },
+          { k: this.t("picker.pv.worker"), v: this.orchestratorConfig.executor },
         );
       }
 
@@ -3022,11 +3467,15 @@ export class AgyOmpApp {
       const sess = this.sessions.find((s) => s.sessionId === selId);
       if (!sess) return undefined;
       const kvItems: Array<{ k: string; v: string }> = [
-        { k: "Title", v: sess.title || "Untitled session" },
-        { k: "Session ID", v: sess.sessionId },
-        ...(sess.cwd ? [{ k: "Workspace", v: sess.cwd }] : []),
-        ...(sess.updatedAt ? [{ k: "Updated", v: formatSessionTooltip(sess.updatedAt) ?? sess.updatedAt }] : []),
-        ...(sess.sessionId === this.sessionId ? [{ k: "Status", v: "Current active session" }] : []),
+        { k: this.t("picker.pv.title"), v: sess.title || this.t("picker.sessions.untitled") },
+        { k: this.t("picker.pv.sessionId"), v: sess.sessionId },
+        ...(sess.cwd ? [{ k: this.t("picker.pv.workspace"), v: sess.cwd }] : []),
+        ...(sess.updatedAt
+          ? [{ k: this.t("picker.pv.updated"), v: formatSessionTooltip(sess.updatedAt) ?? sess.updatedAt }]
+          : []),
+        ...(sess.sessionId === this.sessionId
+          ? [{ k: this.t("picker.pv.status"), v: this.t("picker.sessions.currentStatus") }]
+          : []),
       ];
       return [
         {
@@ -3112,36 +3561,38 @@ export class AgyOmpApp {
         skill: "muted",
       };
       const badgeByCat: Record<string, string> = {
-        session: "Session",
+        session: this.t("overlay.complete.scopeSession"),
         antigravity: "Antigravity",
-        project: "Project",
+        project: this.t("picker.skills.scopeProject"),
         ck: "ClaudeKit",
         omp: "OMP",
-        skill: "Skill",
+        skill: this.t("group.skill"),
       };
 
+      const locale = this.getLocale();
       const items: PickerItemData[] = scopedMatches.map((m) => {
         const ent = m.entry;
         let value: string | undefined;
         if (ent.name === "model") value = this.getModelLabel();
         else if (ent.name === "orchestrator") value = formatOrchestratorSummary(this.orchestratorConfig);
         else if (ent.name === "mode") value = this.getModeLabel();
-        else if (ent.name === "yolo") value = this.yoloMode ? "ON" : "OFF";
+        else if (ent.name === "yolo") value = this.yoloMode ? this.t("common.on") : this.t("common.off");
         else if (ent.name === "effort") value = this.getEffortLabel() ?? undefined;
-        else if (ent.name === "skills") value = `${skillCount} skills`;
+        else if (ent.name === "skills") value = this.t("overlay.complete.skillCountValue", { count: skillCount });
+        else if (ent.name === "lang") value = locale === "zh" ? "中文" : "English";
         else if (ent.name === "usage") {
           value =
             this.quota && this.quota.groups.length > 0
-              ? formatQuotaSummarySeg(this.quota, this.getModelLabel())?.text
+              ? formatQuotaSummarySeg(this.quota, this.getModelLabel(), Date.now(), locale)?.text
               : undefined;
         }
-        else value = m.isRecent ? "Recent" : badgeByCat[ent.category];
+        else value = m.isRecent ? this.t("common.recent") : badgeByCat[ent.category];
 
         return {
           id: `cmd:${ent.name}`,
           label: ent.label,
           detail: ent.description,
-          group: m.isRecent ? "Recent" : ent.group,
+          group: m.isRecent ? this.t("common.recent") : ent.group,
           icon: ent.icon,
           tone: toneByCat[ent.category],
           value,
@@ -3155,11 +3606,11 @@ export class AgyOmpApp {
         items.push({
           id: "cmd:skill:",
           label: "/skill:",
-          detail: "Browse & filter all installed skills",
-          group: "Skills",
+          detail: this.t("overlay.complete.skillItemDetail"),
+          group: this.t("group.skill"),
           icon: "layers",
           tone: "accent",
-          value: `${skillCount} skills`,
+          value: this.t("overlay.complete.skillCountValue", { count: skillCount }),
           insertText: "/skill:",
           keepOpen: true,
         });
@@ -3168,11 +3619,11 @@ export class AgyOmpApp {
       const scopes: PickerScope[] | undefined =
         !trigger.inline && !isSkillFilter
           ? [
-              { id: "all", label: "All", icon: "sparkle" },
-              { id: "session", label: "Session", icon: "sliders" },
-              { id: "antigravity", label: "Antigravity", icon: "bolt" },
+              { id: "all", label: this.t("overlay.complete.scopeAll"), icon: "sparkle" },
+              { id: "session", label: this.t("overlay.complete.scopeSession"), icon: "sliders" },
+              { id: "antigravity", label: this.t("overlay.complete.scopeAntigravity"), icon: "bolt" },
               ...(skillCount > 0
-                ? [{ id: "skills", label: "Skills", icon: "layers", count: skillCount }]
+                ? [{ id: "skills", label: this.t("overlay.complete.scopeSkills"), icon: "layers", count: skillCount }]
                 : []),
             ]
           : undefined;
@@ -3180,16 +3631,22 @@ export class AgyOmpApp {
       if (items.length === 0 && !scopes) return null;
 
       const statusText = isSkillFilter
-        ? `${items.length} skills · Tab insert · Enter run · Esc close`
+        ? this.t("overlay.complete.statusSkills", { count: items.length })
         : !trigger.query.trim() && !trigger.inline && skillCount > 0
-          ? `${items.length} commands · ↑↓ navigate · Tab complete · Enter run · /skill: for ${skillCount} skills`
-          : `${items.length} commands · ↑↓ navigate · Tab complete · Enter run`;
+          ? this.t("overlay.complete.statusCommandsWithSkills", {
+              count: items.length,
+              skillCount,
+            })
+          : this.t("overlay.complete.statusCommands", { count: items.length });
 
       return {
         trigger,
         items,
         preFiltered: true,
-        noun: isSkillFilter || scope === "skills" ? "skills" : "commands",
+        noun:
+          isSkillFilter || scope === "skills"
+            ? this.t("overlay.complete.nounSkills")
+            : this.t("overlay.complete.nounCommands"),
         selectedId: this.completionSelectedId ?? items[0]?.id ?? null,
         statusText,
         ...(scopes ? { scopes, scope } : {}),
@@ -3208,7 +3665,7 @@ export class AgyOmpApp {
         id: `flag:${f.flag}`,
         label: f.flag,
         detail: f.detail,
-        group: "Flags",
+        group: this.t("picker.skills.flagsCol"),
         icon: "sliders",
         tone: f.recommended ? "accent" : "info",
         value: f.recommended ? "recommended" : undefined,
@@ -3228,9 +3685,12 @@ export class AgyOmpApp {
         trigger,
         items,
         preFiltered: true,
-        noun: "flags",
+        noun: this.t("overlay.complete.nounFlags"),
         selectedId: this.completionSelectedId ?? items[0]!.id,
-        statusText: `${items.length} flags for /${trigger.commandName} · Tab add · Esc close`,
+        statusText: this.t("overlay.complete.statusFlags", {
+          count: items.length,
+          cmd: trigger.commandName,
+        }),
       };
     }
 
@@ -3244,7 +3704,7 @@ export class AgyOmpApp {
         icon: getFileIconName(f.path),
         scopeId,
         insertText: `@${f.path} `,
-        value: scopeId === "images" ? "image" : undefined,
+        value: scopeId === "images" ? this.t("overlay.complete.imageValue") : undefined,
         mono: true,
       };
     });
@@ -3252,15 +3712,15 @@ export class AgyOmpApp {
     const countFileScope = (s: string) =>
       allFileItems.filter((it) => it.scopeId === s).length;
     const fileScopes: PickerScope[] = [
-      { id: "all", label: "All files", icon: "files", count: allFileItems.length },
+      { id: "all", label: this.t("overlay.complete.fileScopeAll"), icon: "files", count: allFileItems.length },
       ...(countFileScope("code") > 0 || this.completionScope === "code"
-        ? [{ id: "code", label: "Code", icon: "file-code", count: countFileScope("code") }]
+        ? [{ id: "code", label: this.t("overlay.complete.fileScopeCode"), icon: "file-code", count: countFileScope("code") }]
         : []),
       ...(countFileScope("docs") > 0 || this.completionScope === "docs"
-        ? [{ id: "docs", label: "Docs", icon: "doc", count: countFileScope("docs") }]
+        ? [{ id: "docs", label: this.t("overlay.complete.fileScopeDocs"), icon: "doc", count: countFileScope("docs") }]
         : []),
       ...(countFileScope("images") > 0 || this.completionScope === "images"
-        ? [{ id: "images", label: "Images", icon: "file-image", count: countFileScope("images") }]
+        ? [{ id: "images", label: this.t("overlay.complete.fileScopeImages"), icon: "file-image", count: countFileScope("images") }]
         : []),
     ];
 
@@ -3285,9 +3745,9 @@ export class AgyOmpApp {
       trigger,
       items,
       preFiltered: true,
-      noun: "files",
+      noun: this.t("overlay.complete.nounFiles"),
       selectedId: this.completionSelectedId ?? items[0]?.id ?? null,
-      statusText: `${items.length} files · Tab insert · Esc close`,
+      statusText: this.t("overlay.complete.statusFiles", { count: items.length }),
       ...(fileScopes.length > 1 ? { scopes: fileScopes, scope: activeFileScope } : {}),
     };
   }
@@ -3410,7 +3870,7 @@ export class AgyOmpApp {
         return;
       }
       this.lastCtrlC = now;
-      this.showToast("info", "Press Ctrl+C again to exit", undefined, 1500);
+      this.showToast("info", this.t("toast.ctrlCExit"), undefined, 1500);
       return;
     }
 
@@ -3744,17 +4204,11 @@ export class AgyOmpApp {
       this.scheduleRender();
       return;
     }
-    if (key.alt && key.name === "up") {
-      const lastQueued = this.queuedPrompts.pop();
-      if (lastQueued !== undefined) {
-        const txt = lastQueued.displayText ?? lastQueued.text;
-        this.editor.setText(txt, txt.length);
-        if (lastQueued.images && lastQueued.images.length > 0) {
-          this.attachedImages.push(...lastQueued.images);
-        }
-        this.completionDismissedAtText = null;
-        this.scheduleRender();
-      }
+    if (
+      (key.alt && key.name === "up") ||
+      (key.shift && key.name === "up" && this.editor.text.length === 0 && this.queuedPrompts.length > 0)
+    ) {
+      this.dequeueMessageAt(this.queuedPrompts.length - 1);
       return;
     }
     if (key.text === "?" && !key.ctrl && !key.alt && !key.meta && this.editor.text.length === 0) {
@@ -3782,27 +4236,25 @@ export class AgyOmpApp {
 
     // 6. Composer Editor keys
     if (key.name === "enter") {
-      if (key.shift || key.alt) {
+      if (key.shift) {
         this.editor.insert("\n");
         this.completionDismissedAtText = null;
         this.scheduleRender();
+      } else if (key.alt || key.ctrl) {
+        void this.submitDraft("flip");
       } else {
-        void this.submitDraft();
+        void this.submitDraft("default");
       }
       return;
     }
-    if (key.ctrl && (key.name === "j" || key.name === "enter")) {
-      if (key.name === "j") {
-        this.editor.insert("\n");
-        this.completionDismissedAtText = null;
-        this.scheduleRender();
-      } else {
-        void this.submitDraft();
-      }
+    if (key.ctrl && key.name === "j") {
+      this.editor.insert("\n");
+      this.completionDismissedAtText = null;
+      this.scheduleRender();
       return;
     }
     if (key.ctrl && key.name === "q") {
-      void this.submitDraft();
+      void this.submitDraft("queue");
       return;
     }
     if (key.name === "up") {
@@ -4157,7 +4609,7 @@ export class AgyOmpApp {
         const nextStep = steps[(curIdx + delta + steps.length) % steps.length]!;
         state.level.value = nextStep.id;
         void this.selectEffort(nextStep.id).catch((e) =>
-          this.addNotice("error", "Effort switch failed", String(e)),
+          this.addNotice("error", this.t("notice.effortSwitchFailed"), String(e)),
         );
         this.scheduleRender();
       }
@@ -4226,11 +4678,11 @@ export class AgyOmpApp {
         void this.acp
           .deleteSession(delId)
           .then(() => {
-            this.showToast("info", "Session deleted");
+            this.showToast("info", this.t("toast.sessionDeleted"));
             return this.openResumePicker(Boolean(state.allFolders));
           })
           .catch((err) => {
-            this.addNotice("error", "Failed to delete session", String(err));
+            this.addNotice("error", this.t("notice.deleteSessionFailed"), String(err));
             this.scheduleRender();
           });
         return;
@@ -4263,22 +4715,24 @@ export class AgyOmpApp {
 
     if (kind === "model") {
       void this.selectModel(itemId).catch((e) =>
-        this.addNotice("error", "Failed to switch model", String(e)),
+        this.addNotice("error", this.t("notice.switchModelFailed"), String(e)),
       );
     } else if (kind === "mode") {
       void this.selectMode(itemId).catch((e) =>
-        this.addNotice("error", "Failed to switch mode", String(e)),
+        this.addNotice("error", this.t("notice.switchModeFailed"), String(e)),
       );
     } else if (kind === "effort") {
       void this.selectEffort(itemId).catch((e) =>
-        this.addNotice("error", "Failed to switch effort", String(e)),
+        this.addNotice("error", this.t("notice.switchEffortFailed"), String(e)),
       );
+    } else if (kind === "language") {
+      void this.selectLanguage(normalizeLanguagePreference(itemId));
     } else if (kind === "config-option" && state.configId && this.sessionId) {
       const modeOpt = this.getModeConfigOption();
       const isModeOpt = modeOpt ? state.configId === modeOpt.id : /^mode$/i.test(state.configId);
       if (isModeOpt) {
         void this.selectMode(itemId).catch((e) =>
-          this.addNotice("error", "Failed to switch mode", String(e)),
+          this.addNotice("error", this.t("notice.switchModeFailed"), String(e)),
         );
         return;
       }
@@ -4292,7 +4746,7 @@ export class AgyOmpApp {
           this.scheduleRender();
         })
         .catch((err) => {
-          this.addNotice("error", "Failed to update option", String(err));
+          this.addNotice("error", this.t("notice.updateOptionFailed"), String(err));
           this.scheduleRender();
         });
     } else if (kind === "sessions") {
@@ -4320,7 +4774,7 @@ export class AgyOmpApp {
       } else if (itemId.startsWith("orch:switch:")) {
         const modelId = itemId.slice("orch:switch:".length);
         void this.selectModel(modelId, true).catch((e) =>
-          this.addNotice("error", "Failed to switch Orchestrator model", String(e)),
+          this.addNotice("error", this.t("notice.switchOrchModelFailed"), String(e)),
         );
       } else if (itemId === "orch:reload") {
         void this.reloadOrchestratorSession();
@@ -4496,9 +4950,11 @@ export class AgyOmpApp {
         } else if (ev.act === "delete" && state.kind === "sessions" && state.selectedId) {
           const target = state.items.find((it) => it.id === state.selectedId);
           state.confirm = {
-            text: `Delete "${target?.label ?? state.selectedId}"?`,
+            text: this.t("picker.sessions.confirmDelete", {
+              label: target?.label ?? state.selectedId,
+            }),
             act: "confirm-delete",
-            label: "Delete",
+            label: this.t("common.delete"),
           };
           this.scheduleRender();
         } else if (ev.act === "confirm-delete" && state.kind === "sessions" && state.selectedId) {
@@ -4507,11 +4963,11 @@ export class AgyOmpApp {
           void this.acp
             .deleteSession(delId)
             .then(() => {
-              this.showToast("info", "Session deleted");
+              this.showToast("info", this.t("toast.sessionDeleted"));
               return this.openResumePicker(Boolean(state.allFolders));
             })
             .catch((err) => {
-              this.addNotice("error", "Failed to delete session", String(err));
+              this.addNotice("error", this.t("notice.deleteSessionFailed"), String(err));
               this.scheduleRender();
             });
         } else if (ev.act === "cancel" && state.confirm) {
@@ -4520,7 +4976,7 @@ export class AgyOmpApp {
         } else if (ev.act === "level" && state.kind === "model" && typeof ev.value === "string") {
           if (state.level) state.level.value = ev.value;
           void this.selectEffort(ev.value).catch((e) =>
-            this.addNotice("error", "Effort switch failed", String(e)),
+            this.addNotice("error", this.t("notice.effortSwitchFailed"), String(e)),
           );
           this.scheduleRender();
         }
@@ -4852,7 +5308,7 @@ export class AgyOmpApp {
           const copied = extractToolCopyText(tool);
           if (copied) {
             this.tsp.copyToClipboard(copied);
-            this.showToast("success", "Copied tool output");
+            this.showToast("success", this.t("toast.copiedTool"));
           }
         }
         return;
@@ -4868,7 +5324,7 @@ export class AgyOmpApp {
           : undefined;
         if (found && found.kind === "prompt") {
           this.tsp.copyToClipboard(found.text);
-          this.showToast("success", "Copied message");
+          this.showToast("success", this.t("toast.copiedMessage"));
         }
         return;
       }
@@ -4887,6 +5343,14 @@ export class AgyOmpApp {
           }
           this.syncFocus();
           this.scheduleRender();
+        }
+        return;
+      }
+
+      if (typeof ev.act === "string" && ev.act.startsWith("edit-queued:")) {
+        const idx = Number.parseInt(ev.act.slice("edit-queued:".length), 10);
+        if (Number.isInteger(idx)) {
+          this.dequeueMessageAt(idx);
         }
         return;
       }
@@ -4934,25 +5398,20 @@ export class AgyOmpApp {
           this.scheduleRender();
           break;
         case "submit-draft":
-          void this.submitDraft();
+          void this.submitDraft("default");
+          break;
+        case "toggle-queued-messages":
+          this.setQueuedMessageMode(
+            this.getQueuedMessageMode() === "queue" ? "send-immediately" : "queue",
+            true,
+          );
           break;
         case "cancel-turn":
           this.cancelTurn();
           break;
-        case "edit-last-queued": {
-          const lastQueued = this.queuedPrompts.pop();
-          if (lastQueued !== undefined) {
-            const txt = lastQueued.displayText ?? lastQueued.text;
-            this.editor.setText(txt, txt.length);
-            if (lastQueued.images && lastQueued.images.length > 0) {
-              this.attachedImages.push(...lastQueued.images);
-            }
-            this.completionDismissedAtText = null;
-            this.syncFocus();
-            this.scheduleRender();
-          }
+        case "edit-last-queued":
+          this.dequeueMessageAt(this.queuedPrompts.length - 1);
           break;
-        }
       }
     }
   }
@@ -5074,7 +5533,7 @@ export class AgyOmpApp {
     if (this.overlay.type === "image-preview" && this.overlay.data.image.id === imgId) {
       this.overlay.data.image = target;
     }
-    this.showToast("success", "Image annotated");
+    this.showToast("success", this.t("toast.annotatedImage", { name: target.name }));
     this.scheduleRender();
   }
 
@@ -5127,6 +5586,7 @@ export class AgyOmpApp {
 
   private buildRegions() {
     const now = Date.now();
+    const locale = this.getLocale();
     if (this.overlay.type === "paste-preview") {
       const previewPasteNum = this.overlay.data.paste.n;
       const livePaste = this.pastedTexts.find((p) => p.n === previewPasteNum);
@@ -5179,8 +5639,8 @@ export class AgyOmpApp {
       this.overlay.state.previewChildren = this.buildPickerPreview(this.overlay.state);
     }
 
-    const supportsButtonKind = this.tsp.hasKind("button");
-    const supportsButtonsKind = this.tsp.hasKind("buttons");
+    const supportsButtonKind = this.tsp?.hasKind?.("button") ?? false;
+    const supportsButtonsKind = this.tsp?.hasKind?.("buttons") ?? false;
 
     let dockApproval: DockApprovalData | null = null;
     if (this.pendingPermission && this.settings.permissionStyle === "dock") {
@@ -5217,6 +5677,7 @@ export class AgyOmpApp {
       connectionError: this.connectionError,
       items: this.items,
       settings: this.settings,
+      locale,
       toast: this.toast,
       supportsJsonKind: this.tsp.hasKind("json"),
       now,
@@ -5231,11 +5692,13 @@ export class AgyOmpApp {
       pastedTexts: this.pastedTexts,
       busy: this.busy,
       connecting: this.connecting,
-      workingLabel: this.workingLabel,
+      workingLabel: this.getWorkingLabel(),
       turnStartedAt: this.turnStartedAt,
       queuedPrompts: this.queuedPrompts.map((q) => {
         const imgNote = q.images?.length
-          ? `[${q.images.length} image${q.images.length > 1 ? "s" : ""}] `
+          ? q.images.length === 1
+            ? `${this.t("composer.imageTagSingular")} `
+            : `${this.t("composer.imageTagPlural", { count: q.images.length })} `
           : "";
         return `${imgNote}${q.displayText ?? q.text}`.trim();
       }),
@@ -5258,8 +5721,8 @@ export class AgyOmpApp {
       usage: this.usage,
       quota: this.quota,
       tokensPerSec: this.tokensPerSec,
-      supportsRateKind: this.tsp.hasKind("rate"),
-      supportsAnnotate: this.tsp.hasFeature("annotate"),
+      supportsRateKind: this.tsp?.hasKind?.("rate") ?? false,
+      supportsAnnotate: this.tsp?.hasFeature?.("annotate") ?? false,
       supportsButtonKind,
       supportsButtonsKind,
       dockApproval,
@@ -5271,6 +5734,7 @@ export class AgyOmpApp {
         : null,
       planEntries: this.latestPlanEntries,
       settings: this.settings,
+      locale,
       now,
     });
 
@@ -5288,6 +5752,7 @@ export class AgyOmpApp {
       autocompleteStyle: this.settings.autocompleteStyle ?? "bar",
       supportsButtonKind,
       supportsButtonsKind,
+      locale,
     });
 
     return { main, dock, layer };
@@ -5335,6 +5800,7 @@ function buildPermissionDataFromToolCall(
   tc: AcpToolCallData,
   tool: ToolBlock,
   options: AcpPermissionOption[],
+  locale: Locale = "en",
 ): PermissionOverlayData {
   const input =
     (tc.rawInput ?? tool.rawInput) && typeof (tc.rawInput ?? tool.rawInput) === "object"
@@ -5349,7 +5815,7 @@ function buildPermissionDataFromToolCall(
     if (res.hunks.length > 0) {
       return {
         toolCallId: tc.toolCallId,
-        title: tc.title || tool.title || `Edit ${diffPart.path}`,
+        title: tc.title || tool.title || t(locale, "approval.editFile", { path: diffPart.path }),
         detailDiff: { hunks: res.hunks, lang: guessLangFromPath(diffPart.path) },
         options,
       };
@@ -5367,7 +5833,7 @@ function buildPermissionDataFromToolCall(
   if (cmd) {
     return {
       toolCallId: tc.toolCallId,
-      title: tc.title || tool.title || "Run command",
+      title: tc.title || tool.title || t(locale, "approval.runCommand"),
       detailCode: { text: cmd, lang: "bash" },
       options,
     };
@@ -5376,7 +5842,10 @@ function buildPermissionDataFromToolCall(
   if (Object.keys(input).length > 0) {
     return {
       toolCallId: tc.toolCallId,
-      title: tc.title || tool.title || `Allow ${tc.name || "tool"}?`,
+      title:
+        tc.title ||
+        tool.title ||
+        t(locale, "approval.allowTool", { name: tc.name || t(locale, "transcript.tool.generic") }),
       detailCode: { text: JSON.stringify(input, null, 2), lang: "json" },
       options,
     };
@@ -5384,7 +5853,10 @@ function buildPermissionDataFromToolCall(
 
   return {
     toolCallId: tc.toolCallId,
-    title: tc.title || tool.title || `Allow ${tc.name || "tool"}?`,
+    title:
+      tc.title ||
+      tool.title ||
+      t(locale, "approval.allowTool", { name: tc.name || t(locale, "transcript.tool.generic") }),
     options,
   };
 }
@@ -5416,15 +5888,15 @@ function extractBlockText(block: AcpContentBlock): string {
   return "";
 }
 
-function formatCompactAge(iso?: string | null): string {
+function formatCompactAge(iso?: string | null, locale: Locale = "en"): string {
   if (!iso) return "";
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return iso;
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "now";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
-  return `${Math.floor(diffSec / 86400)}d`;
+  if (diffSec < 60) return t(locale, "time.now");
+  if (diffSec < 3600) return t(locale, "time.m", { n: Math.floor(diffSec / 60) });
+  if (diffSec < 86400) return t(locale, "time.h", { n: Math.floor(diffSec / 3600) });
+  return t(locale, "time.d", { n: Math.floor(diffSec / 86400) });
 }
 
 function formatSessionTooltip(iso?: string | null): string | undefined {
@@ -5436,18 +5908,18 @@ function formatSessionTooltip(iso?: string | null): string | undefined {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function classifySessionDateGroup(iso?: string | null): string {
-  if (!iso) return "Earlier";
+function classifySessionDateGroup(iso?: string | null, locale: Locale = "en"): string {
+  if (!iso) return t(locale, "time.earlier");
   const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return "Earlier";
+  if (!Number.isFinite(ts)) return t(locale, "time.earlier");
   const now = new Date();
   const d = new Date(ts);
   const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const startYesterday = startToday - 86_400_000;
   const startWeek = startToday - 6 * 86_400_000;
-  if (ts >= startToday) return "Today";
-  if (ts >= startYesterday) return "Yesterday";
-  if (ts >= startWeek) return "This week";
+  if (ts >= startToday) return t(locale, "time.today");
+  if (ts >= startYesterday) return t(locale, "time.yesterday");
+  if (ts >= startWeek) return t(locale, "time.thisWeek");
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
@@ -5458,7 +5930,9 @@ function capitalize(s: string): string {
 
 function loadSettings(): UiSettings {
   const parsed = readOmpSettings() as Partial<UiSettings>;
-  return { ...DEFAULT_SETTINGS, ...parsed };
+  const merged: UiSettings = { ...DEFAULT_SETTINGS, ...parsed };
+  merged.language = normalizeLanguagePreference(parsed.language);
+  return merged;
 }
 
 function saveSettings(settings: UiSettings): void {

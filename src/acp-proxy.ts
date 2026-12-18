@@ -22,6 +22,7 @@ import {
   computeModelRestorePlan,
   formatAgySettingsModelName,
   formatOrchestratorSummary,
+  getOrchestratorPresets,
   getOrchestratorWorkerCandidates,
   isOrchestratorModelId,
   matchOrchestratorPreset,
@@ -33,15 +34,16 @@ import {
 import { fetchAgyUsage, formatUsageMarkdown } from "./acp/agy-usage.ts";
 import {
   ensureYoloInSelectOptions,
+  getYoloModeDescription,
   isModeConfigOption,
   isModelConfigOption,
   isYoloModeId,
   pickAutoApproveOption,
+  readSavedLanguage,
   readSavedMode,
   resolveCanonicalModeId,
   resolveYoloBackingMode,
   saveDefaultMode,
-  YOLO_MODE_DESCRIPTION,
   YOLO_MODE_ID,
   YOLO_MODE_LABEL,
 } from "./acp/omp-settings.ts";
@@ -56,6 +58,7 @@ import type {
 } from "./acp/types.ts";
 import { flattenConfigOptions } from "./acp/types.ts";
 import { CommandRegistry, scanLocalSkills } from "./commands/registry.ts";
+import { type Locale, resolveLocale, t } from "./i18n/index.ts";
 
 export const ORCH_PRESET_CONFIG_ID = "orchestrator_preset";
 export const ORCH_PLANNER_CONFIG_ID = "orchestrator_planner";
@@ -66,7 +69,7 @@ export interface SessionTrack {
   upstreamSessionId: string;
   cwd: string;
   hasTurns: boolean;
-  busy: boolean;
+  inFlightPrompts: number;
   rawConfigOptions: AcpConfigOption[];
   legacyModels: AcpLegacyModel[];
   legacyModes: AcpSessionModeState | null;
@@ -81,6 +84,7 @@ export interface SessionTrack {
 export function buildEnrichedLegacyModes(
   rawModes: AcpSessionModeState | null | undefined,
   yoloMode = false,
+  locale: Locale = "en",
 ): AcpSessionModeState | null | undefined {
   if (!rawModes) return rawModes;
   const availableModes = [...rawModes.availableModes];
@@ -88,7 +92,7 @@ export function buildEnrichedLegacyModes(
     availableModes.push({
       id: YOLO_MODE_ID,
       name: YOLO_MODE_LABEL,
-      description: YOLO_MODE_DESCRIPTION,
+      description: getYoloModeDescription(locale),
     });
   }
   return {
@@ -102,6 +106,7 @@ export function buildEnrichedConfigOptions(
   legacyModels: AcpLegacyModel[],
   orch: AgyOrchestratorConfig,
   yoloMode = false,
+  locale: Locale = "en",
 ): AcpConfigOption[] {
   const base = rawConfigOptions
     .filter(
@@ -116,7 +121,7 @@ export function buildEnrichedConfigOptions(
       }
       return {
         ...o,
-        options: ensureYoloInSelectOptions(o.options),
+        options: ensureYoloInSelectOptions(o.options, locale),
         ...(yoloMode ? { currentValue: YOLO_MODE_ID } : {}),
       };
     });
@@ -132,7 +137,7 @@ export function buildEnrichedConfigOptions(
     return base;
   }
 
-  const candidates = getOrchestratorWorkerCandidates(legacyModels);
+  const candidates = getOrchestratorWorkerCandidates(legacyModels, locale);
   const candidateOptions = candidates.map((c) => ({ value: c.name, name: c.name }));
   if (!candidateOptions.some((o) => o.value === orch.planner)) {
     candidateOptions.unshift({ value: orch.planner, name: orch.planner });
@@ -143,35 +148,38 @@ export function buildEnrichedConfigOptions(
 
   const matchedPreset = matchOrchestratorPreset(currentModelVal, orch);
   const presetOptions = [
-    ...ORCHESTRATOR_PRESETS.map((p) => ({
+    ...getOrchestratorPresets(locale).map((p) => ({
       value: p.id,
       name: p.label,
       description: p.detail,
     })),
-    { value: "custom", name: `Custom (${formatOrchestratorSummary(orch)})` },
+    {
+      value: "custom",
+      name: t(locale, "proxy.orchPreset.custom", { summary: formatOrchestratorSummary(orch) }),
+    },
   ];
 
   const orchOptions: AcpConfigOption[] = [
     {
       id: ORCH_PLANNER_CONFIG_ID,
-      name: "Orchestrator Planner",
-      description: "Planner model saved to ~/.gemini/antigravity-cli/settings.json (orchestrator.planner)",
+      name: t(locale, "proxy.orchPlanner.name"),
+      description: t(locale, "proxy.orchPlanner.desc"),
       type: "select",
       currentValue: orch.planner,
       options: candidateOptions,
     },
     {
       id: ORCH_EXECUTOR_CONFIG_ID,
-      name: "Orchestrator Worker",
-      description: "Worker (Executor) model saved to ~/.gemini/antigravity-cli/settings.json (orchestrator.executor)",
+      name: t(locale, "proxy.orchExecutor.name"),
+      description: t(locale, "proxy.orchExecutor.desc"),
       type: "select",
       currentValue: orch.executor,
       options: candidateOptions,
     },
     {
       id: ORCH_PRESET_CONFIG_ID,
-      name: "Orchestrator Preset",
-      description: "Quick Neon / Carbon Planner → Worker pairing",
+      name: t(locale, "proxy.orchPreset.name"),
+      description: t(locale, "proxy.orchPreset.desc"),
       type: "select",
       currentValue: matchedPreset?.id ?? "custom",
       options: presetOptions,
@@ -186,36 +194,39 @@ export function buildEnrichedConfigOptions(
   return [...orchOptions, ...base];
 }
 
-export function buildTernAvailableCommands(registry: CommandRegistry): AcpAvailableCommand[] {
+export function buildTernAvailableCommands(
+  registry: CommandRegistry,
+  locale: Locale = registry.getLocale(),
+): AcpAvailableCommand[] {
   const out: AcpAvailableCommand[] = [
     {
       name: "orch",
-      description: "[AGY] Show or set Orchestrator Planner & Worker models (Neon / Carbon)",
+      description: t(locale, "proxy.cmd.orchDesc"),
       input: { hint: "[status | planner <model> | worker <model> | preset <id> | neon | carbon | reload]" },
     },
     {
       name: "skills",
-      description: "[OMP] Search & list installed skills with ClaudeKit flags and descriptions",
+      description: t(locale, "proxy.cmd.skillsDesc"),
       input: { hint: "[filter]" },
     },
     {
       name: "usage",
-      description: "[AGY] Show Google Antigravity 5h & weekly quota usage (live, zero tokens)",
+      description: t(locale, "proxy.cmd.usageDesc"),
     },
     {
       name: "yolo",
-      description: "[AGY] Toggle YOLO mode (auto-approve all tool permissions, zero tokens)",
+      description: t(locale, "proxy.cmd.yoloDesc"),
       input: { hint: "[on | off | status]" },
     },
   ];
 
   const seen = new Set<string>(["orch", "skills", "usage", "yolo"]);
   const catTag: Record<string, string> = {
-    antigravity: "[AGY]",
-    project: "[Project]",
-    ck: "[CK]",
-    omp: "[OMP]",
-    skill: "[Skill]",
+    antigravity: t(locale, "group.tag.antigravity"),
+    project: t(locale, "group.tag.project"),
+    ck: t(locale, "group.tag.ck"),
+    omp: t(locale, "group.tag.omp"),
+    skill: t(locale, "group.tag.skill"),
   };
   const catOrder: Record<string, number> = {
     antigravity: 1,
@@ -241,7 +252,7 @@ export function buildTernAvailableCommands(registry: CommandRegistry): AcpAvaila
 
     const tag = catTag[e.category] ?? "";
     const desc = tag ? `${tag} ${e.description}` : e.description;
-    const hint = registry.getInputHint(e.name);
+    const hint = registry.getInputHint(e.name, locale);
 
     out.push({
       name: e.name,
@@ -326,16 +337,23 @@ export function resolveCandidateModelName(
   return matched?.name ?? null;
 }
 
-export function formatSkillsMarkdown(registry: CommandRegistry, filter: string): string {
+export function formatSkillsMarkdown(
+  registry: CommandRegistry,
+  filter: string,
+  locale: Locale = registry.getLocale(),
+): string {
   const matches = registry.search(filter, { limit: 35, skillsOnly: true });
   if (matches.length === 0) {
-    return `No skills matched \`${filter}\`.`;
+    return t(locale, "proxy.skills.noneMatched", { filter });
   }
 
   const lines: string[] = [
     filter
-      ? `### Skills matching \`${filter}\` (${matches.length})`
-      : `### Installed Skills (showing ${matches.length} of ${registry.getSkills().length})`,
+      ? t(locale, "proxy.skills.matchedHeading", { filter, count: matches.length })
+      : t(locale, "proxy.skills.installedHeading", {
+          count: matches.length,
+          total: registry.getSkills().length,
+        }),
     "",
   ];
 
@@ -345,11 +363,11 @@ export function formatSkillsMarkdown(registry: CommandRegistry, filter: string):
       lastGroup = m.entry.group;
       lines.push(`#### ${lastGroup}`);
     }
-    const hint = registry.getInputHint(m.entry.name);
+    const hint = registry.getInputHint(m.entry.name, locale);
     const hintStr = hint ? ` \`${hint}\`` : "";
     lines.push(`- **\`${m.entry.label}\`**${hintStr} — ${m.entry.description}`);
   }
-  lines.push("", "_Tip: Invoke any skill via `/<name>` or `/skill:<name>` (works at start or inline)._");
+  lines.push("", t(locale, "proxy.skills.tip"));
   return lines.join("\n");
 }
 
@@ -370,6 +388,10 @@ export class AgyAcpProxy {
   constructor(opts: { agyBinary?: string; agyArgs?: string[] } = {}) {
     this.agyBinary = opts.agyBinary ?? process.env.AGY_BIN ?? "agy";
     this.agyArgs = opts.agyArgs ?? ["acp", "--process-per-session", ...process.argv.slice(2)];
+  }
+
+  private getLocale(): Locale {
+    return resolveLocale(readSavedLanguage());
   }
 
   async start(): Promise<void> {
@@ -645,16 +667,20 @@ export class AgyAcpProxy {
       await this.applyModeToTrack(track, savedMode, false).catch(() => {});
     }
 
+    const locale = this.getLocale();
+    track.registry.setLocale(locale);
     const orch = readOrchestratorConfig();
     const enriched = buildEnrichedConfigOptions(
       track.rawConfigOptions,
       track.legacyModels,
       orch,
       track.yoloMode,
+      locale,
     );
     const enrichedModes = buildEnrichedLegacyModes(
       track.legacyModes ?? (res.modes as AcpSessionModeState | null | undefined),
       track.yoloMode,
+      locale,
     );
 
     this.sendToClient({
@@ -669,11 +695,13 @@ export class AgyAcpProxy {
 
     // Scan local Project & OMP skills asynchronously and refresh available_commands_update
     void scanLocalSkills(cwd).then((skills) => {
+      const scanLocale = this.getLocale();
+      track.registry.setLocale(scanLocale);
       track.registry.setLocalSkills(skills);
       if (track.rawAcpCommands.length > 0) {
         this.emitSessionUpdate(track.clientSessionId, {
           sessionUpdate: "available_commands_update",
-          availableCommands: buildTernAvailableCommands(track.registry),
+          availableCommands: buildTernAvailableCommands(track.registry, scanLocale),
         });
       }
     });
@@ -697,16 +725,20 @@ export class AgyAcpProxy {
       await this.applyModeToTrack(track, savedMode, false).catch(() => {});
     }
 
+    const locale = this.getLocale();
+    track.registry.setLocale(locale);
     const orch = readOrchestratorConfig();
     const enriched = buildEnrichedConfigOptions(
       track.rawConfigOptions,
       track.legacyModels,
       orch,
       track.yoloMode,
+      locale,
     );
     const enrichedModes = buildEnrichedLegacyModes(
       track.legacyModes ?? (res.modes as AcpSessionModeState | null | undefined),
       track.yoloMode,
+      locale,
     );
 
     this.sendToClient({
@@ -720,11 +752,13 @@ export class AgyAcpProxy {
     });
 
     void scanLocalSkills(cwd).then((skills) => {
+      const scanLocale = this.getLocale();
+      track.registry.setLocale(scanLocale);
       track.registry.setLocalSkills(skills);
       if (track.rawAcpCommands.length > 0) {
         this.emitSessionUpdate(track.clientSessionId, {
           sessionUpdate: "available_commands_update",
-          availableCommands: buildTernAvailableCommands(track.registry),
+          availableCommands: buildTernAvailableCommands(track.registry, scanLocale),
         });
       }
     });
@@ -747,12 +781,13 @@ export class AgyAcpProxy {
         : null;
 
     const existing = this.sessionsByClient.get(sid);
+    const locale = this.getLocale();
     const track: SessionTrack = existing ?? {
       clientSessionId: sid,
       upstreamSessionId: sid,
       cwd,
       hasTurns: false,
-      busy: false,
+      inFlightPrompts: 0,
       rawConfigOptions: [],
       legacyModels: [],
       legacyModes: null,
@@ -760,9 +795,10 @@ export class AgyAcpProxy {
       currentModeValue: "default",
       yoloMode: false,
       lastNonYoloModeValue: "default",
-      registry: new CommandRegistry(),
+      registry: new CommandRegistry([], locale),
       rawAcpCommands: [],
     };
+    track.registry.setLocale(locale);
     track.cwd = cwd;
     if (legacyModels.length > 0) track.legacyModels = legacyModels;
     if (legacyModes) track.legacyModes = legacyModes;
@@ -915,11 +951,17 @@ export class AgyAcpProxy {
       }
 
       const writeRes = updateAgyCliSettings({ orchestrator: orch });
+      const locale = this.getLocale();
       if (!writeRes.ok) {
         this.sendToClient({
           jsonrpc: "2.0",
           id: clientId,
-          error: { code: -32603, message: `Failed to save settings.json: ${writeRes.error}` },
+          error: {
+            code: -32603,
+            message: t(locale, "proxy.saveSettingsError", {
+              error: writeRes.error ?? "",
+            }),
+          },
         });
         return;
       }
@@ -941,6 +983,7 @@ export class AgyAcpProxy {
         track.legacyModels,
         orch,
         track.yoloMode,
+        locale,
       );
       this.sendToClient({
         jsonrpc: "2.0",
@@ -954,8 +997,11 @@ export class AgyAcpProxy {
       this.emitSessionUpdate(track.clientSessionId, {
         sessionUpdate: "notice",
         severity: "info",
-        title: "Orchestrator updated",
-        description: `Planner: ${orch.planner} → Worker: ${orch.executor}`,
+        title: t(locale, "toast.orchUpdated.title"),
+        description: t(locale, "proxy.orch.noticeSummary", {
+          planner: orch.planner,
+          executor: orch.executor,
+        }),
       });
       return;
     }
@@ -967,12 +1013,14 @@ export class AgyAcpProxy {
     if (track && isModeOption && typeof value === "string") {
       const wasYolo = track.yoloMode;
       await this.applyModeToTrack(track, value, true);
+      const locale = this.getLocale();
       const orch = readOrchestratorConfig();
       const enriched = buildEnrichedConfigOptions(
         track.rawConfigOptions,
         track.legacyModels,
         orch,
         track.yoloMode,
+        locale,
       );
       this.sendToClient({
         jsonrpc: "2.0",
@@ -983,10 +1031,12 @@ export class AgyAcpProxy {
         this.emitSessionUpdate(track.clientSessionId, {
           sessionUpdate: "notice",
           severity: track.yoloMode ? "warning" : "info",
-          title: track.yoloMode ? "YOLO mode enabled" : "YOLO mode disabled",
+          title: track.yoloMode
+            ? t(locale, "toast.yoloEnabled.title")
+            : t(locale, "toast.yoloDisabled.title"),
           description: track.yoloMode
-            ? "Auto-approving all tool permission requests"
-            : `Switched to ${track.currentModeValue}`,
+            ? t(locale, "toast.yoloEnabled.sub")
+            : t(locale, "toast.yoloDisabled.sub", { mode: track.currentModeValue }),
         });
       }
       return;
@@ -1005,12 +1055,14 @@ export class AgyAcpProxy {
       if (configId === (modelOpt?.id ?? "model") || configId === "thought_level") {
         this.persistActiveModelName(track);
       }
+      const locale = this.getLocale();
       const orch = readOrchestratorConfig();
       const enriched = buildEnrichedConfigOptions(
         track.rawConfigOptions,
         track.legacyModels,
         orch,
         track.yoloMode,
+        locale,
       );
       this.sendToClient({
         jsonrpc: "2.0",
@@ -1040,12 +1092,14 @@ export class AgyAcpProxy {
     const wasYolo = track.yoloMode;
     await this.applyModeToTrack(track, modeId, true, true);
 
+    const locale = this.getLocale();
     const orch = readOrchestratorConfig();
     const enriched = buildEnrichedConfigOptions(
       track.rawConfigOptions,
       track.legacyModels,
       orch,
       track.yoloMode,
+      locale,
     );
     this.sendToClient({ jsonrpc: "2.0", id: clientId, result: {} });
     this.emitSessionUpdate(track.clientSessionId, {
@@ -1056,10 +1110,12 @@ export class AgyAcpProxy {
       this.emitSessionUpdate(track.clientSessionId, {
         sessionUpdate: "notice",
         severity: track.yoloMode ? "warning" : "info",
-        title: track.yoloMode ? "YOLO mode enabled" : "YOLO mode disabled",
+        title: track.yoloMode
+          ? t(locale, "toast.yoloEnabled.title")
+          : t(locale, "toast.yoloDisabled.title"),
         description: track.yoloMode
-          ? "Auto-approving all tool permission requests"
-          : `Switched to ${track.currentModeValue}`,
+          ? t(locale, "toast.yoloEnabled.sub")
+          : t(locale, "toast.yoloDisabled.sub", { mode: track.currentModeValue }),
       });
     }
   }
@@ -1085,7 +1141,7 @@ export class AgyAcpProxy {
    * without breaking Tern's open session tab.
    */
   private async reloadWorkerTransparently(track: SessionTrack): Promise<boolean> {
-    if (track.busy) return false;
+    if (track.inFlightPrompts > 0) return false;
     const oldUpstream = track.upstreamSessionId;
     const targetModel = track.currentModelValue;
     const wasYolo = track.yoloMode;
@@ -1182,7 +1238,7 @@ export class AgyAcpProxy {
       return;
     }
 
-    track.busy = true;
+    track.inFlightPrompts += 1;
     track.hasTurns = true;
     try {
       const result = await this.requestUpstream("session/prompt", {
@@ -1192,7 +1248,7 @@ export class AgyAcpProxy {
       });
       this.sendToClient({ jsonrpc: "2.0", id: clientId, result });
     } finally {
-      track.busy = false;
+      track.inFlightPrompts = Math.max(0, track.inFlightPrompts - 1);
     }
   }
 
@@ -1201,19 +1257,23 @@ export class AgyAcpProxy {
     cmd: string,
     arg: string,
   ): Promise<string> {
+    const locale = this.getLocale();
+    track.registry.setLocale(locale);
+
     if (cmd === "skills") {
-      return formatSkillsMarkdown(track.registry, arg);
+      return formatSkillsMarkdown(track.registry, arg, locale);
     }
     if (cmd === "usage") {
-      const snapshot = await fetchAgyUsage({ binary: this.agyBinary });
-      return formatUsageMarkdown(snapshot, track.currentModelValue);
+      const snapshot = await fetchAgyUsage({ binary: this.agyBinary, locale });
+      return formatUsageMarkdown(snapshot, track.currentModelValue, Date.now(), locale);
     }
     if (cmd === "yolo") {
       const sub = arg.trim().toLowerCase();
       if (sub === "status") {
+        const saved = readSavedMode() ?? t(locale, "common.none");
         return track.yoloMode
-          ? `**YOLO mode is ON** (backing mode: \`${track.currentModeValue}\`, saved default: \`${readSavedMode() ?? "none"}\`).`
-          : `**YOLO mode is OFF** (active mode: \`${track.currentModeValue}\`, saved default: \`${readSavedMode() ?? "none"}\`).`;
+          ? t(locale, "proxy.yolo.statusOn", { mode: track.currentModeValue, saved })
+          : t(locale, "proxy.yolo.statusOff", { mode: track.currentModeValue, saved });
       }
 
       let enable: boolean;
@@ -1224,7 +1284,7 @@ export class AgyAcpProxy {
       } else if (!sub) {
         enable = !track.yoloMode;
       } else {
-        return `Unknown \`/yolo\` option \`${arg.trim()}\`. Usage: \`/yolo [on | off | status]\`.`;
+        return t(locale, "proxy.yolo.unknownOption", { opt: arg.trim() });
       }
 
       const target = enable
@@ -1241,6 +1301,7 @@ export class AgyAcpProxy {
         track.legacyModels,
         orch,
         track.yoloMode,
+        locale,
       );
       this.emitSessionUpdate(track.clientSessionId, {
         sessionUpdate: "config_option_update",
@@ -1252,8 +1313,8 @@ export class AgyAcpProxy {
       });
 
       return track.yoloMode
-        ? `**YOLO mode enabled** — auto-approving all tool permission requests (backing mode: \`${track.currentModeValue}\`).`
-        : `**YOLO mode disabled** — restored mode \`${track.currentModeValue}\`.`;
+        ? t(locale, "proxy.yolo.enabled", { mode: track.currentModeValue })
+        : t(locale, "proxy.yolo.disabled", { mode: track.currentModeValue });
     }
 
     // `/orch` command
@@ -1263,22 +1324,22 @@ export class AgyAcpProxy {
     const rest = parts.slice(1).join(" ").trim();
 
     if (sub === "status" || !arg.trim()) {
-      const presetLines = ORCHESTRATOR_PRESETS.map(
-        (p) => `- \`/orch preset ${p.id}\` — **${p.label}** (${p.detail})`,
-      ).join("\n");
+      const presetLines = getOrchestratorPresets(locale)
+        .map((p) => `- \`/orch preset ${p.id}\` — **${p.label}** (${p.detail})`)
+        .join("\n");
       return [
-        "### Orchestrator Configuration",
-        `- **Active Model**: \`${track.currentModelValue}\``,
-        `- **Planner**: **${orch.planner}**`,
-        `- **Worker (Executor)**: **${orch.executor}**`,
+        t(locale, "proxy.orch.heading"),
+        t(locale, "proxy.orch.activeModel", { model: track.currentModelValue }),
+        t(locale, "proxy.orch.plannerLine", { planner: orch.planner }),
+        t(locale, "proxy.orch.executorLine", { executor: orch.executor }),
         "",
-        "### Quick Commands",
-        "- `/orch planner <model>` — e.g. `/orch planner neon high` or `/orch planner carbon high`",
-        "- `/orch worker <model>` — e.g. `/orch worker hydrogen high` or `/orch worker neon high`",
-        "- `/orch neon` / `/orch carbon` — Switch active model to Orchestrator (Neon) or Orchestrator (Carbon)",
-        "- `/orch reload` — Reload ACP worker immediately to apply settings",
+        t(locale, "proxy.orch.quickCommands"),
+        t(locale, "proxy.orch.cmdPlanner"),
+        t(locale, "proxy.orch.cmdWorker"),
+        t(locale, "proxy.orch.cmdSwitch"),
+        t(locale, "proxy.orch.cmdReload"),
         "",
-        "### Presets",
+        t(locale, "proxy.orch.presetsHeading"),
         presetLines,
       ].join("\n");
     }
@@ -1302,22 +1363,30 @@ export class AgyAcpProxy {
         track.legacyModels,
         orch,
         track.yoloMode,
+        locale,
       );
       this.emitSessionUpdate(track.clientSessionId, {
         sessionUpdate: "config_option_update",
         configOptions: enriched,
       });
-      return `Switched to **Orchestrator (${sub[0]!.toUpperCase() + sub.slice(1)})**.\n- Planner: **${orch.planner}**\n- Worker: **${orch.executor}**`;
+      return t(locale, "proxy.orch.switched", {
+        variant: sub[0]!.toUpperCase() + sub.slice(1),
+        planner: orch.planner,
+        executor: orch.executor,
+      });
     }
 
     if (sub === "planner" || sub === "plan" || sub === "worker" || sub === "executor" || sub === "exec") {
       const isPlanner = sub === "planner" || sub === "plan";
       const resolved = resolveCandidateModelName(rest, track.legacyModels);
       if (!resolved) {
-        const list = getOrchestratorWorkerCandidates(track.legacyModels)
+        const list = getOrchestratorWorkerCandidates(track.legacyModels, locale)
           .map((c) => `- \`${c.name}\``)
           .join("\n");
-        return `Could not match model \`${rest || "(empty)"}\`.\n\nAvailable models:\n${list}`;
+        return t(locale, "proxy.orch.noMatchModel", {
+          query: rest || `(${t(locale, "common.none")})`,
+          list,
+        });
       }
       if (isPlanner) orch.planner = resolved;
       else orch.executor = resolved;
@@ -1328,20 +1397,30 @@ export class AgyAcpProxy {
         track.legacyModels,
         orch,
         track.yoloMode,
+        locale,
       );
       this.emitSessionUpdate(track.clientSessionId, {
         sessionUpdate: "config_option_update",
         configOptions: enriched,
       });
-      return `Updated Orchestrator **${isPlanner ? "Planner" : "Worker"}** → **${resolved}**.\n- Active pair: **${orch.planner}** → **${orch.executor}**\n- Worker reloaded: ${reloaded ? "yes (active immediately)" : "saved (will apply on next reload)"}`;
+      return t(locale, "proxy.orch.updatedRole", {
+        role: isPlanner ? t(locale, "proxy.orch.rolePlanner") : t(locale, "proxy.orch.roleWorker"),
+        model: resolved,
+        planner: orch.planner,
+        executor: orch.executor,
+        reloaded: reloaded ? t(locale, "proxy.orch.reloadedYes") : t(locale, "proxy.orch.reloadedNo"),
+      });
     }
 
     if (sub === "preset") {
-      const preset = ORCHESTRATOR_PRESETS.find(
+      const preset = getOrchestratorPresets(locale).find(
         (p) => p.id.toLowerCase() === rest.toLowerCase() || p.label.toLowerCase().includes(rest.toLowerCase()),
       );
       if (!preset) {
-        return `Unknown preset \`${rest}\`. Available: ${ORCHESTRATOR_PRESETS.map((p) => `\`${p.id}\``).join(", ")}.`;
+        return t(locale, "proxy.orch.unknownPreset", {
+          preset: rest,
+          available: ORCHESTRATOR_PRESETS.map((p) => `\`${p.id}\``).join(", "),
+        });
       }
       orch.planner = preset.planner;
       orch.executor = preset.executor;
@@ -1359,22 +1438,30 @@ export class AgyAcpProxy {
         track.legacyModels,
         orch,
         track.yoloMode,
+        locale,
       );
       this.emitSessionUpdate(track.clientSessionId, {
         sessionUpdate: "config_option_update",
         configOptions: enriched,
       });
-      return `Applied preset **${preset.label}**.\n- Planner: **${orch.planner}**\n- Worker: **${orch.executor}**`;
+      return t(locale, "proxy.orch.appliedPreset", {
+        label: preset.label,
+        planner: orch.planner,
+        executor: orch.executor,
+      });
     }
 
     if (sub === "reload") {
       const ok = await this.reloadWorkerTransparently(track);
       return ok
-        ? `Reloaded ACP worker.\n- Planner: **${orch.planner}**\n- Worker: **${orch.executor}**`
-        : "Could not reload worker right now (session busy).";
+        ? t(locale, "proxy.orch.reloaded", {
+            planner: orch.planner,
+            executor: orch.executor,
+          })
+        : t(locale, "proxy.orch.reloadBusy");
     }
 
-    return `Unknown \`/orch\` subcommand \`${sub}\`. Run \`/orch\` to see usage and presets.`;
+    return t(locale, "proxy.orch.unknownSub", { sub });
   }
 
   // ---- Upstream (agy acp) -> Proxy -> Client (Tern) ----
@@ -1410,13 +1497,15 @@ export class AgyAcpProxy {
         const update = msg.params.update as Record<string, any>;
 
         if (track && update.sessionUpdate === "available_commands_update") {
+          const locale = this.getLocale();
           track.rawAcpCommands = Array.isArray(update.availableCommands)
             ? (update.availableCommands as AcpAvailableCommand[])
             : [];
+          track.registry.setLocale(locale);
           track.registry.setAcpCommands(track.rawAcpCommands);
           this.emitSessionUpdate(clientSid, {
             sessionUpdate: "available_commands_update",
-            availableCommands: buildTernAvailableCommands(track.registry),
+            availableCommands: buildTernAvailableCommands(track.registry, locale),
           });
           return;
         }
@@ -1430,6 +1519,7 @@ export class AgyAcpProxy {
             track.yoloMode = false;
           }
           const orch = readOrchestratorConfig();
+          const locale = this.getLocale();
           this.emitSessionUpdate(clientSid, {
             sessionUpdate: "config_option_update",
             configOptions: buildEnrichedConfigOptions(
@@ -1437,6 +1527,7 @@ export class AgyAcpProxy {
               track.legacyModels,
               orch,
               track.yoloMode,
+              locale,
             ),
           });
           return;

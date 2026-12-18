@@ -6,11 +6,13 @@ import {
   ensureYoloInSelectOptions,
   pickAutoApproveOption,
   readOmpSettings,
+  readSavedLanguage,
   readSavedMode,
   resolveCanonicalModeId,
   resolveOmpSettingsPath,
   resolveYoloBackingMode,
   saveDefaultMode,
+  saveLanguagePreference,
   updateOmpSettings,
   YOLO_MODE_ID,
 } from "../src/acp/omp-settings.ts";
@@ -59,6 +61,13 @@ describe("omp-settings & virtual YOLO helpers", () => {
     expect(uiSave.ok).toBe(true);
     expect(readOmpSettings(file).foldThinking).toBe(true);
     expect(readSavedMode(file)).toBe("yolo");
+
+    expect(readSavedLanguage(file)).toBeUndefined();
+    const langSave = saveLanguagePreference("zh", file);
+    expect(langSave.ok).toBe(true);
+    expect(readSavedLanguage(file)).toBe("zh");
+    expect(readSavedMode(file)).toBe("yolo");
+    expect(readOmpSettings(file).foldThinking).toBe(true);
   });
 
   test("resolves XDG_CONFIG_HOME path and migrates legacy settings non-destructively", () => {

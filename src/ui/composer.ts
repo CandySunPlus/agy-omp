@@ -3,6 +3,7 @@ import type { AcpPermissionOption, AcpPlanEntry, AcpUsageUpdate } from "../acp/t
 import { type AttachedImage, formatImageMeta, type PastedTextChip } from "../editor/clipboard.ts";
 import { type DetectedSecret, maskSecretPreview } from "../editor/secrets.ts";
 import type { EditorDecor } from "../editor/state.ts";
+import { type Locale, localeFromSettings, t } from "../i18n/index.ts";
 import type { TspNode, TspPropNode } from "../tsp/types.ts";
 import type { DiffHunk } from "./diff-util.ts";
 import type { UiSettings } from "./transcript.ts";
@@ -159,6 +160,7 @@ export interface ComposerContext {
   secretPaste?: SecretPastePromptData | null;
   planEntries?: AcpPlanEntry[];
   settings: UiSettings;
+  locale?: Locale;
   now: number;
 }
 
@@ -170,7 +172,10 @@ export const DRAFT_EDITOR_ID = "dock.composer.line.input";
  * top-edge context meter, attachments chips row, `dock.composer.line.input`, and `dock.composer.bar`.
  */
 export function buildDockRegion(ctx: ComposerContext): TspNode {
+  const locale = localeFromSettings(ctx.settings, ctx.locale);
   const dockChildren: TspNode[] = [];
+  const queuedMode =
+    ctx.settings.queuedMessages === "send-immediately" ? "send-immediately" : "queue";
 
   // 1. Active working status row (`dock.hud` -> `omp.working`)
   if (ctx.busy && ctx.turnStartedAt !== null) {
@@ -224,7 +229,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
               id: "dock.hud.working.label",
               k: "shimmer",
               p: {
-                spans: [{ t: ctx.workingLabel || "Working", s: "muted" }],
+                spans: [{ t: ctx.workingLabel || t(locale, "common.working"), s: "muted" }],
                 key: "label",
                 mode: "classic",
                 palette: {
@@ -251,7 +256,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
                 gap: "xs",
                 key: "stop",
                 role: "omp.working.stop",
-                title: "Stop  esc",
+                title: t(locale, "composer.stopTitle"),
                 actions: { click: "cancel-turn" },
               },
               c: [
@@ -263,7 +268,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
                 {
                   id: "dock.hud.working.stop.t",
                   k: "text",
-                  p: { text: "Stop", key: "t" },
+                  p: { text: t(locale, "common.stop"), key: "t" },
                 },
               ],
             },
@@ -303,10 +308,10 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           id: `${qid}.n`,
           k: "badge",
           p: {
-            text: `${count} queued`,
+            text: t(locale, "composer.queuedCount", { count }),
             key: "n",
             role: "omp.queue.count",
-            title: `${count} messages queued`,
+            title: t(locale, "composer.queuedTitle", { count }),
           },
         });
       }
@@ -320,7 +325,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
             gap: "xs",
             key: "edit",
             role: "omp.queue.edit",
-            title: "Edit",
+            title: t(locale, "common.edit"),
             actions: { click: "edit-last-queued" },
           },
           c: [
@@ -332,7 +337,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
             {
               id: `${qid}.edit.t`,
               k: "text",
-              p: { text: "Edit", key: "t" },
+              p: { text: t(locale, "common.edit"), key: "t" },
             },
           ],
         });
@@ -346,7 +351,8 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           gap: "sm",
           key: `q${idx}`,
           role: "omp.queue.item",
-          title: "Queued",
+          title: t(locale, "composer.queuedItemTitle"),
+          actions: { click: `edit-queued:${idx}` },
         },
         c: rowChildren,
       };
@@ -425,7 +431,11 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         label: `${pct}%`,
         total: formatCompact(size),
         thresholds: { warn: 0.6, bad: 0.85 },
-        title: `Context ${pct}% used\n${formatCompact(used)} of ${formatCompact(size)} tokens`,
+        title: t(locale, "composer.contextTitle", {
+          pct,
+          used: formatCompact(used),
+          size: formatCompact(size),
+        }),
       },
     });
   }
@@ -446,12 +456,14 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         blob: img.blobId,
         removable: true,
         ...(img.path ? { path: img.path } : {}),
-        hovercard: buildImageHovercard(img, Boolean(ctx.supportsAnnotate)),
+        hovercard: buildImageHovercard(img, Boolean(ctx.supportsAnnotate), locale),
         actions: [
           {
             act: "preview-image",
             icon: ctx.supportsAnnotate ? "pen" : "eye",
-            title: ctx.supportsAnnotate ? "Preview & annotate" : "Preview image",
+            title: ctx.supportsAnnotate
+              ? t(locale, "composer.previewAnnotateTitle")
+              : t(locale, "composer.previewImageTitle"),
           },
         ],
       },
@@ -463,7 +475,9 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       .map((line) => line.slice(0, 14))
       .join("\n");
     const countLabel =
-      paste.lineCount > 1 ? `+${paste.lineCount} lines` : `${paste.charCount} chars`;
+      paste.lineCount > 1
+        ? t(locale, "composer.pasteLines", { count: paste.lineCount })
+        : t(locale, "composer.pasteChars", { count: paste.charCount });
     chipNodes.push({
       id: `dock.composer.chips.paste:${paste.n}`,
       k: "card",
@@ -473,12 +487,19 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         kind: "paste",
         expansion: paste.content,
         tone: "accent",
-        head: [{ t: `Paste #${paste.n}`, s: "strong" }],
-        title: "Click to preview & edit · right-click to remove",
-        hovercard: buildPasteHovercard(paste, countLabel),
+        head: [{ t: t(locale, "composer.pasteChipTitle", { n: paste.n }), s: "strong" }],
+        title: t(locale, "composer.pastePreviewHint"),
+        hovercard: buildPasteHovercard(paste, countLabel, locale),
         actions: {
           click: `preview-paste=${paste.n}`,
-          menu: [{ id: `remove-paste=${paste.n}`, label: "Remove", icon: "x", danger: true }],
+          menu: [
+            {
+              id: `remove-paste=${paste.n}`,
+              label: t(locale, "common.remove"),
+              icon: "x",
+              danger: true,
+            },
+          ],
         },
       },
       c: [
@@ -519,6 +540,12 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     ...(chipNodes.length > 0 ? { c: chipNodes } : {}),
   });
 
+  const editorPlaceholder = ctx.busy
+    ? queuedMode === "send-immediately"
+      ? t(locale, "composer.placeholder.busySteer")
+      : t(locale, "composer.placeholder.busyQueue")
+    : t(locale, "composer.placeholder");
+
   // Editor input row
   composerChildren.push({
     id: "dock.composer.line",
@@ -540,7 +567,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           cursor: ctx.cursor,
           ...(ctx.decor.length > 0 ? { decor: ctx.decor } : {}),
           ...(ctx.ghost ? { ghost: ctx.ghost } : {}),
-          placeholder: "Ask Antigravity — / commands · @ files · Ctrl+V image",
+          placeholder: editorPlaceholder,
           sendable:
             !ctx.connecting &&
             !ctx.hasPendingPermission &&
@@ -573,7 +600,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         ...(effortLevels ? { levels: effortLevels } : {}),
         key: "effort",
         role: "omp.composer.model.effort",
-        title: `Thinking: ${capitalize(ctx.effortLevel)} · click to cycle  ⇧⇥`,
+        title: t(locale, "composer.effortTitle", { level: capitalize(ctx.effortLevel) }),
         actions: { click: ctx.hasEffortOption ? "cycle-effort" : "open-effort" },
       },
     });
@@ -604,8 +631,8 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       key: "model",
       role: "omp.composer.model",
       composerPart: "model",
-      title: `Model: ${ctx.modelLabel} · click to switch`,
-      hovercard: buildModelHovercard(ctx),
+      title: t(locale, "composer.modelTitle", { model: ctx.modelLabel }),
+      hovercard: buildModelHovercard(ctx, locale),
       actions: { click: "open-model" },
     },
     c: modelChildren,
@@ -640,8 +667,8 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         gap: "xs",
         key: "effort",
         role: "omp.composer.effort",
-        title: `Thinking effort: ${capitalize(ctx.effortLevel)} · click to cycle  ⇧⇥`,
-        hovercard: buildEffortHovercard(ctx.effortLevel, ctx.effortLevels),
+        title: t(locale, "composer.effortChipTitle", { level: capitalize(ctx.effortLevel) }),
+        hovercard: buildEffortHovercard(ctx.effortLevel, ctx.effortLevels, locale),
         actions: { click: ctx.hasEffortOption ? "cycle-effort" : "open-effort" },
       },
       c: effortChildren,
@@ -679,8 +706,8 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         role: "omp.composer.mode",
         ...(isYolo ? { tone: "warning" } : {}),
         title: isYolo
-          ? "Mode: YOLO (auto-approving all permissions) · click to switch"
-          : `Mode: ${ctx.modeLabel} · click to switch`,
+          ? t(locale, "composer.modeYoloTitle")
+          : t(locale, "composer.modeTitle", { mode: ctx.modeLabel }),
         actions: { click: "open-mode" },
       },
       c: modeChildren,
@@ -697,30 +724,31 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         icon: "cpu",
         text: ctx.orchestratorSummary,
         priority: 20,
-        title: "Orchestrator Planner → Worker (/orch, Alt+O)",
-        hovercard: buildOrchestratorHovercard(ctx.orchestratorSummary),
+        title: t(locale, "composer.orchTitle"),
+        hovercard: buildOrchestratorHovercard(ctx.orchestratorSummary, locale),
         actions: { click: "open-orchestrator" },
       },
     });
   }
-  if (ctx.settings.showUsage && ctx.quota && ctx.quota.groups.length > 0) {
-    const seg = formatQuotaSummarySeg(ctx.quota, ctx.modelLabel, ctx.now);
-    if (seg) {
-      extraSegs.push({
-        id: "dock.composer.bar.extras.quota",
-        k: "seg",
-        p: {
-          icon: "gauge",
-          role: "omp.composer.usage",
-          text: seg.text,
-          ...(seg.tone ? { tone: seg.tone } : {}),
-          priority: 18,
-          title: seg.tooltip,
-          hovercard: buildQuotaHovercard(ctx.quota, ctx.modelLabel, ctx.now),
-          actions: { click: "open-usage" },
-        },
-      });
-    }
+  if (ctx.busy) {
+    extraSegs.push({
+      id: "dock.composer.bar.extras.delivery",
+      k: "seg",
+      p: {
+        side: "right",
+        text:
+          queuedMode === "send-immediately"
+            ? t(locale, "composer.delivery.steer")
+            : t(locale, "composer.delivery.queue"),
+        tone: queuedMode === "send-immediately" ? "accent" : "muted",
+        priority: 15,
+        title:
+          queuedMode === "send-immediately"
+            ? t(locale, "composer.delivery.steerTitle")
+            : t(locale, "composer.delivery.queueTitle"),
+        actions: { click: "toggle-queued-messages" },
+      },
+    });
   }
   const showRate = ctx.settings.showRate && ctx.busy && ctx.tokensPerSec > 0;
   if (showRate && !ctx.supportsRateKind) {
@@ -729,7 +757,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       k: "seg",
       p: {
         side: "right",
-        text: `${ctx.tokensPerSec.toFixed(1)} tok/s`,
+        text: t(locale, "composer.rate", { rate: ctx.tokensPerSec.toFixed(1) }),
         tone: "muted",
         priority: 10,
       },
@@ -745,7 +773,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         role: "omp.composer.rate",
         value: Number(ctx.tokensPerSec.toFixed(1)),
         unit: "tok/s",
-        title: "Generation rate",
+        title: t(locale, "composer.rateTitle"),
       },
     });
   }
@@ -763,6 +791,28 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     ...(extraSegs.length > 0 ? { c: extraSegs } : {}),
   });
 
+  // Direct `omp.composer.usage` readout pinned before Send/Stop (matches OMP native slot;
+  // stays visible instead of being pruned by `<status>` responsive overflow)
+  if (ctx.settings.showUsage && ctx.quota && ctx.quota.groups.length > 0) {
+    const seg = formatQuotaSummarySeg(ctx.quota, ctx.modelLabel, ctx.now, locale);
+    if (seg) {
+      barChildren.push({
+        id: "dock.composer.bar.usage",
+        k: "text",
+        p: {
+          key: "usage",
+          role: "omp.composer.usage",
+          text: seg.text,
+          wrap: "none",
+          ...(seg.tone ? { tone: seg.tone } : {}),
+          title: seg.tooltip,
+          hovercard: buildQuotaHovercard(ctx.quota, ctx.modelLabel, ctx.now, locale),
+          actions: { click: "open-usage" },
+        },
+      });
+    }
+  }
+
   // Rightmost Send kbd / Stop text action
   if (
     ctx.busy &&
@@ -773,25 +823,59 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       id: "dock.composer.bar.stop",
       k: "text",
       p: {
-        text: "Stop",
+        text: t(locale, "common.stop"),
         key: "stop",
         role: "omp.composer.stop",
-        title: "Stop  esc",
+        title: t(locale, "composer.stopTitle"),
         tone: "error",
         actions: { click: "cancel-turn" },
       },
     });
   } else {
+    const isBusySteer = ctx.busy && queuedMode === "send-immediately";
+    const sendLabel = ctx.busy
+      ? isBusySteer
+        ? t(locale, "composer.delivery.steer")
+        : t(locale, "composer.delivery.queue")
+      : t(locale, "common.send");
+    const sendTitle = ctx.busy
+      ? isBusySteer
+        ? t(locale, "composer.send.steerTitle")
+        : t(locale, "composer.send.queueTitle")
+      : t(locale, "composer.sendTitle");
     barChildren.push({
       id: "dock.composer.bar.send",
-      k: "kbd",
+      k: "row",
       p: {
-        keys: ["enter"],
+        align: "center",
+        gap: "xs",
         key: "send",
         role: "omp.composer.send",
-        title: "Send  ⏎",
+        ...(isBusySteer ? { tone: "accent" } : {}),
+        title: sendTitle,
         actions: { click: "submit-draft" },
       },
+      c: [
+        {
+          id: "dock.composer.bar.send.label",
+          k: "text",
+          p: {
+            text: sendLabel,
+            key: "label",
+            wrap: "none",
+            tone: isBusySteer ? "accent" : "muted",
+          },
+        },
+        {
+          id: "dock.composer.bar.send.key",
+          k: "kbd",
+          p: {
+            keys: ["enter"],
+            key: "key",
+            ...(isBusySteer ? { tone: "accent" } : {}),
+          },
+        },
+      ],
     });
   }
 
@@ -819,7 +903,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         role: "omp.dock.dialog",
         motionKey: "dialog",
       },
-      c: [buildDockApprovalCard(ctx.dockApproval, ctx)],
+      c: [buildDockApprovalCard(ctx.dockApproval, ctx, locale)],
     });
   } else if (ctx.secretPaste) {
     dockChildren.push({
@@ -830,7 +914,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         role: "omp.dock.dialog",
         motionKey: "dialog",
       },
-      c: [buildSecretPasteCard(ctx.secretPaste, ctx)],
+      c: [buildSecretPasteCard(ctx.secretPaste, ctx, locale)],
     });
   }
 
@@ -858,7 +942,11 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
   };
 }
 
-function buildDockApprovalCard(approval: DockApprovalData, ctx: ComposerContext): TspNode {
+function buildDockApprovalCard(
+  approval: DockApprovalData,
+  ctx: ComposerContext,
+  locale: Locale,
+): TspNode {
   const termChildren: TspNode[] = [];
   const barChildren: TspNode[] = [];
   if (approval.toolName) {
@@ -881,7 +969,7 @@ function buildDockApprovalCard(approval: DockApprovalData, ctx: ComposerContext)
       role: "omp.approval.title",
       grow: 1,
       truncate: "end",
-      text: approval.title || "Allow tool execution?",
+      text: approval.title || t(locale, "approval.allowToolExecution"),
     },
   });
   termChildren.push({
@@ -997,21 +1085,21 @@ function buildDockApprovalCard(approval: DockApprovalData, ctx: ComposerContext)
     !(approval.drafting && !approval.navigated);
 
   const hintText = !approval.armed
-    ? "Arming…"
+    ? t(locale, "approval.arming")
     : approval.drafting && !approval.navigated
-      ? "Enter denies and sends your message"
+      ? t(locale, "approval.steerDenyHint")
       : "";
 
   const actionBtns: TspNode[] = [
     buildActionButton({
       id: "dock.approval.deny",
       key: "deny",
-      label: "Deny",
+      label: t(locale, "common.deny"),
       act: "perm-deny",
       keys: ["escape"],
       variant: denySelected ? "danger" : "default",
       ...(denySelected ? { tone: "error" } : {}),
-      title: "Deny this call  escape",
+      title: t(locale, "approval.denyCallTitle"),
       supportsButtonKind: ctx.supportsButtonKind,
     }),
   ];
@@ -1020,14 +1108,17 @@ function buildDockApprovalCard(approval: DockApprovalData, ctx: ComposerContext)
       buildActionButton({
         id: "dock.approval.approve",
         key: "approve",
-        label: primaryAllow.name || "Approve",
+        label: primaryAllow.name || t(locale, "common.approve"),
         act: `perm-opt:${primaryAllow.optionId}`,
         keys: ["enter"],
         variant: approveSelected ? "primary" : "default",
         ...(approveSelected ? { tone: "accent" } : {}),
         title: approval.armed
-          ? `${primaryAllow.name || "Approve"}  enter`
-          : "Arming… (preventing accidental Enter)",
+          ? t(locale, "approval.optTitle", {
+              name: primaryAllow.name || t(locale, "common.approve"),
+              key: "enter",
+            })
+          : t(locale, "approval.armingTitle"),
         supportsButtonKind: ctx.supportsButtonKind,
       }),
     );
@@ -1059,7 +1150,7 @@ function buildDockApprovalCard(approval: DockApprovalData, ctx: ComposerContext)
         "buttons",
         actionBtns,
         ctx.supportsButtonsKind,
-        "Approval actions",
+        t(locale, "approval.actionsLabel"),
         "joined",
       ),
     ],
@@ -1077,33 +1168,39 @@ function buildDockApprovalCard(approval: DockApprovalData, ctx: ComposerContext)
   };
 }
 
-function buildSecretPasteCard(prompt: SecretPastePromptData, ctx: ComposerContext): TspNode {
+function buildSecretPasteCard(
+  prompt: SecretPastePromptData,
+  ctx: ComposerContext,
+  locale: Locale,
+): TspNode {
   const first = prompt.secrets[0];
-  const countSuffix = prompt.secrets.length > 1 ? ` (${prompt.secrets.length} found)` : "";
-  const titleText = `Secret detected${countSuffix}`;
+  const titleText =
+    prompt.secrets.length > 1
+      ? t(locale, "secret.titleCount", { count: prompt.secrets.length })
+      : t(locale, "secret.title");
   const maskedText = first ? maskSecretPreview(first) : "••••";
   const factsText = first
-    ? `${first.kind} · ${first.length} chars`
-    : `${prompt.secrets.length} secrets`;
+    ? t(locale, "secret.facts", { kind: first.kind, length: first.length })
+    : t(locale, "secret.factsCount", { count: prompt.secrets.length });
 
   const options = [
     {
       id: "redact",
       icon: "lock",
-      label: "Paste redacted",
-      detail: "Replace detected secrets with [REDACTED] placeholders",
+      label: t(locale, "secret.redact.label"),
+      detail: t(locale, "secret.redact.detail"),
     },
     {
       id: "plain",
       icon: "eye",
-      label: "Paste as plain text",
-      detail: "Insert original clipboard text that the model can read",
+      label: t(locale, "secret.plain.label"),
+      detail: t(locale, "secret.plain.detail"),
     },
     {
       id: "cancel",
       icon: "x",
-      label: "Cancel paste",
-      detail: "Discard this paste without modifying your draft",
+      label: t(locale, "secret.cancel.label"),
+      detail: t(locale, "secret.cancel.detail"),
     },
   ] as const;
 
@@ -1111,32 +1208,32 @@ function buildSecretPasteCard(prompt: SecretPastePromptData, ctx: ComposerContex
     buildActionButton({
       id: "dock.dialog.secret.cancel",
       key: "cancel",
-      label: "Cancel",
+      label: t(locale, "common.cancel"),
       act: "secret-cancel",
       keys: ["escape"],
       variant: "quiet",
-      title: "Cancel paste  escape",
+      title: t(locale, "secret.btn.cancelTitle"),
       supportsButtonKind: ctx.supportsButtonKind,
     }),
     buildActionButton({
       id: "dock.dialog.secret.plain",
       key: "plain",
-      label: "Paste plain",
+      label: t(locale, "secret.btn.plain"),
       act: "secret-plain",
       variant: prompt.selected === "plain" ? "primary" : "default",
       ...(prompt.selected === "plain" ? { tone: "accent" } : {}),
-      title: "Paste original text",
+      title: t(locale, "secret.btn.plainTitle"),
       supportsButtonKind: ctx.supportsButtonKind,
     }),
     buildActionButton({
       id: "dock.dialog.secret.redact",
       key: "redact",
-      label: "Paste redacted",
+      label: t(locale, "secret.redact.label"),
       act: "secret-redact",
       keys: ["enter"],
       variant: prompt.selected === "redact" ? "primary" : "default",
       ...(prompt.selected === "redact" ? { tone: "accent" } : {}),
-      title: "Paste redacted text  enter",
+      title: t(locale, "secret.btn.redactTitle"),
       supportsButtonKind: ctx.supportsButtonKind,
     }),
   ];
@@ -1223,7 +1320,7 @@ function buildSecretPasteCard(prompt: SecretPastePromptData, ctx: ComposerContex
             k: "text",
             p: {
               key: "help",
-              spans: [{ t: "↑↓ choose · enter confirm · esc discard", s: "muted" }],
+              spans: [{ t: t(locale, "secret.help"), s: "muted" }],
               truncate: "end",
               lines: 1,
             },
@@ -1234,7 +1331,7 @@ function buildSecretPasteCard(prompt: SecretPastePromptData, ctx: ComposerContex
             "buttons",
             actionButtons,
             ctx.supportsButtonsKind,
-            "Secret paste actions",
+            t(locale, "secret.actionsLabel"),
             "toolbar",
           ),
         ],
@@ -1243,60 +1340,83 @@ function buildSecretPasteCard(prompt: SecretPastePromptData, ctx: ComposerContex
   };
 }
 
-function buildModelHovercard(ctx: ComposerContext): TspPropNode {
+function buildModelHovercard(ctx: ComposerContext, locale: Locale): TspPropNode {
   const children: TspPropNode[] = [
     { k: "text", p: { spans: [{ t: ctx.modelLabel, s: "strong" }] } },
   ];
   const metaParts: string[] = [];
-  if (ctx.effortLevel) metaParts.push(`Effort: ${capitalize(ctx.effortLevel)}`);
-  if (ctx.modeLabel) metaParts.push(`Mode: ${ctx.modeLabel}`);
+  if (ctx.effortLevel) {
+    metaParts.push(t(locale, "composer.hover.effortMeta", { level: capitalize(ctx.effortLevel) }));
+  }
+  if (ctx.modeLabel) {
+    metaParts.push(t(locale, "composer.hover.modeMeta", { mode: ctx.modeLabel }));
+  }
   if (metaParts.length > 0) {
     children.push({ k: "text", p: { spans: [{ t: metaParts.join(" · "), s: "muted" }] } });
   }
   if (ctx.isOrchestrator && ctx.orchestratorSummary) {
     children.push({
       k: "text",
-      p: { spans: [{ t: `Orchestrator: ${ctx.orchestratorSummary}`, s: "accent" }] },
+      p: {
+        spans: [
+          {
+            t: t(locale, "composer.hover.orchMeta", { summary: ctx.orchestratorSummary }),
+            s: "accent",
+          },
+        ],
+      },
     });
   }
   children.push({
     k: "text",
-    p: { spans: [{ t: "Click to switch model · Alt+P", s: "dim" }] },
+    p: { spans: [{ t: t(locale, "composer.hover.modelSwitch"), s: "dim" }] },
   });
   return { k: "col", p: { gap: "xs" }, c: children };
 }
 
 function buildEffortHovercard(
   effortLevel: string,
-  effortLevels?: readonly string[],
+  effortLevels: readonly string[] | undefined,
+  locale: Locale,
 ): TspPropNode {
   const children: TspPropNode[] = [
     {
       k: "text",
-      p: { spans: [{ t: `Thinking effort: ${capitalize(effortLevel)}`, s: "strong" }] },
+      p: {
+        spans: [
+          { t: t(locale, "composer.hover.effortHead", { level: capitalize(effortLevel) }), s: "strong" },
+        ],
+      },
     },
   ];
   if (effortLevels && effortLevels.length > 0) {
     children.push({
       k: "text",
-      p: { spans: [{ t: `Levels: ${effortLevels.join(" · ")}`, s: "muted" }] },
+      p: {
+        spans: [
+          {
+            t: t(locale, "composer.hover.effortLevels", { levels: effortLevels.join(" · ") }),
+            s: "muted",
+          },
+        ],
+      },
     });
   }
   children.push({
     k: "text",
-    p: { spans: [{ t: "Click to cycle · ⇧Tab", s: "dim" }] },
+    p: { spans: [{ t: t(locale, "composer.hover.effortCycle"), s: "dim" }] },
   });
   return { k: "col", p: { gap: "xs" }, c: children };
 }
 
-function buildOrchestratorHovercard(summary: string): TspPropNode {
+function buildOrchestratorHovercard(summary: string, locale: Locale): TspPropNode {
   return {
     k: "col",
     p: { gap: "xs" },
     c: [
-      { k: "text", p: { spans: [{ t: "Orchestrator Pair", s: "strong" }] } },
+      { k: "text", p: { spans: [{ t: t(locale, "composer.hover.orchHead"), s: "strong" }] } },
       { k: "text", p: { spans: [{ t: summary, s: "accent" }] } },
-      { k: "text", p: { spans: [{ t: "Click to configure · /orch · Alt+O", s: "dim" }] } },
+      { k: "text", p: { spans: [{ t: t(locale, "composer.hover.orchClick"), s: "dim" }] } },
     ],
   };
 }
@@ -1305,38 +1425,62 @@ function buildQuotaHovercard(
   quota: AgyQuotaSnapshot,
   modelLabel: string,
   now: number,
+  locale: Locale,
 ): TspPropNode {
   const group = selectActiveQuotaGroup(quota, modelLabel) ?? quota.groups[0];
   const children: TspPropNode[] = [
-    { k: "text", p: { spans: [{ t: group?.name ?? "Antigravity Quota", s: "strong" }] } },
+    {
+      k: "text",
+      p: { spans: [{ t: group?.name ?? t(locale, "composer.quotaFallbackName"), s: "strong" }] },
+    },
   ];
   for (const b of group?.buckets ?? []) {
-    const winLabel = b.window === "5h" ? "5h" : b.window === "weekly" ? "Weekly" : b.name;
-    const reset = formatResetCountdown(b.resetTime, now);
-    const line = `${winLabel}: ${b.remainingPct}% left${reset ? ` · resets in ${reset}` : ""}`;
-    children.push({ k: "text", p: { spans: [{ t: line, s: "muted" }] } });
+    const winLabel =
+      b.window === "5h"
+        ? t(locale, "usage.window.short.5h")
+        : b.window === "weekly"
+          ? t(locale, "usage.window.weekly")
+          : b.name;
+    const reset = formatResetCountdown(b.resetTime, now, locale);
+    const rem = t(locale, "usage.leftPct", { pct: b.remainingPct });
+    const resetPart = reset ? ` · ${t(locale, "usage.resetsInInline", { time: reset })}` : "";
+    children.push({ k: "text", p: { spans: [{ t: `${winLabel}: ${rem}${resetPart}`, s: "muted" }] } });
   }
   children.push({
     k: "text",
-    p: { spans: [{ t: "Click to inspect · Alt+U", s: "dim" }] },
+    p: { spans: [{ t: t(locale, "composer.hover.quotaClick"), s: "dim" }] },
   });
   return { k: "col", p: { gap: "xs" }, c: children };
 }
 
-function buildPasteHovercard(paste: PastedTextChip, countLabel: string): TspPropNode {
+function buildPasteHovercard(paste: PastedTextChip, countLabel: string, locale: Locale): TspPropNode {
   const excerpt = paste.content.split("\n", 6).join("\n");
   return {
     k: "col",
     p: { gap: "xs", max: { w: "60ch" } },
     c: [
-      { k: "text", p: { spans: [{ t: `Paste #${paste.n} · ${countLabel}`, s: "strong" }] } },
+      {
+        k: "text",
+        p: {
+          spans: [
+            {
+              t: `${t(locale, "composer.pasteChipTitle", { n: paste.n })} · ${countLabel}`,
+              s: "strong",
+            },
+          ],
+        },
+      },
       { k: "text", p: { spans: [{ t: excerpt, s: "muted mono" }], wrap: "word", lines: 6 } },
-      { k: "text", p: { spans: [{ t: "Click to preview & edit", s: "dim" }] } },
+      { k: "text", p: { spans: [{ t: t(locale, "composer.hover.pasteClick"), s: "dim" }] } },
     ],
   };
 }
 
-function buildImageHovercard(img: AttachedImage, supportsAnnotate: boolean): TspPropNode {
+function buildImageHovercard(
+  img: AttachedImage,
+  supportsAnnotate: boolean,
+  locale: Locale,
+): TspPropNode {
   return {
     k: "col",
     p: { gap: "xs" },
@@ -1357,7 +1501,7 @@ function buildImageHovercard(img: AttachedImage, supportsAnnotate: boolean): Tsp
         p: {
           spans: [
             {
-              t: `${formatImageMeta(img)}${supportsAnnotate ? " · Click pen to annotate" : ""}`,
+              t: `${formatImageMeta(img)}${supportsAnnotate ? t(locale, "composer.hover.clickAnnotate") : ""}`,
               s: "muted",
             },
           ],

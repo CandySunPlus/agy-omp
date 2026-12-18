@@ -1,6 +1,8 @@
 #!/usr/bin/env bun
 import { resolve } from "node:path";
+import { readSavedLanguage } from "./acp/omp-settings.ts";
 import { AgyOmpApp, type AppLaunchOptions } from "./app.ts";
+import { type Locale, normalizeLanguagePreference, resolveLocale, t } from "./i18n/index.ts";
 
 function parseArgs(argv: string[]): { opts: AppLaunchOptions; showHelp: boolean } {
   const opts: AppLaunchOptions = {
@@ -22,6 +24,8 @@ function parseArgs(argv: string[]): { opts: AppLaunchOptions; showHelp: boolean 
       opts.initialModel = argv[++i];
     } else if (a === "--mode" && i + 1 < argv.length) {
       opts.initialMode = argv[++i];
+    } else if (a === "--lang" && i + 1 < argv.length) {
+      opts.initialLanguage = normalizeLanguagePreference(argv[++i]);
     } else if (a === "--cwd" && i + 1 < argv.length) {
       opts.cwd = resolve(argv[++i]!);
     } else if (a === "--agent" && i + 1 < argv.length) {
@@ -46,24 +50,25 @@ function parseArgs(argv: string[]): { opts: AppLaunchOptions; showHelp: boolean 
   return { opts, showHelp };
 }
 
-function printHelp(): void {
+function printHelp(locale: Locale): void {
   process.stdout.write(
     [
-      "agy-omp — OMP-style Tern Surface Protocol UI for Google Antigravity",
+      t(locale, "cli.help.tagline"),
       "",
-      "Usage: agy-omp [options] [initial prompt]",
+      t(locale, "cli.help.usage"),
       "",
-      "Options:",
-      "  -c, --continue                  Continue most recent Antigravity session",
-      "  -r, --resume <id>               Resume a specific Antigravity session ID",
-      "  --model <id>                    Initial model ID",
-      "  --mode <id>                     Initial execution mode (default|plan|accept-edits|auto|yolo)",
-      "  --cwd <dir>                     Workspace directory (default: current directory)",
-      "  --add-dir <dir>                 Add extra workspace directory (repeatable)",
-      "  --agent <name>                  Antigravity agent profile",
-      "  --sandbox                       Run Antigravity with terminal sandbox enabled",
-      "  --dangerously-skip-permissions  Auto-approve tool permission requests",
-      "  -h, --help                      Show this help",
+      t(locale, "cli.help.options"),
+      `  -c, --continue                  ${t(locale, "cli.help.continue")}`,
+      `  -r, --resume <id>               ${t(locale, "cli.help.resume")}`,
+      `  --model <id>                    ${t(locale, "cli.help.model")}`,
+      `  --mode <id>                     ${t(locale, "cli.help.mode")}`,
+      `  --lang <lang>                   ${t(locale, "cli.help.lang")}`,
+      `  --cwd <dir>                     ${t(locale, "cli.help.cwd")}`,
+      `  --add-dir <dir>                 ${t(locale, "cli.help.addDir")}`,
+      `  --agent <name>                  ${t(locale, "cli.help.agent")}`,
+      `  --sandbox                       ${t(locale, "cli.help.sandbox")}`,
+      `  --dangerously-skip-permissions  ${t(locale, "cli.help.skipPerms")}`,
+      `  -h, --help                      ${t(locale, "cli.help.help")}`,
       "",
     ].join("\n"),
   );
@@ -71,7 +76,8 @@ function printHelp(): void {
 
 const { opts, showHelp } = parseArgs(process.argv.slice(2));
 if (showHelp) {
-  printHelp();
+  const locale = resolveLocale(opts.initialLanguage ?? readSavedLanguage());
+  printHelp(locale);
   process.exit(0);
 }
 

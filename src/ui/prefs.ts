@@ -1,9 +1,10 @@
 import {
   type AgyOrchestratorConfig,
   formatOrchestratorSummary,
+  getOrchestratorPresets,
   getOrchestratorWorkerCandidates,
   matchOrchestratorPreset,
-  ORCHESTRATOR_PRESETS,
+  type QueuedMessageMode,
 } from "../acp/agy-settings.ts";
 import {
   YOLO_MODE_ID,
@@ -15,6 +16,12 @@ import {
   type AcpSessionModeState,
   flattenConfigOptions,
 } from "../acp/types.ts";
+import {
+  type Locale,
+  localeFromSettings,
+  normalizeLanguagePreference,
+  t,
+} from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
 import type { UiSettings } from "./transcript.ts";
 
@@ -116,6 +123,7 @@ export interface PrefsBuildContext {
   effortSteps: Array<{ id: string; label: string }>;
   orchestrator: AgyOrchestratorConfig;
   isOrchestrator: boolean;
+  locale?: Locale;
 }
 
 export const PREFS_PAGE_ORDER: PrefsPageId[] = [
@@ -126,49 +134,51 @@ export const PREFS_PAGE_ORDER: PrefsPageId[] = [
   "shortcuts",
 ];
 
-const PAGE_DEFS: Array<{
+function getPrefsPageDefs(locale: Locale): Array<{
   id: PrefsPageId;
   label: string;
   group: string;
   icon: string;
   lead: string;
-}> = [
-  {
-    id: "models",
-    label: "Models & Orchestrator",
-    group: "Agent",
-    icon: "cpu",
-    lead: "Select the active Antigravity model, reasoning effort, and Orchestrator Planner → Worker pairing.",
-  },
-  {
-    id: "session",
-    label: "Session & ACP",
-    group: "Agent",
-    icon: "sliders",
-    lead: "Configure execution mode, tool approval style, and Antigravity ACP session options.",
-  },
-  {
-    id: "display",
-    label: "Display & Chat",
-    group: "Appearance",
-    icon: "ink",
-    lead: "Tune diffs, thinking blocks, tool previews, todo HUD pill, and toast notifications.",
-  },
-  {
-    id: "composer",
-    label: "Composer & Input",
-    group: "Appearance",
-    icon: "keyboard",
-    lead: "Customize inline autocomplete style, image attachment chips, and status bar host chips.",
-  },
-  {
-    id: "shortcuts",
-    label: "Shortcuts",
-    group: "Reference",
-    icon: "help",
-    lead: "Keyboard shortcuts available across the composer, pickers, and transcript.",
-  },
-];
+}> {
+  return [
+    {
+      id: "models",
+      label: t(locale, "prefs.page.models.label"),
+      group: t(locale, "prefs.page.models.group"),
+      icon: "cpu",
+      lead: t(locale, "prefs.page.models.lead"),
+    },
+    {
+      id: "session",
+      label: t(locale, "prefs.page.session.label"),
+      group: t(locale, "prefs.page.session.group"),
+      icon: "sliders",
+      lead: t(locale, "prefs.page.session.lead"),
+    },
+    {
+      id: "display",
+      label: t(locale, "prefs.page.display.label"),
+      group: t(locale, "prefs.page.display.group"),
+      icon: "ink",
+      lead: t(locale, "prefs.page.display.lead"),
+    },
+    {
+      id: "composer",
+      label: t(locale, "prefs.page.composer.label"),
+      group: t(locale, "prefs.page.composer.group"),
+      icon: "keyboard",
+      lead: t(locale, "prefs.page.composer.lead"),
+    },
+    {
+      id: "shortcuts",
+      label: t(locale, "prefs.page.shortcuts.label"),
+      group: t(locale, "prefs.page.shortcuts.group"),
+      icon: "help",
+      lead: t(locale, "prefs.page.shortcuts.lead"),
+    },
+  ];
+}
 
 export const DEFAULT_HOST_CHIPS: Array<"place" | "git" | "pull"> = ["place", "git", "pull"];
 export const DEFAULT_ORCH_PLANNER = "Gemini 4 Neon (High)";
@@ -210,33 +220,34 @@ function buildModelChoices(ctx: PrefsBuildContext): PrefsChoiceOption[] {
   return [{ value: fallbackVal, label: ctx.modelLabel || fallbackVal }];
 }
 
-const COMPACT_MODE_DETAILS: Record<string, string> = {
-  default: "Ask before edits & tools",
-  "accept-edits": "Auto-approve file edits",
-  auto: "Auto-approve safe actions",
-  plan: "Read-only planning mode",
-  [YOLO_MODE_ID]: "Auto-approve all tools",
+const COMPACT_MODE_DETAIL_KEYS: Record<string, Parameters<typeof t>[1]> = {
+  default: "prefs.modeDetail.default",
+  "accept-edits": "prefs.modeDetail.acceptEdits",
+  auto: "prefs.modeDetail.auto",
+  plan: "prefs.modeDetail.plan",
+  [YOLO_MODE_ID]: "prefs.modeDetail.yolo",
 };
 
 function formatPrefsModeDetail(
   modeId: string,
-  rawDescription?: string | null,
+  rawDescription: string | null | undefined,
+  locale: Locale,
 ): string | undefined {
-  const compact = COMPACT_MODE_DETAILS[modeId.trim().toLowerCase()];
-  if (compact) return compact;
+  const key = COMPACT_MODE_DETAIL_KEYS[modeId.trim().toLowerCase()];
+  if (key) return t(locale, key);
   if (!rawDescription) return undefined;
   const single = rawDescription.replace(/\s+/g, " ").trim();
   if (!single) return undefined;
   return single.length <= 26 ? single : `${single.slice(0, 25).trimEnd()}…`;
 }
 
-function buildModeChoices(ctx: PrefsBuildContext): PrefsChoiceOption[] {
+function buildModeChoices(ctx: PrefsBuildContext, locale: Locale): PrefsChoiceOption[] {
   const choices: PrefsChoiceOption[] = [];
   const modeOpt = ctx.configOptions.find(isModeConfig);
   if (modeOpt && modeOpt.type === "select") {
     const flat = flattenConfigOptions(modeOpt.options);
     for (const o of flat) {
-      const detail = formatPrefsModeDetail(o.value, o.description);
+      const detail = formatPrefsModeDetail(o.value, o.description, locale);
       choices.push({
         value: o.value,
         label: o.name,
@@ -246,7 +257,7 @@ function buildModeChoices(ctx: PrefsBuildContext): PrefsChoiceOption[] {
   }
   if (choices.length === 0 && ctx.modes && ctx.modes.availableModes.length > 0) {
     for (const m of ctx.modes.availableModes) {
-      const detail = formatPrefsModeDetail(m.id, m.description);
+      const detail = formatPrefsModeDetail(m.id, m.description, locale);
       choices.push({
         value: m.id,
         label: m.name,
@@ -255,15 +266,15 @@ function buildModeChoices(ctx: PrefsBuildContext): PrefsChoiceOption[] {
     }
   }
   if (choices.length === 0) {
-    const detail = formatPrefsModeDetail("default");
+    const detail = formatPrefsModeDetail("default", undefined, locale);
     choices.push({
       value: "default",
-      label: "Default",
+      label: t(locale, "common.default"),
       ...(detail ? { detail } : {}),
     });
   }
   if (!choices.some((c) => c.value.toLowerCase() === YOLO_MODE_ID)) {
-    const detail = formatPrefsModeDetail(YOLO_MODE_ID);
+    const detail = formatPrefsModeDetail(YOLO_MODE_ID, undefined, locale);
     choices.push({
       value: YOLO_MODE_ID,
       label: YOLO_MODE_LABEL,
@@ -279,6 +290,7 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
 }
 
 export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
+  const locale = localeFromSettings(ctx.settings, ctx.locale);
   const sections: PrefsSectionDef[] = [];
 
   // 1. Models & Orchestrator
@@ -291,7 +303,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
   const effortOptions: PrefsChoiceOption[] =
     ctx.effortSteps.length > 0
       ? ctx.effortSteps.map((s) => ({ value: s.id, label: s.label }))
-      : [{ value: "none", label: "N/A" }];
+      : [{ value: "none", label: t(locale, "common.na") }];
   const currentEffortVal =
     ctx.effortSteps.length > 0
       ? (ctx.effortValue ?? ctx.effortSteps[0]!.id)
@@ -299,7 +311,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
 
   const syncAgyOn = ctx.settings.syncAgySettings !== false;
 
-  const workerCandidates = getOrchestratorWorkerCandidates(ctx.legacyModels?.availableModels);
+  const workerCandidates = getOrchestratorWorkerCandidates(ctx.legacyModels?.availableModels, locale);
   const makeRoleOptions = (currentVal: string): PrefsChoiceOption[] => {
     const opts: PrefsChoiceOption[] = workerCandidates.map((c) => ({
       value: c.name,
@@ -314,27 +326,27 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
 
   const matchedPreset = matchOrchestratorPreset(ctx.modelId || ctx.modelLabel, ctx.orchestrator);
   const presetOptions: PrefsChoiceOption[] = [
-    ...ORCHESTRATOR_PRESETS.map((p) => ({
+    ...getOrchestratorPresets(locale).map((p) => ({
       value: p.id,
       label: p.label,
       detail: p.detail,
     })),
     {
       value: "custom",
-      label: "Custom",
+      label: t(locale, "common.custom"),
       detail: formatOrchestratorSummary(ctx.orchestrator),
     },
   ];
 
   sections.push({
     id: "active-model",
-    title: "Active Model",
+    title: t(locale, "prefs.section.activeModel"),
     page: "models",
     rows: [
       {
         id: "model",
-        label: "Model",
-        hint: "Antigravity model or Orchestrator profile for this session",
+        label: t(locale, "prefs.row.model.label"),
+        hint: t(locale, "prefs.row.model.hint"),
         control: {
           k: "choice",
           value: currentModelVal,
@@ -345,10 +357,10 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
       },
       {
         id: "effort",
-        label: "Thinking effort",
-        hint: "Reasoning depth passed to Antigravity when supported by the model",
+        label: t(locale, "prefs.row.effort.label"),
+        hint: t(locale, "prefs.row.effort.hint"),
         ...(ctx.effortSteps.length === 0
-          ? { disabled: "Current model has no separate effort selector" }
+          ? { disabled: t(locale, "prefs.row.effort.disabled") }
           : {}),
         control: {
           k: "choice",
@@ -359,10 +371,10 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
       },
       {
         id: "ui:syncAgySettings",
-        label: "Sync default model with agy settings.json",
-        hint: "Load saved model on startup and persist model switches",
+        label: t(locale, "prefs.row.syncAgy.label"),
+        hint: t(locale, "prefs.row.syncAgy.hint"),
         changed: !syncAgyOn,
-        defaultLabel: "On",
+        defaultLabel: t(locale, "common.on"),
         control: {
           k: "switch",
           on: syncAgyOn,
@@ -373,13 +385,13 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
 
   sections.push({
     id: "orchestrator",
-    title: "Orchestrator Planner & Worker",
+    title: t(locale, "prefs.section.orchestrator"),
     page: "models",
     rows: [
       {
         id: "orch:planner",
-        label: "Planner model",
-        hint: "Saved to ~/.gemini/antigravity-cli/settings.json (orchestrator.planner)",
+        label: t(locale, "prefs.row.orchPlanner.label"),
+        hint: t(locale, "prefs.row.orchPlanner.hint"),
         changed: ctx.orchestrator.planner !== DEFAULT_ORCH_PLANNER,
         defaultLabel: DEFAULT_ORCH_PLANNER,
         control: {
@@ -392,8 +404,8 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
       },
       {
         id: "orch:executor",
-        label: "Worker (Executor) model",
-        hint: "Saved to ~/.gemini/antigravity-cli/settings.json (orchestrator.executor)",
+        label: t(locale, "prefs.row.orchExecutor.label"),
+        hint: t(locale, "prefs.row.orchExecutor.hint"),
         changed: ctx.orchestrator.executor !== DEFAULT_ORCH_EXECUTOR,
         defaultLabel: DEFAULT_ORCH_EXECUTOR,
         control: {
@@ -406,8 +418,8 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
       },
       {
         id: "orch:preset",
-        label: "Orchestrator preset",
-        hint: "Apply a one-click Neon or Carbon Planner → Worker pairing",
+        label: t(locale, "prefs.row.orchPreset.label"),
+        hint: t(locale, "prefs.row.orchPreset.hint"),
         control: {
           k: "choice",
           value: matchedPreset?.id ?? "custom",
@@ -417,57 +429,95 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
       },
       {
         id: "orch:reload",
-        label: "Reload Orchestrator worker",
-        hint: "Restart ACP worker now so updated planner/executor take effect",
+        label: t(locale, "prefs.row.orchReload.label"),
+        hint: t(locale, "prefs.row.orchReload.hint"),
         control: {
           k: "action",
           act: "orch-reload",
-          label: "Reload worker",
+          label: t(locale, "prefs.row.orchReload.btn"),
         },
       },
     ],
   });
 
   // 2. Session & ACP
-  const modeChoices = buildModeChoices(ctx);
+  const modeChoices = buildModeChoices(ctx, locale);
   const currentModeVal =
     modeChoices.find((m) => m.value === ctx.modeId)?.value ?? modeChoices[0]!.value;
   const permStyle = ctx.settings.permissionStyle ?? "inline";
+  const queuedMode: QueuedMessageMode =
+    ctx.settings.queuedMessages === "send-immediately" ? "send-immediately" : "queue";
 
   sections.push({
     id: "execution",
-    title: "Execution & Approvals",
+    title: t(locale, "prefs.section.execution"),
     page: "session",
     rows: [
       {
         id: "ui:permissionStyle",
-        label: "Permission prompts",
-        hint: "Dock dialog rises above composer; inline renders inside tool card",
+        label: t(locale, "prefs.row.permStyle.label"),
+        hint: t(locale, "prefs.row.permStyle.hint"),
         changed: permStyle !== "inline",
-        defaultLabel: "Inline on tool",
+        defaultLabel: t(locale, "prefs.row.permStyle.inline"),
         control: {
           k: "choice",
           value: permStyle,
           options: [
-            { value: "dock", label: "Dock dialog", detail: "Rise above composer like OMP" },
-            { value: "inline", label: "Inline on tool", detail: "Show scopes strip inside tool card" },
-            { value: "modal", label: "Bottom modal", detail: "Show modal overlay above dock" },
+            {
+              value: "dock",
+              label: t(locale, "prefs.row.permStyle.dock"),
+              detail: t(locale, "prefs.row.permStyle.dockDetail"),
+            },
+            {
+              value: "inline",
+              label: t(locale, "prefs.row.permStyle.inline"),
+              detail: t(locale, "prefs.row.permStyle.inlineDetail"),
+            },
+            {
+              value: "modal",
+              label: t(locale, "prefs.row.permStyle.modal"),
+              detail: t(locale, "prefs.row.permStyle.modalDetail"),
+            },
           ],
           style: "segmented",
         },
       },
       {
         id: "mode",
-        label: "Execution mode",
-        hint: "Controls how Antigravity edits files and requests tool permissions",
+        label: t(locale, "prefs.row.mode.label"),
+        hint: t(locale, "prefs.row.mode.hint"),
         ...(modeChoices.length <= 1 && !ctx.configOptions.some(isModeConfig) && !(ctx.modes?.availableModes.length)
-          ? { disabled: "Antigravity ACP has not advertised additional modes" }
+          ? { disabled: t(locale, "prefs.row.mode.disabled") }
           : {}),
         control: {
           k: "choice",
           value: currentModeVal,
           options: modeChoices,
           style: "menu",
+        },
+      },
+      {
+        id: "ui:queuedMessages",
+        label: t(locale, "prefs.row.queuedMessages.label"),
+        hint: t(locale, "prefs.row.queuedMessages.hint"),
+        changed: queuedMode !== "queue",
+        defaultLabel: t(locale, "prefs.row.queuedMessages.queue"),
+        control: {
+          k: "choice",
+          value: queuedMode,
+          options: [
+            {
+              value: "queue",
+              label: t(locale, "prefs.row.queuedMessages.queue"),
+              detail: t(locale, "prefs.row.queuedMessages.queueDetail"),
+            },
+            {
+              value: "send-immediately",
+              label: t(locale, "prefs.row.queuedMessages.steer"),
+              detail: t(locale, "prefs.row.queuedMessages.steerDetail"),
+            },
+          ],
+          style: "segmented",
         },
       },
     ],
@@ -479,7 +529,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
   if (extraAcpOpts.length > 0) {
     sections.push({
       id: "acp-extra",
-      title: "Antigravity ACP Options",
+      title: t(locale, "prefs.section.acpExtra"),
       page: "session",
       rows: extraAcpOpts.map((opt) => {
         if (opt.type === "boolean") {
@@ -518,38 +568,64 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
   }
 
   // 3. Display & Chat
+  const langPref = normalizeLanguagePreference(ctx.settings.language);
   const showTodoHud = ctx.settings.showTodoHud !== false;
   const useToasts = ctx.settings.useToasts !== false;
   const previewLines = Math.max(3, Math.min(30, ctx.settings.toolPreviewLines || DEFAULT_TOOL_PREVIEW_LINES));
 
   sections.push({
+    id: "language",
+    title: t(locale, "prefs.section.language"),
+    page: "display",
+    rows: [
+      {
+        id: "ui:language",
+        label: t(locale, "prefs.row.language.label"),
+        hint: t(locale, "prefs.row.language.hint"),
+        changed: langPref !== "auto",
+        defaultLabel: t(locale, "common.auto"),
+        control: {
+          k: "choice",
+          value: langPref,
+          options: [
+            { value: "auto", label: t(locale, "common.auto") },
+            { value: "en", label: "English" },
+            { value: "zh", label: "中文" },
+          ],
+          style: "segmented",
+        },
+      },
+    ],
+  });
+
+  sections.push({
     id: "transcript",
-    title: "Transcript & Tools",
+    title: t(locale, "prefs.section.transcript"),
     page: "display",
     rows: [
       {
         id: "ui:diffMode",
-        label: "Diff layout",
-        hint: "Auto follows Tern Settings › Agents › Chat › Edits",
+        label: t(locale, "prefs.row.diffMode.label"),
+        hint: t(locale, "prefs.row.diffMode.hint"),
         changed: ctx.settings.diffMode !== "auto",
-        defaultLabel: "Auto",
+        defaultLabel: t(locale, "common.auto"),
         control: {
           k: "choice",
           value: ctx.settings.diffMode,
           options: [
-            { value: "auto", label: "Auto" },
-            { value: "unified", label: "Unified" },
-            { value: "split", label: "Split" },
+            { value: "auto", label: t(locale, "common.auto") },
+            { value: "unified", label: t(locale, "prefs.row.diffMode.unified") },
+            { value: "split", label: t(locale, "prefs.row.diffMode.split") },
           ],
           style: "segmented",
         },
       },
       {
         id: "ui:foldThinking",
-        label: "Fold completed thinking",
-        hint: "Collapse finished thinking sections after a turn finishes",
+        label: t(locale, "prefs.row.foldThinking.label"),
+        hint: t(locale, "prefs.row.foldThinking.hint"),
         changed: ctx.settings.foldThinking !== false,
-        defaultLabel: "Off",
+        defaultLabel: t(locale, "common.off"),
         control: {
           k: "switch",
           on: ctx.settings.foldThinking,
@@ -557,25 +633,27 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
       },
       {
         id: "ui:toolPreviewLines",
-        label: "Tool preview lines",
-        hint: "Visible lines on collapsed bash/edit tool cards before Show all",
+        label: t(locale, "prefs.row.toolPreviewLines.label"),
+        hint: t(locale, "prefs.row.toolPreviewLines.hint"),
         changed: previewLines !== DEFAULT_TOOL_PREVIEW_LINES,
-        defaultLabel: `${DEFAULT_TOOL_PREVIEW_LINES} lines`,
+        defaultLabel: t(locale, "prefs.row.toolPreviewLines.defaultLabel", {
+          count: DEFAULT_TOOL_PREVIEW_LINES,
+        }),
         control: {
           k: "number",
           value: previewLines,
           min: 3,
           max: 30,
           step: 1,
-          unit: " lines",
+          unit: t(locale, "prefs.row.toolPreviewLines.unit"),
         },
       },
       {
         id: "ui:showTodoHud",
-        label: "Todo HUD pill above composer",
-        hint: "Show live plan progress pill docked above the composer",
+        label: t(locale, "prefs.row.showTodoHud.label"),
+        hint: t(locale, "prefs.row.showTodoHud.hint"),
         changed: !showTodoHud,
-        defaultLabel: "On",
+        defaultLabel: t(locale, "common.on"),
         control: {
           k: "switch",
           on: showTodoHud,
@@ -583,10 +661,10 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
       },
       {
         id: "ui:useToasts",
-        label: "Toast notifications",
-        hint: "Show floating glass toasts for copy, session, and clipboard notices",
+        label: t(locale, "prefs.row.useToasts.label"),
+        hint: t(locale, "prefs.row.useToasts.hint"),
         changed: !useToasts,
-        defaultLabel: "On",
+        defaultLabel: t(locale, "common.on"),
         control: {
           k: "switch",
           on: useToasts,
@@ -597,15 +675,15 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
 
   sections.push({
     id: "metrics",
-    title: "Meters & Telemetry",
+    title: t(locale, "prefs.section.metrics"),
     page: "display",
     rows: [
       {
         id: "ui:showUsage",
-        label: "Context window meter",
-        hint: "Display token usage bar along the composer top edge",
+        label: t(locale, "prefs.row.showUsage.label"),
+        hint: t(locale, "prefs.row.showUsage.hint"),
         changed: !ctx.settings.showUsage,
-        defaultLabel: "On",
+        defaultLabel: t(locale, "common.on"),
         control: {
           k: "switch",
           on: ctx.settings.showUsage,
@@ -613,10 +691,10 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
       },
       {
         id: "ui:showRate",
-        label: "Live token rate",
-        hint: "Display streaming tok/s segment in the composer bar",
+        label: t(locale, "prefs.row.showRate.label"),
+        hint: t(locale, "prefs.row.showRate.hint"),
         changed: !ctx.settings.showRate,
-        defaultLabel: "On",
+        defaultLabel: t(locale, "common.on"),
         control: {
           k: "switch",
           on: ctx.settings.showRate,
@@ -632,64 +710,72 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
 
   sections.push({
     id: "composer-bar",
-    title: "Composer Bar & Popups",
+    title: t(locale, "prefs.section.composerBar"),
     page: "composer",
     rows: [
       {
         id: "ui:autocompleteStyle",
-        label: "Inline autocomplete style",
-        hint: "OMP Scope Bar pins a liquid filter bar beside the composer for / and @",
+        label: t(locale, "prefs.row.autocompleteStyle.label"),
+        hint: t(locale, "prefs.row.autocompleteStyle.hint"),
         changed: acStyle !== "bar",
-        defaultLabel: "OMP Scope Bar",
+        defaultLabel: t(locale, "prefs.row.autocompleteStyle.bar"),
         control: {
           k: "choice",
           value: acStyle,
           options: [
-            { value: "bar", label: "OMP Scope Bar", detail: "Liquid bar + scope pills" },
-            { value: "list", label: "Compact List", detail: "Caret-anchored menu list" },
+            {
+              value: "bar",
+              label: t(locale, "prefs.row.autocompleteStyle.bar"),
+              detail: t(locale, "prefs.row.autocompleteStyle.barDetail"),
+            },
+            {
+              value: "list",
+              label: t(locale, "prefs.row.autocompleteStyle.list"),
+              detail: t(locale, "prefs.row.autocompleteStyle.listDetail"),
+            },
           ],
           style: "segmented",
         },
       },
       {
         id: "ui:attachmentStyle",
-        label: "Image attachment style",
-        hint: "How pasted or dropped images appear in the composer tray",
+        label: t(locale, "prefs.row.attachmentStyle.label"),
+        hint: t(locale, "prefs.row.attachmentStyle.hint"),
         changed: attStyle !== "tile",
-        defaultLabel: "Tiles",
+        defaultLabel: t(locale, "prefs.row.attachmentStyle.tile"),
         control: {
           k: "choice",
           value: attStyle,
           options: [
-            { value: "tile", label: "Tiles" },
-            { value: "chip", label: "Chips" },
-            { value: "pill", label: "Pills" },
+            { value: "tile", label: t(locale, "prefs.row.attachmentStyle.tile") },
+            { value: "chip", label: t(locale, "prefs.row.attachmentStyle.chip") },
+            { value: "pill", label: t(locale, "prefs.row.attachmentStyle.pill") },
           ],
           style: "segmented",
         },
       },
       {
         id: "ui:hostChips",
-        label: "Tern host status chips",
-        hint: "Choose which Tern host chips appear in the composer bottom bar",
+        label: t(locale, "prefs.row.hostChips.label"),
+        hint: t(locale, "prefs.row.hostChips.hint"),
         changed: !sameStringArray(hostChips, DEFAULT_HOST_CHIPS),
-        defaultLabel: "All",
+        defaultLabel: t(locale, "common.all"),
         control: {
           k: "multi",
           values: [...hostChips],
           options: [
-            { value: "place", label: "Folder" },
-            { value: "git", label: "Git branch" },
-            { value: "pull", label: "Pull request" },
+            { value: "place", label: t(locale, "prefs.row.hostChips.place") },
+            { value: "git", label: t(locale, "prefs.row.hostChips.git") },
+            { value: "pull", label: t(locale, "prefs.row.hostChips.pull") },
           ],
         },
       },
       {
         id: "ui:compactThinkingLevel",
-        label: "Compact thinking chip",
-        hint: "Embed the effort ring inside the model chip instead of a standalone chip",
+        label: t(locale, "prefs.row.compactThinkingLevel.label"),
+        hint: t(locale, "prefs.row.compactThinkingLevel.hint"),
         changed: Boolean(ctx.settings.compactThinkingLevel),
-        defaultLabel: "Off",
+        defaultLabel: t(locale, "common.off"),
         control: {
           k: "switch",
           on: Boolean(ctx.settings.compactThinkingLevel),
@@ -697,10 +783,10 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
       },
       {
         id: "ui:secretPasteGuard",
-        label: "Secret paste protection",
-        hint: "Prompt to redact API keys, tokens, and private keys before pasting",
+        label: t(locale, "prefs.row.secretPasteGuard.label"),
+        hint: t(locale, "prefs.row.secretPasteGuard.hint"),
         changed: ctx.settings.secretPasteGuard === false,
-        defaultLabel: "On",
+        defaultLabel: t(locale, "common.on"),
         control: {
           k: "switch",
           on: ctx.settings.secretPasteGuard !== false,
@@ -712,37 +798,37 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
   // 5. Shortcuts
   sections.push({
     id: "keys-nav",
-    title: "Pickers & Navigation",
+    title: t(locale, "prefs.section.keysNav"),
     page: "shortcuts",
     rows: [
       {
         id: "key:model",
-        label: "Switch model",
+        label: t(locale, "prefs.key.model"),
         control: { k: "keys", keys: [["alt", "p"], ["ctrl", "m"]] },
       },
       {
         id: "key:orch",
-        label: "Orchestrator Planner & Worker",
+        label: t(locale, "prefs.key.orch"),
         control: { k: "keys", keys: [["alt", "o"]] },
       },
       {
         id: "key:skills",
-        label: "Browse & invoke skills",
+        label: t(locale, "prefs.key.skills"),
         control: { k: "keys", keys: [["alt", "s"], ["ctrl", "k"]] },
       },
       {
         id: "key:mode",
-        label: "Switch execution mode",
+        label: t(locale, "prefs.key.mode"),
         control: { k: "keys", keys: [["alt", "m"]] },
       },
       {
         id: "key:effort",
-        label: "Cycle thinking effort",
+        label: t(locale, "prefs.key.effort"),
         control: { k: "keys", keys: [["shift", "tab"], ["alt", "t"]] },
       },
       {
         id: "key:context",
-        label: "Open Context & Session panel",
+        label: t(locale, "prefs.key.context"),
         control: { k: "keys", keys: [["alt", "i"]] },
       },
     ],
@@ -750,27 +836,42 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
 
   sections.push({
     id: "keys-edit",
-    title: "Transcript & Editing",
+    title: t(locale, "prefs.section.keysEdit"),
     page: "shortcuts",
     rows: [
       {
+        id: "key:alt-submit",
+        label: t(locale, "prefs.key.altSubmit"),
+        control: { k: "keys", keys: [["alt", "enter"], ["ctrl", "enter"]] },
+      },
+      {
+        id: "key:queue",
+        label: t(locale, "prefs.key.queue"),
+        control: { k: "keys", keys: [["ctrl", "q"]] },
+      },
+      {
+        id: "key:dequeue",
+        label: t(locale, "prefs.key.dequeue"),
+        control: { k: "keys", keys: [["alt", "up"], ["shift", "up"]] },
+      },
+      {
         id: "key:tools",
-        label: "Toggle all tool outputs",
+        label: t(locale, "prefs.key.tools"),
         control: { k: "keys", keys: [["ctrl", "o"]] },
       },
       {
         id: "key:todo",
-        label: "Toggle plan to-do list",
+        label: t(locale, "prefs.key.todo"),
         control: { k: "keys", keys: [["ctrl", "t"]] },
       },
       {
         id: "key:paste",
-        label: "Paste image, file, or text",
+        label: t(locale, "prefs.key.paste"),
         control: { k: "keys", keys: [["ctrl", "v"]] },
       },
       {
         id: "key:clear",
-        label: "Clear draft (press twice)",
+        label: t(locale, "prefs.key.clear"),
         control: { k: "keys", keys: [["esc"], ["esc"]] },
       },
     ],
@@ -780,6 +881,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
 }
 
 export function buildPrefsPages(ctx: PrefsBuildContext): PrefsPageMeta[] {
+  const locale = localeFromSettings(ctx.settings, ctx.locale);
   const allSections = buildPrefsSections(ctx);
   const changedByPage = new Map<PrefsPageId, number>();
 
@@ -792,7 +894,7 @@ export function buildPrefsPages(ctx: PrefsBuildContext): PrefsPageMeta[] {
     changedByPage.set(sec.page, count);
   }
 
-  return PAGE_DEFS.map((p) => {
+  return getPrefsPageDefs(locale).map((p) => {
     const changed = changedByPage.get(p.id) ?? 0;
     return {
       ...p,
@@ -847,6 +949,7 @@ export function getVisiblePrefsRows(state: PrefsState, ctx: PrefsBuildContext): 
 }
 
 export function buildPrefsNode(state: PrefsState, ctx: PrefsBuildContext): TspNode {
+  const locale = localeFromSettings(ctx.settings, ctx.locale);
   const pagesMeta = buildPrefsPages(ctx);
   const activeMeta = pagesMeta.find((p) => p.id === state.page) ?? pagesMeta[0]!;
   const sections = getVisiblePrefsSections(state, ctx);
@@ -856,7 +959,7 @@ export function buildPrefsNode(state: PrefsState, ctx: PrefsBuildContext): TspNo
     k: "prefs",
     p: {
       key: "prefs",
-      title: "Antigravity Settings",
+      title: t(locale, "prefs.title"),
       lead: activeMeta.lead,
       pages: pagesMeta.map((p) => ({
         id: p.id,

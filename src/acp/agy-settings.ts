@@ -1,8 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { type Locale, t } from "../i18n/index.ts";
 import type { AcpConfigOption, AcpLegacyModel } from "./types.ts";
 import { flattenConfigOptions } from "./types.ts";
+
+export type QueuedMessageMode = "queue" | "send-immediately";
 
 export interface AgyOrchestratorConfig {
   planner: string;
@@ -11,11 +14,19 @@ export interface AgyOrchestratorConfig {
 
 export interface AgyCliSettings {
   model?: string;
+  queuedMessages?: QueuedMessageMode;
   orchestrator?: {
     planner?: string | { model?: string; effort?: string };
     executor?: string | { model?: string; effort?: string };
   };
   [key: string]: unknown;
+}
+
+export function normalizeQueuedMessageMode(raw: unknown): QueuedMessageMode | undefined {
+  if (typeof raw !== "string") return undefined;
+  const norm = raw.trim().toLowerCase();
+  if (norm === "queue" || norm === "send-immediately") return norm;
+  return undefined;
 }
 
 export interface OrchestratorPreset {
@@ -85,6 +96,25 @@ export const ORCHESTRATOR_PRESETS: OrchestratorPreset[] = [
   },
 ];
 
+const PRESET_DETAIL_KEY: Record<string, Parameters<typeof t>[1]> = {
+  "neon-balanced": "preset.neonBalanced",
+  "neon-max": "preset.neonMax",
+  "neon-deep": "preset.neonDeep",
+  "carbon-balanced": "preset.carbonBalanced",
+  "carbon-max": "preset.carbonMax",
+  "carbon-neon": "preset.carbonNeon",
+};
+
+export function getOrchestratorPresets(locale: Locale = "en"): OrchestratorPreset[] {
+  return ORCHESTRATOR_PRESETS.map((p) => {
+    const key = PRESET_DETAIL_KEY[p.id];
+    return {
+      ...p,
+      detail: key ? t(locale, key) : p.detail,
+    };
+  });
+}
+
 export const FALLBACK_WORKER_MODELS: string[] = [
   "Gemini 4 Neon (High)",
   "Gemini 4 Neon (XHigh)",
@@ -149,6 +179,13 @@ export function readOrchestratorConfig(
   };
 }
 
+export function readQueuedMessageMode(
+  filePath = DEFAULT_AGY_SETTINGS_PATH,
+): QueuedMessageMode | undefined {
+  const settings = readAgyCliSettings(filePath);
+  return normalizeQueuedMessageMode(settings.queuedMessages);
+}
+
 /**
  * Atomically updates selected keys in `~/.gemini/antigravity-cli/settings.json`
  * while preserving all unrelated fields (permissions, trustedWorkspaces, etc.).
@@ -156,6 +193,7 @@ export function readOrchestratorConfig(
 export function updateAgyCliSettings(
   patch: {
     model?: string;
+    queuedMessages?: QueuedMessageMode;
     orchestrator?: Partial<AgyOrchestratorConfig>;
   },
   filePath = DEFAULT_AGY_SETTINGS_PATH,
@@ -165,6 +203,10 @@ export function updateAgyCliSettings(
 
   if (patch.model !== undefined) {
     next.model = patch.model;
+  }
+
+  if (patch.queuedMessages !== undefined) {
+    next.queuedMessages = patch.queuedMessages;
   }
 
   if (patch.orchestrator) {
@@ -198,6 +240,7 @@ export function updateAgyCliSettings(
  */
 export function getOrchestratorWorkerCandidates(
   legacyModels?: AcpLegacyModel[] | null,
+  locale: Locale = "en",
 ): Array<{ id: string; name: string; group: string }> {
   const source =
     legacyModels && legacyModels.length > 0
@@ -207,16 +250,16 @@ export function getOrchestratorWorkerCandidates(
   return source.map((m) => ({
     id: m.name,
     name: m.name,
-    group: classifyModelGroup(m.name),
+    group: classifyModelGroup(m.name, locale),
   }));
 }
 
-export function classifyModelGroup(modelNameOrId: string): string {
+export function classifyModelGroup(modelNameOrId: string, locale: Locale = "en"): string {
   const low = modelNameOrId.toLowerCase();
   if (low.includes("orchestrator")) return "Orchestrator";
   if (low.includes("gemini")) return "Gemini 4";
   if (low.includes("claude")) return "Claude";
-  return "Other";
+  return t(locale, "common.other");
 }
 
 /**

@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { AcpAvailableCommand } from "../acp/types.ts";
+import { type Locale, type MessageKey, t } from "../i18n/index.ts";
 
 export type CommandCategory = "session" | "antigravity" | "project" | "ck" | "omp" | "skill";
 
@@ -90,9 +91,30 @@ export const BUILTIN_COMMANDS: Array<{
   { name: "context", detail: "Inspect context window, model, orchestrator & session info", icon: "chart", instant: true, aliases: ["ctx", "status"], shortcut: ["alt", "i"] },
   { name: "usage", detail: "Show 5-hour & weekly Google Antigravity account quota usage", icon: "chart", instant: true, aliases: ["quota"], shortcut: ["alt", "u"] },
   { name: "settings", detail: "Open Antigravity & Orchestrator settings", icon: "gear", instant: true, aliases: ["config"] },
+  { name: "lang", detail: "Switch UI language (Auto / English / 中文)", icon: "globe", instant: true, aliases: ["language"] },
   { name: "help", detail: "Show commands, skills, and keyboard shortcuts", icon: "help", instant: true, shortcut: ["?"] },
   { name: "quit", detail: "Exit agy-omp cleanly", icon: "log-out", instant: true, aliases: ["exit"] },
 ];
+
+const BUILTIN_DETAIL_KEYS: Record<string, MessageKey> = {
+  model: "cmd.model.detail",
+  orchestrator: "cmd.orchestrator.detail",
+  skills: "cmd.skills.detail",
+  mode: "cmd.mode.detail",
+  yolo: "cmd.yolo.detail",
+  effort: "cmd.effort.detail",
+  resume: "cmd.resume.detail",
+  fork: "cmd.fork.detail",
+  new: "cmd.new.detail",
+  copy: "cmd.copy.detail",
+  clear: "cmd.clear.detail",
+  context: "cmd.context.detail",
+  usage: "cmd.usage.detail",
+  settings: "cmd.settings.detail",
+  lang: "cmd.lang.detail",
+  help: "cmd.help.detail",
+  quit: "cmd.quit.detail",
+};
 
 const NATIVE_AGY_COMMANDS = new Set([
   "goal",
@@ -220,7 +242,125 @@ export const COMMAND_FLAGS: Record<string, CommandFlagDef[]> = {
     { flag: "off", detail: "Disable YOLO mode and restore previous mode" },
     { flag: "status", detail: "Show current YOLO mode status" },
   ],
+  lang: [
+    { flag: "auto", detail: "Follow system or Tern host locale" },
+    { flag: "en", detail: "Switch UI language to English" },
+    { flag: "zh", detail: "Switch UI language to Simplified Chinese (简体中文)" },
+  ],
 };
+
+const FLAG_DETAIL_KEYS: Record<string, Record<string, MessageKey>> = {
+  "ck:cook": {
+    "--interactive": "flag.ckCook.interactive",
+    "--fast": "flag.ckCook.fast",
+    "--tdd": "flag.ckCook.tdd",
+    "--parallel": "flag.ckCook.parallel",
+    "--auto": "flag.ckCook.auto",
+    "--no-test": "flag.ckCook.noTest",
+  },
+  "ck:plan": {
+    "--hard": "flag.ckPlan.hard",
+    "--fast": "flag.ckPlan.fast",
+    "--deep": "flag.ckPlan.deep",
+    "--two": "flag.ckPlan.two",
+    "--parallel": "flag.ckPlan.parallel",
+    "--tdd": "flag.ckPlan.tdd",
+    "--html": "flag.ckPlan.html",
+    "--wiki": "flag.ckPlan.wiki",
+    "--github": "flag.ckPlan.github",
+  },
+  "ck:bootstrap": {
+    "--full": "flag.ckBootstrap.full",
+    "--auto": "flag.ckBootstrap.auto",
+    "--fast": "flag.ckBootstrap.fast",
+    "--parallel": "flag.ckBootstrap.parallel",
+  },
+  "ck:fix": {
+    "--auto": "flag.ckFix.auto",
+    "--review": "flag.ckFix.review",
+    "--quick": "flag.ckFix.quick",
+    "--parallel": "flag.ckFix.parallel",
+  },
+  "ck:ship": {
+    official: "flag.ckShip.official",
+    beta: "flag.ckShip.beta",
+    "--skip-tests": "flag.ckShip.skipTests",
+    "--skip-review": "flag.ckShip.skipReview",
+    "--skip-journal": "flag.ckShip.skipJournal",
+    "--skip-docs": "flag.ckShip.skipDocs",
+    "--dry-run": "flag.ckShip.dryRun",
+  },
+  "ck:vibe": {
+    "--ship": "flag.ckVibe.ship",
+    "--beta": "flag.ckVibe.beta",
+    "--advice": "flag.ckVibe.advice",
+  },
+  "ck:review-pr": {
+    "--fix": "flag.ckReviewPr.fix",
+    "--reply": "flag.ckReviewPr.reply",
+    "--merge": "flag.ckReviewPr.merge",
+  },
+  "ck:security": {
+    "--red-team": "flag.ckSecurity.redTeam",
+    "--fix": "flag.ckSecurity.fix",
+  },
+  "ck:scenario": {
+    "--saturation": "flag.ckScenario.saturation",
+    "--iterations 3": "flag.ckScenario.iterations",
+    "--format table": "flag.ckScenario.format",
+  },
+  "ck:preview": {
+    "--explain": "flag.ckPreview.explain",
+    "--diagram": "flag.ckPreview.diagram",
+    "--slides": "flag.ckPreview.slides",
+    "--ascii": "flag.ckPreview.ascii",
+    "--html": "flag.ckPreview.html",
+  },
+  "ck:team": {
+    "--delegate": "flag.ckTeam.delegate",
+    "--worktree": "flag.ckTeam.worktree",
+    "--plan-approval": "flag.ckTeam.planApproval",
+  },
+  "ck:retro": {
+    "--compare": "flag.ckRetro.compare",
+    "--team": "flag.ckRetro.team",
+    "--format html": "flag.ckRetro.format",
+  },
+  orchestrator: {
+    planner: "flag.orch.planner",
+    worker: "flag.orch.worker",
+    preset: "flag.orch.preset",
+    reload: "flag.orch.reload",
+  },
+  mode: {
+    default: "flag.mode.default",
+    "accept-edits": "flag.mode.acceptEdits",
+    auto: "flag.mode.auto",
+    plan: "flag.mode.plan",
+    yolo: "flag.mode.yolo",
+  },
+  yolo: {
+    on: "flag.yolo.on",
+    off: "flag.yolo.off",
+    status: "flag.yolo.status",
+  },
+  lang: {
+    auto: "flag.lang.auto",
+    en: "flag.lang.en",
+    zh: "flag.lang.zh",
+  },
+};
+
+function getLocalizedFlags(key: string, locale: Locale): CommandFlagDef[] | undefined {
+  const base = COMMAND_FLAGS[key];
+  if (!base) return undefined;
+  const keyMap = FLAG_DETAIL_KEYS[key];
+  if (!keyMap) return base;
+  return base.map((f) => {
+    const msgKey = keyMap[f.flag];
+    return msgKey ? { ...f, detail: t(locale, msgKey) } : f;
+  });
+}
 
 export function sanitizeDescription(raw: string | undefined | null, maxLen = 96): string {
   if (!raw) return "";
@@ -229,20 +369,20 @@ export function sanitizeDescription(raw: string | undefined | null, maxLen = 96)
   return `${single.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
-function groupForCategory(cat: CommandCategory): string {
+function groupForCategory(cat: CommandCategory, locale: Locale): string {
   switch (cat) {
     case "session":
-      return "Session";
+      return t(locale, "group.session");
     case "antigravity":
-      return "Antigravity";
+      return t(locale, "group.antigravity");
     case "project":
-      return "Project Skills";
+      return t(locale, "group.project");
     case "ck":
-      return "ClaudeKit";
+      return t(locale, "group.ck");
     case "omp":
-      return "OMP Skills";
+      return t(locale, "group.omp");
     case "skill":
-      return "Skills";
+      return t(locale, "group.skill");
   }
 }
 
@@ -252,9 +392,21 @@ export class CommandRegistry {
   private acpCommands: AcpAvailableCommand[] = [];
   private localSkills: LocalSkillInfo[] = [];
   private recentNames: string[] = [];
+  private locale: Locale;
 
-  constructor(initialRecent: string[] = []) {
+  constructor(initialRecent: string[] = [], locale: Locale = "en") {
     this.recentNames = [...initialRecent];
+    this.locale = locale;
+    this.rebuild();
+  }
+
+  getLocale(): Locale {
+    return this.locale;
+  }
+
+  setLocale(locale: Locale): void {
+    if (this.locale === locale) return;
+    this.locale = locale;
     this.rebuild();
   }
 
@@ -310,32 +462,32 @@ export class CommandRegistry {
     return this.getByName(nameOrAlias)?.name;
   }
 
-  getFlagsForCommand(cmdName: string): CommandFlagDef[] {
+  getFlagsForCommand(cmdName: string, locale = this.locale): CommandFlagDef[] {
     const entry = this.getByName(cmdName);
-    if (entry?.flags) return entry.flags;
+    if (entry?.flags && locale === this.locale) return entry.flags;
     const key = (entry?.name ?? cmdName.replace(/^\//, "")).toLowerCase();
-    return COMMAND_FLAGS[key] ?? [];
+    return getLocalizedFlags(key, locale) ?? [];
   }
 
-  getInputHint(cmdName: string): string | undefined {
+  getInputHint(cmdName: string, locale = this.locale): string | undefined {
     const entry = this.getByName(cmdName);
     if (!entry) return undefined;
     if (entry.instant) return undefined;
-    const flags = this.getFlagsForCommand(entry.name);
+    const flags = this.getFlagsForCommand(entry.name, locale);
     if (flags.length > 0) {
       const preview = flags
         .slice(0, 4)
         .map((f) => f.flag)
         .join(" | ");
-      return `[${preview}${flags.length > 4 ? " | …" : ""}] <task>`;
+      return `[${preview}${flags.length > 4 ? " | …" : ""}] ${t(locale, "cmd.hint.task")}`;
     }
-    if (entry.name === "goal") return "<goal description>";
-    if (entry.name === "schedule") return "<cron or delay> <task>";
-    if (entry.name === "swarm" || entry.name === "teamwork") return "<task>";
-    if (entry.name === "plan") return "<feature or change>";
-    if (entry.name === "browser") return "<url or browser task>";
+    if (entry.name === "goal") return t(locale, "cmd.hint.goal");
+    if (entry.name === "schedule") return t(locale, "cmd.hint.schedule");
+    if (entry.name === "swarm" || entry.name === "teamwork") return t(locale, "cmd.hint.task");
+    if (entry.name === "plan") return t(locale, "cmd.hint.plan");
+    if (entry.name === "browser") return t(locale, "cmd.hint.browser");
     if (entry.category === "project" || entry.category === "ck" || entry.category === "omp" || entry.category === "skill") {
-      return "<args or prompt>";
+      return t(locale, "cmd.hint.args");
     }
     return undefined;
   }
@@ -356,19 +508,21 @@ export class CommandRegistry {
     // 1. Built-in agy-omp session commands
     for (const b of BUILTIN_COMMANDS) {
       const aliases = b.aliases ?? [];
+      const detailKey = BUILTIN_DETAIL_KEYS[b.name];
+      const detail = detailKey ? t(this.locale, detailKey) : b.detail;
       const entry: SlashCommandEntry = {
         name: b.name,
         label: `/${b.name}`,
-        description: sanitizeDescription(b.detail),
-        fullDescription: b.detail,
+        description: sanitizeDescription(detail),
+        fullDescription: detail,
         category: "session",
-        group: groupForCategory("session"),
+        group: groupForCategory("session", this.locale),
         icon: b.icon,
         instant: b.instant,
         isAcpNative: false,
         isBuiltin: true,
         aliases,
-        flags: COMMAND_FLAGS[b.name],
+        flags: getLocalizedFlags(b.name, this.locale),
         ...(b.shortcut ? { shortcut: b.shortcut } : {}),
       };
       this.register(entry);
@@ -433,14 +587,16 @@ export class CommandRegistry {
         description: sanitizeDescription(cmd.description),
         fullDescription: cmd.description,
         category,
-        group: groupForCategory(category),
+        group: groupForCategory(category, this.locale),
         icon,
         instant: INSTANT_AGY_COMMANDS.has(low),
         isAcpNative: true,
         isBuiltin: false,
         aliases,
         skillPath: localMatch?.skillPath,
-        flags: COMMAND_FLAGS[low] ?? (shortCk ? COMMAND_FLAGS[`ck:${shortCk}`] : undefined),
+        flags:
+          getLocalizedFlags(low, this.locale) ??
+          (shortCk ? getLocalizedFlags(`ck:${shortCk}`, this.locale) : undefined),
       };
       this.register(entry);
     }
@@ -452,13 +608,18 @@ export class CommandRegistry {
       if (this.entries.has(low) || this.aliasIndex.has(low)) continue;
 
       const category: CommandCategory = sk.source === "project" ? "project" : "omp";
+      const fallbackDesc = t(this.locale, "cmd.localSkillDesc", { source: sk.source });
+      const fallbackFullDesc = t(this.locale, "cmd.localSkillFullDesc", {
+        source: sk.source,
+        path: sk.skillPath,
+      });
       const entry: SlashCommandEntry = {
         name: sk.name,
         label: `/${sk.name}`,
-        description: sanitizeDescription(sk.description || `Local ${sk.source} skill`),
-        fullDescription: sk.description || `Local ${sk.source} skill (${sk.skillPath})`,
+        description: sanitizeDescription(sk.description || fallbackDesc),
+        fullDescription: sk.description || fallbackFullDesc,
         category,
-        group: groupForCategory(category),
+        group: groupForCategory(category, this.locale),
         icon: category === "project" ? "folder" : "bolt",
         instant: false,
         isAcpNative: false,

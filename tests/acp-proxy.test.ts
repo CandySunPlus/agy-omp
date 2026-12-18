@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  AgyAcpProxy,
   buildEnrichedConfigOptions,
   buildEnrichedLegacyModes,
   buildTernAvailableCommands,
@@ -8,6 +9,7 @@ import {
   ORCH_PRESET_CONFIG_ID,
   resolveCandidateModelName,
   rewritePromptBlocks,
+  type SessionTrack,
 } from "../src/acp-proxy.ts";
 import type { AcpConfigOption, AcpLegacyModel } from "../src/acp/types.ts";
 import { CommandRegistry } from "../src/commands/registry.ts";
@@ -208,5 +210,72 @@ describe("AgyAcpProxy helpers for Tern native ACP", () => {
 
     expect(resolveCandidateModelName("hydrogen high", legacyModels)).toBe("Gemini 4 Hydrogen (High)");
     expect(resolveCandidateModelName("carbon high", legacyModels)).toBe("Gemini 4 Carbon (High)");
+  });
+
+  test("tracks concurrent inFlightPrompts via ref-count and blocks reload until all resolve", async () => {
+    const proxy = new AgyAcpProxy();
+    const track: SessionTrack = {
+      clientSessionId: "c1",
+      upstreamSessionId: "u1",
+      cwd: "/tmp/proj",
+      hasTurns: false,
+      inFlightPrompts: 0,
+      rawConfigOptions: [],
+      legacyModels: [],
+      legacyModes: null,
+      currentModelValue: "gemini-4-neon",
+      currentModeValue: "default",
+      yoloMode: false,
+      lastNonYoloModeValue: "default",
+      registry: new CommandRegistry(),
+      rawAcpCommands: [],
+    };
+
+    const internal = proxy as unknown as {
+      sessionsByClient: Map<string, SessionTrack>;
+      requestUpstream: (method: string, params?: unknown) => Promise<unknown>;
+      sendToClient: (msg: Record<string, unknown>) => void;
+      handleSessionPrompt: (clientId: number, params: Record<string, unknown>) => Promise<void>;
+      reloadWorkerTransparently: (t: SessionTrack) => Promise<boolean>;
+    };
+    internal.sessionsByClient.set("c1", track);
+
+    const deferreds: Array<{ resolve: (v: unknown) => void }> = [];
+    const clientResponses: Array<Record<string, unknown>> = [];
+    internal.sendToClient = (msg) => {
+      clientResponses.push(msg);
+    };
+    internal.requestUpstream = (method) => {
+      if (method === "session/prompt") {
+        return new Promise((resolve) => {
+          deferreds.push({ resolve });
+        });
+      }
+      return Promise.resolve({});
+    };
+
+    const p1 = internal.handleSessionPrompt(1, {
+      sessionId: "c1",
+      prompt: [{ type: "text", text: "first" }],
+    });
+    const p2 = internal.handleSessionPrompt(2, {
+      sessionId: "c1",
+      prompt: [{ type: "text", text: "steer" }],
+    });
+
+    expect(track.inFlightPrompts).toBe(2);
+    expect(await internal.reloadWorkerTransparently(track)).toBe(false);
+
+    // P1 completes while P2 is still running -> still busy
+    deferreds[0]!.resolve({ stopReason: "end_turn" });
+    await p1;
+    expect(track.inFlightPrompts).toBe(1);
+    expect(await internal.reloadWorkerTransparently(track)).toBe(false);
+
+    // P2 completes -> idle again
+    deferreds[1]!.resolve({ stopReason: "end_turn" });
+    await p2;
+    expect(track.inFlightPrompts).toBe(0);
+    expect(clientResponses.map((m) => m.id)).toEqual([1, 2]);
   });
 });

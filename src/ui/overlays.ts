@@ -7,6 +7,7 @@ import type { AcpAvailableCommand, AcpPermissionOption, AcpUsageUpdate } from ".
 import { type AttachedImage, formatImageMeta, type PastedTextChip } from "../editor/clipboard.ts";
 import { fuzzyMatch } from "../editor/files.ts";
 import type { CompletionTrigger } from "../editor/state.ts";
+import { type Locale, localeFromSettings, t } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
 import {
   buildActionButton,
@@ -127,6 +128,7 @@ export type ModalPickerKind =
   | "model"
   | "mode"
   | "effort"
+  | "language"
   | "sessions"
   | "config"
   | "config-option"
@@ -218,6 +220,7 @@ export interface LayerContext {
   autocompleteStyle?: "bar" | "list";
   supportsButtonKind?: boolean;
   supportsButtonsKind?: boolean;
+  locale?: Locale;
 }
 
 export const COMPLETE_LIST_ID = "layer.complete.select.list";
@@ -274,31 +277,38 @@ export function computeInlineArgHint(
 export function buildLayerRegion(ctx: LayerContext): TspNode {
   const children: TspNode[] = [];
   const acStyle = ctx.autocompleteStyle ?? "list";
+  const locale =
+    ctx.locale ??
+    (ctx.prefsContext
+      ? localeFromSettings(ctx.prefsContext.settings, ctx.prefsContext.locale)
+      : "en");
 
   if (ctx.permission) {
     children.push(
       buildPermissionOverlay(
         ctx.permission,
+        locale,
         ctx.supportsButtonKind,
         ctx.supportsButtonsKind,
       ),
     );
   } else if (ctx.overlay.type === "prefs" && ctx.prefsContext) {
-    children.push(buildPrefsNode(ctx.overlay.state, ctx.prefsContext));
+    children.push(buildPrefsNode(ctx.overlay.state, { ...ctx.prefsContext, locale }));
   } else if (ctx.overlay.type === "context") {
-    children.push(buildContextOverlay(ctx.overlay.data));
+    children.push(buildContextOverlay(ctx.overlay.data, locale));
   } else if (ctx.overlay.type === "usage") {
-    children.push(buildUsageOverlay(ctx.overlay.data));
+    children.push(buildUsageOverlay(ctx.overlay.data, locale));
   } else if (ctx.overlay.type === "paste-preview") {
-    children.push(buildPastePreviewOverlay(ctx.overlay.data));
+    children.push(buildPastePreviewOverlay(ctx.overlay.data, locale));
   } else if (ctx.overlay.type === "image-preview") {
-    children.push(buildImagePreviewOverlay(ctx.overlay.data));
+    children.push(buildImagePreviewOverlay(ctx.overlay.data, locale));
   } else if (ctx.overlay.type === "picker") {
-    children.push(buildModalPicker(ctx.overlay.state));
+    children.push(buildModalPicker(ctx.overlay.state, locale));
   } else if (ctx.overlay.type === "help") {
     children.push(
       buildHelpOverlay(
         ctx.acpCommands ?? [],
+        locale,
         ctx.supportsButtonKind,
         ctx.supportsButtonsKind,
       ),
@@ -308,7 +318,7 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
     (ctx.completion.items.length > 0 ||
       (acStyle === "bar" && (ctx.completion.scopes?.length ?? 0) > 0))
   ) {
-    children.push(buildCompletionOverlay(ctx.completion, acStyle));
+    children.push(buildCompletionOverlay(ctx.completion, acStyle, locale));
   }
 
   return {
@@ -320,6 +330,7 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
 
 function buildPermissionOverlay(
   perm: PermissionOverlayData,
+  locale: Locale,
   supportsButtonKind?: boolean,
   supportsButtonsKind?: boolean,
 ): TspNode {
@@ -328,7 +339,7 @@ function buildPermissionOverlay(
       id: "layer.permission.body.question",
       k: "md",
       p: {
-        text: perm.title || "Allow tool execution?",
+        text: perm.title || t(locale, "approval.allowToolExecution"),
         key: "question",
         role: "omp.ask.question",
       },
@@ -368,11 +379,11 @@ function buildPermissionOverlay(
     buildActionButton({
       id: "layer.permission.foot.deny",
       key: "deny",
-      label: "Deny",
+      label: t(locale, "common.deny"),
       act: "perm-deny",
       keys: ["escape"],
       variant: "default",
-      title: "Deny  escape",
+      title: t(locale, "approval.denyTitle"),
       supportsButtonKind,
     }),
   ];
@@ -388,7 +399,7 @@ function buildPermissionOverlay(
         act: `perm-opt:${opt.optionId}`,
         keys: [numKey],
         variant: "default",
-        title: `${opt.name}  ${numKey}`,
+        title: t(locale, "approval.optTitle", { name: opt.name, key: numKey }),
         supportsButtonKind,
       }),
     );
@@ -404,7 +415,7 @@ function buildPermissionOverlay(
         keys: ["enter"],
         variant: "primary",
         tone: "accent",
-        title: `${primaryAllow.name}  enter`,
+        title: t(locale, "approval.optTitle", { name: primaryAllow.name, key: "enter" }),
         supportsButtonKind,
       }),
     );
@@ -421,7 +432,7 @@ function buildPermissionOverlay(
       "buttons",
       actionButtons,
       supportsButtonsKind,
-      "Permission choices",
+      t(locale, "approval.choicesLabel"),
       "toolbar",
     ),
   ];
@@ -493,6 +504,7 @@ function buildMarkedLabelSpans(
 function buildCompletionOverlay(
   comp: CompletionPopupState,
   style: "bar" | "list" = "list",
+  locale: Locale = "en",
 ): TspNode {
   const matched = comp.preFiltered
     ? comp.items.map((item) => ({ item, hits: item.hits ?? [] }))
@@ -511,10 +523,10 @@ function buildCompletionOverlay(
 
   const emptyText =
     comp.trigger.kind === "file"
-      ? "No files"
+      ? t(locale, "overlay.complete.emptyFiles")
       : comp.trigger.kind === "flag"
-        ? "No flags"
-        : "No commands";
+        ? t(locale, "overlay.complete.emptyFlags")
+        : t(locale, "overlay.complete.emptyCommands");
 
   if (style === "bar") {
     const hitsById: Record<string, Array<[number, number]>> = {};
@@ -524,7 +536,7 @@ function buildCompletionOverlay(
       }
       const isRecommendedFlag = comp.trigger.kind === "flag" && m.item.value === "recommended";
       const badges = isRecommendedFlag
-        ? [{ text: "recommended", tone: "accent" }]
+        ? [{ text: t(locale, "common.recommended"), tone: "accent" }]
         : m.item.badges;
       return {
         id: m.item.id,
@@ -568,17 +580,17 @@ function buildCompletionOverlay(
     const noun =
       comp.noun ??
       (comp.trigger.kind === "file"
-        ? "files"
+        ? t(locale, "overlay.complete.nounFiles")
         : comp.trigger.kind === "flag"
-          ? "flags"
-          : "commands");
+          ? t(locale, "overlay.complete.nounFlags")
+          : t(locale, "overlay.complete.nounCommands"));
 
     const placeholder =
       comp.trigger.kind === "file"
-        ? "Filter files…"
+        ? t(locale, "overlay.complete.placeholderFiles")
         : comp.trigger.kind === "flag"
-          ? "Filter flags…"
-          : "Filter commands & skills…";
+          ? t(locale, "overlay.complete.placeholderFlags")
+          : t(locale, "overlay.complete.placeholderCommands");
 
     return {
       id: "layer.complete",
@@ -623,7 +635,10 @@ function buildCompletionOverlay(
 
     const icon = m.item.icon ?? defaultIcon;
     const detailText =
-      m.item.detail || (m.item.group && m.item.group !== "Session" ? m.item.group : undefined);
+      m.item.detail ||
+      (m.item.group && m.item.group !== "Session" && m.item.group !== t(locale, "group.session")
+        ? m.item.group
+        : undefined);
     return {
       id: `${COMPLETE_ITEM_PREFIX}${m.item.id}`,
       k: "item",
@@ -729,7 +744,7 @@ export function filterPickerItems(state: ModalPickerState): PickerItemData[] {
   });
 }
 
-function buildModalPicker(state: ModalPickerState): TspNode {
+function buildModalPicker(state: ModalPickerState, locale: Locale): TspNode {
   const scopedItems = filterPickerItems(state);
   const matched = fuzzyMatch(
     scopedItems,
@@ -792,6 +807,7 @@ function buildModalPicker(state: ModalPickerState): TspNode {
   const isComposerAnchored =
     state.kind === "model" ||
     state.kind === "effort" ||
+    state.kind === "language" ||
     state.kind === "config-option" ||
     state.kind.startsWith("orchestrator-");
 
@@ -809,11 +825,13 @@ function buildModalPicker(state: ModalPickerState): TspNode {
           ? "gear"
           : state.kind === "effort"
             ? "brain"
-            : isSkills
-              ? "layers"
-              : isMode
-                ? "list"
-                : "sliders";
+            : state.kind === "language"
+              ? "globe"
+              : isSkills
+                ? "layers"
+                : isMode
+                  ? "list"
+                  : "sliders";
 
   const columns: PickerColumn[] = state.columns
     ? state.columns
@@ -829,29 +847,37 @@ function buildModalPicker(state: ModalPickerState): TspNode {
       ? []
       : isSessions
         ? [
-            { id: "use", keys: ["enter"], label: "Resume", primary: true },
+            { id: "use", keys: ["enter"], label: t(locale, "picker.action.resume"), primary: true },
             {
               id: "scope",
               keys: ["tab"],
-              label: state.allFolders ? "This folder" : "All folders",
+              label: state.allFolders
+                ? t(locale, "picker.action.thisFolder")
+                : t(locale, "picker.action.allFolders"),
             },
-            { end: true, id: "close", keys: ["esc"], label: "Close" },
+            { end: true, id: "close", keys: ["esc"], label: t(locale, "common.close") },
           ]
         : [
             {
               id: "use",
               keys: ["enter"],
-              label: isMode ? "Switch" : isConfig ? "Change" : isSkills ? "Insert" : "Select",
+              label: isMode
+                ? t(locale, "picker.action.switch")
+                : isConfig
+                  ? t(locale, "picker.action.change")
+                  : isSkills
+                    ? t(locale, "picker.action.insert")
+                    : t(locale, "picker.action.select"),
               primary: true,
             },
-            { end: true, id: "close", keys: ["esc"], label: "Close" },
+            { end: true, id: "close", keys: ["esc"], label: t(locale, "common.close") },
           ];
 
   const empty = isSessions
     ? state.allFolders
-      ? "No sessions found"
-      : "No sessions in this folder"
-    : `No ${state.noun}`;
+      ? t(locale, "picker.emptySessionsAll")
+      : t(locale, "picker.emptySessionsFolder")
+    : t(locale, "picker.empty", { noun: state.noun });
 
   const hasPreview = Boolean(state.previewMode && state.previewMode !== "none");
 
@@ -859,7 +885,7 @@ function buildModalPicker(state: ModalPickerState): TspNode {
     key,
     icon,
     noun: state.noun,
-    placeholder: `Search ${state.noun}…`,
+    placeholder: t(locale, "picker.searchPlaceholder", { noun: state.noun }),
     layout: isSessions ? "cards" : "rows",
     state: state.loading ? "loading" : state.error ? "error" : "ready",
     ...(state.error ? { message: state.error } : {}),
@@ -887,7 +913,7 @@ function buildModalPicker(state: ModalPickerState): TspNode {
     ...(state.kind === "model" && state.level
       ? {
           level: {
-            label: "Effort",
+            label: t(locale, "picker.level.effort"),
             icon: "brain",
             keys: ["left", "right"],
             steps: state.level.steps,
@@ -913,6 +939,7 @@ function buildUsageGroupCard(
   gIdx: number,
   isAct: boolean,
   now: number,
+  locale: Locale,
 ): TspNode {
   const cardChildren: TspNode[] = [];
   if (group.description) {
@@ -930,9 +957,16 @@ function buildUsageGroupCard(
   }
 
   group.buckets.forEach((b, bIdx) => {
-    const reset = formatResetCountdown(b.resetTime, now);
-    const resetText = reset ? `Resets in ${reset}` : "Full";
-    const winTitle = b.window === "5h" ? "Five Hour" : b.window === "weekly" ? "Weekly" : b.name;
+    const reset = formatResetCountdown(b.resetTime, now, locale);
+    const resetText = reset
+      ? t(locale, "usage.resetsInTitle", { time: reset })
+      : t(locale, "usage.full");
+    const winTitle =
+      b.window === "5h"
+        ? t(locale, "usage.window.5h")
+        : b.window === "weekly"
+          ? t(locale, "usage.window.weekly")
+          : b.name;
     cardChildren.push({
       id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}`,
       k: "col",
@@ -968,7 +1002,7 @@ function buildUsageGroupCard(
             role: "omp.usage.limits",
             style: "bar",
             value: b.usedFraction,
-            label: `${b.remainingPct}% left`,
+            label: t(locale, "usage.leftPct", { pct: b.remainingPct }),
             thresholds: { warn: 0.75, bad: 0.9 },
           },
         },
@@ -977,7 +1011,7 @@ function buildUsageGroupCard(
   });
 
   const headRuns: Array<{ t: string; s?: string }> = [{ t: group.name, s: "strong" }];
-  if (isAct) headRuns.push({ t: "  active", s: "accent" });
+  if (isAct) headRuns.push({ t: `  ${t(locale, "common.active")}`, s: "accent" });
 
   return {
     id: `layer.usage.body.group.${gIdx}`,
@@ -991,7 +1025,7 @@ function buildUsageGroupCard(
   };
 }
 
-function buildUsageOverlay(data: UsagePanelData): TspNode {
+function buildUsageOverlay(data: UsagePanelData, locale: Locale): TspNode {
   const snap = data.snapshot;
   const activeGroup = snap ? selectActiveQuotaGroup(snap, data.activeModelLabel) : null;
   const bodyChildren: TspNode[] = [];
@@ -1005,7 +1039,7 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
         {
           id: "layer.usage.body.loading.spin",
           k: "spinner",
-          p: { key: "spin", label: "Loading Antigravity quota…" },
+          p: { key: "spin", label: t(locale, "usage.loading") },
         },
       ],
     });
@@ -1016,7 +1050,7 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
       p: {
         key: "error",
         tone: "error",
-        title: "Could not load quota usage",
+        title: t(locale, "usage.errorTitle"),
         body: snap.error,
       },
     });
@@ -1031,8 +1065,8 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
           variant: "segmented",
           active: activeTab,
           items: [
-            { id: "overview", label: "Overview" },
-            { id: "groups", label: "Buckets", badge: String(snap.groups.length) },
+            { id: "overview", label: t(locale, "usage.tab.overview") },
+            { id: "groups", label: t(locale, "usage.tab.groups"), badge: String(snap.groups.length) },
           ],
         },
       });
@@ -1050,38 +1084,41 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
           ? `${formatCompact(Math.max(0, data.sessionUsage.used))} / ${formatCompact(data.sessionUsage.size)}`
           : data.activeModelLabel;
 
+      const reset5h = b5h ? formatResetCountdown(b5h.resetTime, data.now, locale) : "";
+      const resetWeekly = bWeekly ? formatResetCountdown(bWeekly.resetTime, data.now, locale) : "";
+
       const statItems: Array<{ label: string; value: string; sub?: string; tone?: string }> = [
         {
-          label: "5-Hour Left",
+          label: t(locale, "usage.stat.5h"),
           value: b5h ? `${b5h.remainingPct}%` : "—",
           ...(b5h
             ? {
-                sub: formatResetCountdown(b5h.resetTime, data.now)
-                  ? `resets in ${formatResetCountdown(b5h.resetTime, data.now)}`
-                  : "Full",
+                sub: reset5h
+                  ? t(locale, "usage.resetsInInline", { time: reset5h })
+                  : t(locale, "usage.full"),
                 ...(b5h.remainingPct <= 10 ? { tone: "error" } : b5h.remainingPct <= 25 ? { tone: "warning" } : {}),
               }
             : { sub: activeGroup?.name ?? "Antigravity" }),
         },
         {
-          label: "Weekly Left",
+          label: t(locale, "usage.stat.weekly"),
           value: bWeekly ? `${bWeekly.remainingPct}%` : "—",
           ...(bWeekly
             ? {
-                sub: formatResetCountdown(bWeekly.resetTime, data.now)
-                  ? `resets in ${formatResetCountdown(bWeekly.resetTime, data.now)}`
-                  : "Full",
+                sub: resetWeekly
+                  ? t(locale, "usage.resetsInInline", { time: resetWeekly })
+                  : t(locale, "usage.full"),
                 ...(bWeekly.remainingPct <= 10 ? { tone: "error" } : bWeekly.remainingPct <= 25 ? { tone: "warning" } : {}),
               }
             : { sub: activeGroup?.name ?? "Antigravity" }),
         },
         {
-          label: "Context Used",
+          label: t(locale, "usage.stat.contextUsed"),
           value: ctxUsed,
           sub: ctxSub,
         },
         {
-          label: "Turns",
+          label: t(locale, "usage.stat.turns"),
           value: String(data.turnCount),
           sub: activeGroup ? activeGroup.name : data.activeModelLabel,
         },
@@ -1097,7 +1134,12 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
         const series = snap.groups.flatMap((group) => {
           const shortGroup = group.name.split(/\s+/)[0] ?? group.name;
           return group.buckets.map((b) => {
-            const winShort = b.window === "5h" ? "5h" : b.window === "weekly" ? "wk" : b.name;
+            const winShort =
+              b.window === "5h"
+                ? t(locale, "usage.window.short.5h")
+                : b.window === "weekly"
+                  ? t(locale, "usage.window.short.weekly")
+                  : b.name;
             return {
               label: `${shortGroup} ${winShort}`,
               value: b.usedPct,
@@ -1106,7 +1148,12 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
                 : b.usedPct >= 75
                   ? { tone: "warning" }
                   : {}),
-              title: `${group.name} · ${b.name}: ${b.usedPct}% used (${b.remainingPct}% left)`,
+              title: t(locale, "usage.chart.tooltip", {
+                group: group.name,
+                bucket: b.name,
+                used: b.usedPct,
+                rem: b.remainingPct,
+              }),
             };
           });
         });
@@ -1121,11 +1168,11 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
               min: 0,
               max: 100,
               marks: [
-                { value: 75, tone: "warning", title: "75% warning" },
-                { value: 90, tone: "error", title: "90% critical" },
+                { value: 75, tone: "warning", title: t(locale, "usage.chart.warn75") },
+                { value: 90, tone: "error", title: t(locale, "usage.chart.crit90") },
               ],
               series,
-              summary: "Used quota % by window",
+              summary: t(locale, "usage.chart.summary"),
             },
           });
         }
@@ -1135,13 +1182,13 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
         bodyChildren.push({
           id: "layer.usage.body.rule",
           k: "rule",
-          p: { key: "rule", label: "Quota groups" },
+          p: { key: "rule", label: t(locale, "usage.rule.groups") },
         });
       }
 
       snap.groups.forEach((group, gIdx) => {
         const isAct = activeGroup?.name === group.name;
-        bodyChildren.push(buildUsageGroupCard(group, gIdx, isAct, data.now));
+        bodyChildren.push(buildUsageGroupCard(group, gIdx, isAct, data.now, locale));
       });
     } else {
       snap.groups.forEach((group, gIdx) => {
@@ -1153,7 +1200,7 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
           });
         }
         const isAct = activeGroup?.name === group.name;
-        bodyChildren.push(buildUsageGroupCard(group, gIdx, isAct, data.now));
+        bodyChildren.push(buildUsageGroupCard(group, gIdx, isAct, data.now, locale));
       });
     }
 
@@ -1164,7 +1211,9 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
       p: {
         key: "meta",
         role: "omp.usage.footnote",
-        text: data.loading ? "Refreshing…" : `Updated ${updatedStr}`,
+        text: data.loading
+          ? t(locale, "usage.refreshing")
+          : t(locale, "usage.updatedAt", { time: updatedStr }),
         tone: "muted",
         size: "xs",
       },
@@ -1175,23 +1224,23 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
     buildActionButton({
       id: "layer.usage.foot.refresh",
       key: "refresh",
-      label: "Refresh",
+      label: t(locale, "common.refresh"),
       act: "refresh-usage",
       keys: ["r"],
       icon: "refresh",
       variant: "default",
-      title: "Refresh quota  R",
+      title: t(locale, "usage.refreshTitle"),
       supportsButtonKind: data.supportsButtonKind,
     }),
     buildActionButton({
       id: "layer.usage.foot.close",
       key: "close",
-      label: "Close",
+      label: t(locale, "common.close"),
       act: "close-overlay",
       keys: ["escape"],
       variant: "primary",
       tone: "accent",
-      title: "Close  escape",
+      title: t(locale, "picker.action.closeTitle"),
       supportsButtonKind: data.supportsButtonKind,
     }),
   ];
@@ -1207,7 +1256,7 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
       "buttons",
       footButtons,
       data.supportsButtonsKind,
-      "Usage actions",
+      t(locale, "usage.actionsLabel"),
       "toolbar",
     ),
   ];
@@ -1222,7 +1271,7 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
       size: "md",
       modal: true,
       lightDismiss: true,
-      head: "Quota & Usage",
+      head: t(locale, "usage.head"),
       foot: "layer.usage.foot",
     },
     c: [
@@ -1304,7 +1353,7 @@ export function buildFileTreeNodes(paths: readonly string[]): FileTreeNode[] {
   return toNodes(root, "");
 }
 
-function buildContextOverlay(data: ContextPanelData): TspNode {
+function buildContextOverlay(data: ContextPanelData, locale: Locale): TspNode {
   const used = data.usage ? Math.max(0, data.usage.used) : 0;
   const size = data.usage ? Math.max(0, data.usage.size) : 0;
   const ratio = size > 0 ? Math.min(1, used / size) : 0;
@@ -1312,25 +1361,32 @@ function buildContextOverlay(data: ContextPanelData): TspNode {
 
   const statItems: Array<{ label: string; value: string; sub?: string; tone?: string }> = [
     {
-      label: "Context Used",
+      label: t(locale, "context.stat.used"),
       value: size > 0 ? formatCompact(used) : "—",
-      ...(size > 0 ? { sub: `of ${formatCompact(size)} tokens` } : { sub: "Waiting for usage" }),
+      ...(size > 0
+        ? { sub: t(locale, "context.stat.usedSub", { size: formatCompact(size) }) }
+        : { sub: t(locale, "context.stat.waiting") }),
     },
     {
-      label: "Window",
+      label: t(locale, "context.stat.window"),
       value: size > 0 ? formatCompact(size) : "—",
       sub: data.modelLabel,
     },
     {
-      label: "Usage %",
+      label: t(locale, "context.stat.usagePct"),
       value: size > 0 ? `${pct}%` : "—",
       ...(pct >= 85 ? { tone: "error" } : pct >= 60 ? { tone: "warning" } : {}),
-      sub: data.effortLabel ? `Effort: ${data.effortLabel}` : data.modeLabel,
+      sub: data.effortLabel
+        ? t(locale, "context.stat.effortSub", { effort: data.effortLabel })
+        : data.modeLabel,
     },
     {
-      label: "Turns",
+      label: t(locale, "context.stat.turns"),
       value: String(data.turnCount),
-      sub: `${data.toolCount} tools · ${data.skillCount} skills`,
+      sub: t(locale, "context.stat.turnsSub", {
+        tools: data.toolCount,
+        skills: data.skillCount,
+      }),
     },
   ];
 
@@ -1365,7 +1421,7 @@ function buildContextOverlay(data: ContextPanelData): TspNode {
       p: {
         key: "progress",
         value: null,
-        label: "Waiting for token telemetry…",
+        label: t(locale, "context.waitingTelemetry"),
       },
     });
   }
@@ -1376,22 +1432,28 @@ function buildContextOverlay(data: ContextPanelData): TspNode {
       k: "rule",
       p: {
         key: "rule",
-        label: "Session details",
+        label: t(locale, "context.rule.details"),
       },
     });
   }
 
   const kvItems: Array<{ k: string; v: string }> = [
-    { k: "Model", v: data.modelLabel },
-    ...(data.effortLabel ? [{ k: "Effort", v: data.effortLabel }] : []),
-    { k: "Mode", v: data.modeLabel },
+    { k: t(locale, "context.kv.model"), v: data.modelLabel },
+    ...(data.effortLabel ? [{ k: t(locale, "context.kv.effort"), v: data.effortLabel }] : []),
+    { k: t(locale, "context.kv.mode"), v: data.modeLabel },
     ...(data.isOrchestrator
-      ? [{ k: "Orchestrator", v: data.orchestratorSummary }]
+      ? [{ k: t(locale, "context.kv.orchestrator"), v: data.orchestratorSummary }]
       : []),
-    { k: "Session ID", v: data.sessionId ?? "Connecting…" },
-    { k: "Workspace", v: data.cwd },
-    { k: "Skills", v: `${data.skillCount} loaded` },
-    { k: "Tools", v: `${data.toolCount} calls this session` },
+    { k: t(locale, "context.kv.sessionId"), v: data.sessionId ?? t(locale, "common.connecting") },
+    { k: t(locale, "context.kv.workspace"), v: data.cwd },
+    {
+      k: t(locale, "context.kv.skills"),
+      v: t(locale, "context.kv.skillsVal", { count: data.skillCount }),
+    },
+    {
+      k: t(locale, "context.kv.tools"),
+      v: t(locale, "context.kv.toolsVal", { count: data.toolCount }),
+    },
   ];
 
   bodyChildren.push({
@@ -1411,7 +1473,7 @@ function buildContextOverlay(data: ContextPanelData): TspNode {
         k: "section",
         p: {
           key: "files",
-          head: `Session files (${data.touchedFiles.length})`,
+          head: t(locale, "context.filesHead", { count: data.touchedFiles.length }),
           collapsible: true,
           collapsed: false,
         },
@@ -1433,23 +1495,23 @@ function buildContextOverlay(data: ContextPanelData): TspNode {
     buildActionButton({
       id: "layer.context.foot.settings",
       key: "settings",
-      label: "Settings",
+      label: t(locale, "common.settings"),
       act: "open-settings",
       keys: ["s"],
       icon: "gear",
       variant: "default",
-      title: "Open Settings  S",
+      title: t(locale, "context.btn.settingsTitle"),
       supportsButtonKind: data.supportsButtonKind,
     }),
     buildActionButton({
       id: "layer.context.foot.close",
       key: "close",
-      label: "Close",
+      label: t(locale, "common.close"),
       act: "close-overlay",
       keys: ["escape"],
       variant: "primary",
       tone: "accent",
-      title: "Close  escape",
+      title: t(locale, "context.btn.closeTitle"),
       supportsButtonKind: data.supportsButtonKind,
     }),
   ];
@@ -1465,7 +1527,7 @@ function buildContextOverlay(data: ContextPanelData): TspNode {
       "buttons",
       footButtons,
       data.supportsButtonsKind,
-      "Context actions",
+      t(locale, "context.actionsLabel"),
       "toolbar",
     ),
   ];
@@ -1480,7 +1542,7 @@ function buildContextOverlay(data: ContextPanelData): TspNode {
       size: "md",
       modal: true,
       lightDismiss: true,
-      head: "Context & Session",
+      head: t(locale, "context.head"),
       foot: "layer.context.foot",
     },
     c: [
@@ -1500,10 +1562,12 @@ function buildContextOverlay(data: ContextPanelData): TspNode {
   };
 }
 
-function buildPastePreviewOverlay(data: PastePreviewData): TspNode {
+function buildPastePreviewOverlay(data: PastePreviewData, locale: Locale): TspNode {
   const { paste, supportsDocKind } = data;
   const countLabel =
-    paste.lineCount > 1 ? `+${paste.lineCount} lines` : `${paste.charCount} chars`;
+    paste.lineCount > 1
+      ? t(locale, "composer.pasteLines", { count: paste.lineCount })
+      : t(locale, "composer.pasteChars", { count: paste.charCount });
   const trimmed = paste.content.trim();
   let isJson = false;
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
@@ -1524,7 +1588,7 @@ function buildPastePreviewOverlay(data: PastePreviewData): TspNode {
           max: { w: "80ch" },
           text: paste.content,
           edit: true,
-          title: "Double-click to edit",
+          title: t(locale, "overlay.pastePreview.editHint"),
         },
       }
     : {
@@ -1542,22 +1606,22 @@ function buildPastePreviewOverlay(data: PastePreviewData): TspNode {
     buildActionButton({
       id: "layer.chipPreview.foot.remove",
       key: "remove",
-      label: "Remove",
+      label: t(locale, "common.remove"),
       act: `remove-paste=${paste.n}`,
       variant: "danger",
       tone: "error",
-      title: "Remove pasted text",
+      title: t(locale, "composer.pasteRemoveTitle"),
       supportsButtonKind: data.supportsButtonKind,
     }),
     buildActionButton({
       id: "layer.chipPreview.foot.close",
       key: "close",
-      label: "Close",
+      label: t(locale, "common.close"),
       act: "close-overlay",
       keys: ["escape"],
       variant: "primary",
       tone: "accent",
-      title: "Close  escape",
+      title: t(locale, "context.btn.closeTitle"),
       supportsButtonKind: data.supportsButtonKind,
     }),
   ];
@@ -1573,7 +1637,7 @@ function buildPastePreviewOverlay(data: PastePreviewData): TspNode {
         "buttons",
         footButtons,
         data.supportsButtonsKind,
-        "Paste preview actions",
+        t(locale, "overlay.pastePreview.actionsLabel"),
         "toolbar",
       ),
     ],
@@ -1589,7 +1653,7 @@ function buildPastePreviewOverlay(data: PastePreviewData): TspNode {
       size: "md",
       modal: true,
       lightDismiss: true,
-      head: `Paste #${paste.n}`,
+      head: t(locale, "composer.pasteChipTitle", { n: paste.n }),
       meta: countLabel,
       actions: { outside: "close-overlay" },
       foot: "layer.chipPreview.foot",
@@ -1598,28 +1662,28 @@ function buildPastePreviewOverlay(data: PastePreviewData): TspNode {
   };
 }
 
-function buildImagePreviewOverlay(data: ImagePreviewData): TspNode {
+function buildImagePreviewOverlay(data: ImagePreviewData, locale: Locale): TspNode {
   const { image, supportsAnnotate } = data;
   const footButtons = [
     buildActionButton({
       id: "layer.chipPreview.foot.remove",
       key: "remove",
-      label: "Remove",
+      label: t(locale, "common.remove"),
       act: `remove-image=${image.id}`,
       variant: "danger",
       tone: "error",
-      title: "Remove attached image",
+      title: t(locale, "overlay.imagePreview.removeTitle"),
       supportsButtonKind: data.supportsButtonKind,
     }),
     buildActionButton({
       id: "layer.chipPreview.foot.close",
       key: "close",
-      label: "Close",
+      label: t(locale, "common.close"),
       act: "close-overlay",
       keys: ["escape"],
       variant: "primary",
       tone: "accent",
-      title: "Close  escape",
+      title: t(locale, "picker.action.closeTitle"),
       supportsButtonKind: data.supportsButtonKind,
     }),
   ];
@@ -1631,7 +1695,7 @@ function buildImagePreviewOverlay(data: ImagePreviewData): TspNode {
       k: "text",
       p: {
         key: "hint",
-        spans: [{ t: "Click image to annotate", s: "muted" }],
+        spans: [{ t: t(locale, "overlay.imagePreview.clickToAnnotate"), s: "muted" }],
         wrap: "none",
       },
     });
@@ -1647,7 +1711,7 @@ function buildImagePreviewOverlay(data: ImagePreviewData): TspNode {
       "buttons",
       footButtons,
       data.supportsButtonsKind,
-      "Image preview actions",
+      t(locale, "overlay.imagePreview.actionsLabel"),
       "toolbar",
     ),
   );
@@ -1679,7 +1743,10 @@ function buildImagePreviewOverlay(data: ImagePreviewData): TspNode {
           ...(image.height ? { h: image.height } : {}),
           max: { w: "80ch", h: "24lines" },
           ...(supportsAnnotate
-            ? { actions: { click: "annotate" }, title: "Click image to annotate" }
+            ? {
+                actions: { click: "annotate" },
+                title: t(locale, "overlay.imagePreview.clickToAnnotate"),
+              }
             : {}),
         },
       },
@@ -1695,35 +1762,31 @@ function buildImagePreviewOverlay(data: ImagePreviewData): TspNode {
 
 function buildHelpOverlay(
   acpCommands: AcpAvailableCommand[],
+  locale: Locale,
   supportsButtonKind?: boolean,
   supportsButtonsKind?: boolean,
 ): TspNode {
   const editingRows = [
-    hotkeyRow("0", [{ s: "key", t: "enter" }], "Send message"),
+    hotkeyRow("0", [{ s: "key", t: "enter" }], t(locale, "help.edit.send")),
     hotkeyRow(
       "1",
-      [{ s: "key", t: "ctrl+enter" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+q" }],
-      "Send after the turn instead of interrupting it",
+      [{ s: "key", t: "alt+enter" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+enter" }],
+      t(locale, "help.edit.altSubmit"),
     ),
-    hotkeyRow(
-      "2",
-      [
-        { s: "key", t: "shift+enter" },
-        { s: "dim", t: " " },
-        { s: "key", t: "alt+enter" },
-        { s: "dim", t: " " },
-        { s: "key", t: "ctrl+j" },
-      ],
-      "New line",
-    ),
+    hotkeyRow("2", [{ s: "key", t: "ctrl+q" }], t(locale, "help.edit.queue")),
     hotkeyRow(
       "3",
-      [{ s: "key", t: "up" }, { s: "dim", t: " " }, { s: "key", t: "down" }],
-      "Move between lines / browse history",
+      [{ s: "key", t: "shift+enter" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+j" }],
+      t(locale, "help.edit.newline"),
     ),
-    hotkeyRow("4", [{ s: "key", t: "tab" }], "Accept the completion"),
     hotkeyRow(
-      "5",
+      "4",
+      [{ s: "key", t: "up" }, { s: "dim", t: " " }, { s: "key", t: "down" }],
+      t(locale, "help.edit.linesHistory"),
+    ),
+    hotkeyRow("5", [{ s: "key", t: "tab" }], t(locale, "help.edit.accept")),
+    hotkeyRow(
+      "6",
       [
         { s: "key", t: "alt+left" },
         { s: "dim", t: " " },
@@ -1733,101 +1796,110 @@ function buildHelpOverlay(
         { s: "dim", t: " " },
         { s: "key", t: "alt+f" },
       ],
-      "Move by word",
-    ),
-    hotkeyRow(
-      "6",
-      [{ s: "key", t: "ctrl+a" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+e" }],
-      "Start / end of line",
+      t(locale, "help.edit.wordMove"),
     ),
     hotkeyRow(
       "7",
-      [{ s: "key", t: "ctrl+w" }, { s: "dim", t: " " }, { s: "key", t: "alt+backspace" }],
-      "Delete word backwards",
+      [{ s: "key", t: "ctrl+a" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+e" }],
+      t(locale, "help.edit.lineEdges"),
     ),
-    hotkeyRow("8", [{ s: "key", t: "ctrl+u" }], "Delete to start of line"),
-    hotkeyRow("9", [{ s: "key", t: "alt+d" }], "Delete word forward"),
-    hotkeyRow("10", [{ s: "key", t: "ctrl+k" }], "Delete to end of line (or browse skills at end)"),
-    hotkeyRow("11", [{ s: "key", t: "ctrl+y" }], "Paste the last deleted text"),
     hotkeyRow(
-      "12",
-      [{ s: "key", t: "ctrl+z" }, { s: "dim", t: " " }, { s: "key", t: "shift+ctrl+z" }],
-      "Undo / redo",
+      "8",
+      [{ s: "key", t: "ctrl+w" }, { s: "dim", t: " " }, { s: "key", t: "alt+backspace" }],
+      t(locale, "help.edit.delWordBack"),
     ),
+    hotkeyRow("9", [{ s: "key", t: "ctrl+u" }], t(locale, "help.edit.delLineStart")),
+    hotkeyRow("10", [{ s: "key", t: "alt+d" }], t(locale, "help.edit.delWordFwd")),
+    hotkeyRow("11", [{ s: "key", t: "ctrl+k" }], t(locale, "help.edit.delLineEnd")),
+    hotkeyRow("12", [{ s: "key", t: "ctrl+y" }], t(locale, "help.edit.yank")),
     hotkeyRow(
       "13",
-      [{ s: "key", t: "ctrl+v" }, { s: "dim", t: " " }, { s: "key", t: "alt+v" }],
-      "Paste image, file, or clipboard text",
+      [{ s: "key", t: "ctrl+z" }, { s: "dim", t: " " }, { s: "key", t: "shift+ctrl+z" }],
+      t(locale, "help.edit.undoRedo"),
     ),
     hotkeyRow(
       "14",
-      [{ s: "key", t: "ctrl+shift+v" }, { s: "dim", t: " " }, { s: "key", t: "alt+shift+v" }],
-      "Paste raw text without collapsing",
+      [{ s: "key", t: "ctrl+v" }, { s: "dim", t: " " }, { s: "key", t: "alt+v" }],
+      t(locale, "help.edit.paste"),
     ),
     hotkeyRow(
       "15",
+      [{ s: "key", t: "ctrl+shift+v" }, { s: "dim", t: " " }, { s: "key", t: "alt+shift+v" }],
+      t(locale, "help.edit.pasteRaw"),
+    ),
+    hotkeyRow(
+      "16",
       [{ s: "key", t: "backspace" }],
-      "Remove last attached image (empty prompt)",
+      t(locale, "help.edit.removeImage"),
     ),
   ];
 
   const controlRows = [
-    hotkeyRow("0", [{ s: "key", t: "escape" }], "Close completion / stop the turn"),
-    hotkeyRow("1", [{ s: "key", t: "escape" }], "Clear the draft (twice)"),
-    hotkeyRow("2", [{ s: "key", t: "alt+m" }], "Switch mode"),
+    hotkeyRow("0", [{ s: "key", t: "escape" }], t(locale, "help.ctrl.escClose")),
+    hotkeyRow("1", [{ s: "key", t: "escape" }], t(locale, "help.ctrl.escClear")),
+    hotkeyRow("2", [{ s: "key", t: "alt+m" }], t(locale, "help.ctrl.mode")),
     hotkeyRow(
       "3",
       [{ s: "key", t: "alt+p" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+m" }],
-      "Switch model",
+      t(locale, "help.ctrl.model"),
     ),
     hotkeyRow(
       "4",
       [{ s: "key", t: "shift+tab" }, { s: "dim", t: " " }, { s: "key", t: "alt+t" }],
-      "Change thinking level",
+      t(locale, "help.ctrl.effort"),
     ),
-    hotkeyRow("5", [{ s: "key", t: "alt+o" }], "Configure Orchestrator Planner & Worker"),
+    hotkeyRow("5", [{ s: "key", t: "alt+o" }], t(locale, "help.ctrl.orch")),
     hotkeyRow(
       "6",
       [{ s: "key", t: "alt+s" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+k" }],
-      "Browse & invoke skills",
+      t(locale, "help.ctrl.skills"),
     ),
-    hotkeyRow("7", [{ s: "key", t: "ctrl+o" }], "Show / hide every tool's output"),
-    hotkeyRow("8", [{ s: "key", t: "ctrl+t" }], "Show / hide the to-do list"),
-    hotkeyRow("9", [{ s: "key", t: "alt+up" }], "Edit the last queued prompt"),
-    hotkeyRow("10", [{ s: "key", t: "alt+i" }], "Inspect Context & Session panel"),
-    hotkeyRow("11", [{ s: "key", t: "alt+u" }], "Show Antigravity 5h & weekly quota usage"),
-    hotkeyRow("12", [{ s: "key", t: "?" }], "Show these shortcuts (empty prompt)"),
-    hotkeyRow("13", [{ s: "key", t: "ctrl+c" }], "Clear the draft / stop / exit (twice)"),
-    hotkeyRow("14", [{ s: "key", t: "ctrl+d" }], "Exit (empty prompt)"),
+    hotkeyRow("7", [{ s: "key", t: "ctrl+o" }], t(locale, "help.ctrl.tools")),
+    hotkeyRow("8", [{ s: "key", t: "ctrl+t" }], t(locale, "help.ctrl.todo")),
+    hotkeyRow(
+      "9",
+      [{ s: "key", t: "alt+up" }, { s: "dim", t: " " }, { s: "key", t: "shift+up" }],
+      t(locale, "help.ctrl.editQueued"),
+    ),
+    hotkeyRow("10", [{ s: "key", t: "alt+i" }], t(locale, "help.ctrl.context")),
+    hotkeyRow("11", [{ s: "key", t: "alt+u" }], t(locale, "help.ctrl.usage")),
+    hotkeyRow("12", [{ s: "key", t: "?" }], t(locale, "help.ctrl.help")),
+    hotkeyRow("13", [{ s: "key", t: "ctrl+c" }], t(locale, "help.ctrl.ctrlC")),
+    hotkeyRow("14", [{ s: "key", t: "ctrl+d" }], t(locale, "help.ctrl.ctrlD")),
     hotkeyRow(
       "15",
       [{ s: "key", t: "pgup" }, { s: "dim", t: " " }, { s: "key", t: "pgdn" }],
-      "Scroll transcript",
+      t(locale, "help.ctrl.scroll"),
     ),
   ];
 
   const sessionCmdRows = [
-    cmdRow("0", "/model", "Choose the model"),
-    cmdRow("1", "/orchestrator", "Configure Orchestrator Planner & Worker"),
-    cmdRow("2", "/skills", "Browse & invoke skills (/skill:<name>, --flags)"),
-    cmdRow("3", "/mode", "Choose the mode"),
-    cmdRow("4", "/effort", "Change thinking level"),
-    cmdRow("5", "/usage", "Show 5-hour & weekly account quota usage"),
-    cmdRow("6", "/context", "Inspect context window, model & session info"),
-    cmdRow("7", "/config", "Change the agent's settings"),
-    cmdRow("8", "/sessions", "Open an earlier session (/resume)"),
-    cmdRow("9", "/new", "Start a new session"),
-    cmdRow("10", "/fork", "Fork this chat into a new session"),
-    cmdRow("11", "/copy", "Copy the last answer"),
-    cmdRow("12", "/clear", "Clear visible transcript"),
-    cmdRow("13", "/help", "Keys and commands"),
-    cmdRow("14", "/quit", "Leave the chat"),
+    cmdRow("0", "/model", t(locale, "help.cmd.model")),
+    cmdRow("1", "/orchestrator", t(locale, "help.cmd.orchestrator")),
+    cmdRow("2", "/skills", t(locale, "help.cmd.skills")),
+    cmdRow("3", "/mode", t(locale, "help.cmd.mode")),
+    cmdRow("4", "/effort", t(locale, "help.cmd.effort")),
+    cmdRow("5", "/usage", t(locale, "help.cmd.usage")),
+    cmdRow("6", "/context", t(locale, "help.cmd.context")),
+    cmdRow("7", "/config", t(locale, "help.cmd.config")),
+    cmdRow("8", "/lang", t(locale, "help.cmd.lang")),
+    cmdRow("9", "/sessions", t(locale, "help.cmd.sessions")),
+    cmdRow("10", "/new", t(locale, "help.cmd.new")),
+    cmdRow("11", "/fork", t(locale, "help.cmd.fork")),
+    cmdRow("12", "/copy", t(locale, "help.cmd.copy")),
+    cmdRow("13", "/clear", t(locale, "help.cmd.clear")),
+    cmdRow("14", "/help", t(locale, "help.cmd.help")),
+    cmdRow("15", "/quit", t(locale, "help.cmd.quit")),
   ];
 
+  const keyCol = t(locale, "help.col.key");
+  const cmdCol = t(locale, "help.col.command");
+  const actionCol = t(locale, "help.col.action");
+
   const groups: TspNode[] = [
-    hotkeyGroup("keys-Editing", "Editing", "Key", editingRows),
-    hotkeyGroup("keys-Control", "Control", "Key", controlRows),
-    hotkeyGroup("cmd-Session", "Session", "Command", sessionCmdRows),
+    hotkeyGroup("keys-Editing", t(locale, "help.group.editing"), keyCol, actionCol, editingRows),
+    hotkeyGroup("keys-Control", t(locale, "help.group.control"), keyCol, actionCol, controlRows),
+    hotkeyGroup("cmd-Session", t(locale, "help.group.session"), cmdCol, actionCol, sessionCmdRows),
   ];
 
   const seenAcp = new Set<string>();
@@ -1851,7 +1923,9 @@ function buildHelpOverlay(
   }
 
   if (agyCmdRows.length > 0) {
-    groups.push(hotkeyGroup("cmd-Antigravity", "Antigravity", "Command", agyCmdRows));
+    groups.push(
+      hotkeyGroup("cmd-Antigravity", t(locale, "help.group.antigravity"), cmdCol, actionCol, agyCmdRows),
+    );
   }
 
   groups.push({
@@ -1876,16 +1950,16 @@ function buildHelpOverlay(
           buildActionButton({
             id: "layer.help.body.actions.close",
             key: "close",
-            label: "Close",
+            label: t(locale, "common.close"),
             act: "close-overlay",
             keys: ["escape"],
             variant: "default",
-            title: "Close  escape",
+            title: t(locale, "picker.action.closeTitle"),
             supportsButtonKind,
           }),
         ],
         supportsButtonsKind,
-        "Help actions",
+        t(locale, "help.actionsLabel"),
         "toolbar",
       ),
     ],
@@ -1896,7 +1970,7 @@ function buildHelpOverlay(
     k: "overlay",
     p: {
       anchor: "center",
-      head: "Commands and shortcuts",
+      head: t(locale, "help.head"),
       size: "lg",
       modal: true,
       lightDismiss: true,
@@ -1918,6 +1992,7 @@ function hotkeyGroup(
   key: string,
   head: string,
   colHead: string,
+  actionHead: string,
   rows: Array<{ id: string; cells: Record<string, unknown> }>,
 ): TspNode {
   const secId = `layer.help.body.${key}`;
@@ -1938,7 +2013,7 @@ function hotkeyGroup(
           role: "omp.hotkeys.table",
           cols: [
             { head: colHead, id: "keys" },
-            { grow: 1, head: "Action", id: "action" },
+            { grow: 1, head: actionHead, id: "action" },
           ],
           rows,
         },
