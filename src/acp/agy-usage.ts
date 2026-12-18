@@ -364,14 +364,25 @@ export async function fetchAgyUsage(opts?: {
   binary?: string;
   timeoutMs?: number;
   locale?: Locale;
+  signal?: AbortSignal;
 }): Promise<AgyQuotaSnapshot> {
   const bin = opts?.binary ?? "agy";
   const timeoutMs = opts?.timeoutMs ?? 12_000;
   const locale = opts?.locale ?? "en";
+  const signal = opts?.signal;
   const fetchedAt = Date.now();
+
+  if (signal?.aborted) {
+    return {
+      fetchedAt,
+      groups: [],
+      error: "Aborted",
+    };
+  }
 
   let proc: ReturnType<typeof Bun.spawn> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let onAbort: (() => void) | null = null;
 
   try {
     proc = Bun.spawn([bin, "usage", "--json"], {
@@ -394,7 +405,35 @@ export async function fetchAgyUsage(opts?: {
       return { stdout, stderr, exitCode };
     })();
 
-    const raced = await Promise.race([resultPromise, timeoutPromise]);
+    const racers: Array<
+      Promise<"timeout" | "aborted" | { stdout: string; stderr: string; exitCode: number }>
+    > = [resultPromise, timeoutPromise];
+
+    if (signal) {
+      const abortPromise = new Promise<"aborted">((resolve) => {
+        onAbort = () => resolve("aborted");
+        if (signal.aborted) {
+          resolve("aborted");
+        } else {
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+      });
+      racers.push(abortPromise);
+    }
+
+    const raced = await Promise.race(racers);
+    if (raced === "aborted") {
+      try {
+        proc.kill();
+      } catch {
+        // ignore
+      }
+      return {
+        fetchedAt,
+        groups: [],
+        error: "Aborted",
+      };
+    }
     if (raced === "timeout") {
       try {
         proc.kill();
@@ -430,5 +469,8 @@ export async function fetchAgyUsage(opts?: {
     };
   } finally {
     if (timer) clearTimeout(timer);
+    if (signal && onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
   }
 }

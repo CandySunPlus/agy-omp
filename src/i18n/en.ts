@@ -194,7 +194,7 @@ export const en = {
   "prefs.row.useToasts.hint": "Show floating glass toasts for copy, session, and clipboard notices",
   "prefs.section.metrics": "Meters & Telemetry",
   "prefs.row.showUsage.label": "Context window meter",
-  "prefs.row.showUsage.hint": "Display token usage bar along the composer top edge",
+  "prefs.row.showUsage.hint": "Display context meter along composer top edge and live quota in composer bar",
   "prefs.row.showRate.label": "Live token rate",
   "prefs.row.showRate.hint": "Display streaming tok/s segment in the composer bar",
   "prefs.section.composerBar": "Composer Bar & Popups",

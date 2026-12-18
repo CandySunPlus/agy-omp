@@ -541,24 +541,6 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       },
     });
   }
-  if (ctx.settings.showUsage && ctx.quota && ctx.quota.groups.length > 0) {
-    const seg = formatQuotaSummarySeg(ctx.quota, ctx.modelLabel, ctx.now, locale);
-    if (seg) {
-      extraSegs.push({
-        id: "dock.composer.bar.extras.quota",
-        k: "seg",
-        p: {
-          icon: "gauge",
-          role: "omp.composer.usage",
-          text: seg.text,
-          ...(seg.tone ? { tone: seg.tone } : {}),
-          priority: 18,
-          title: seg.tooltip,
-          actions: { click: "open-usage" },
-        },
-      });
-    }
-  }
   if (ctx.busy) {
     extraSegs.push({
       id: "dock.composer.bar.extras.delivery",
@@ -619,6 +601,27 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     },
     ...(extraSegs.length > 0 ? { c: extraSegs } : {}),
   });
+
+  // Direct `omp.composer.usage` readout pinned before Send/Stop (matches OMP native slot;
+  // stays visible instead of being pruned by `<status>` responsive overflow)
+  if (ctx.settings.showUsage && ctx.quota && ctx.quota.groups.length > 0) {
+    const seg = formatQuotaSummarySeg(ctx.quota, ctx.modelLabel, ctx.now, locale);
+    if (seg) {
+      barChildren.push({
+        id: "dock.composer.bar.usage",
+        k: "text",
+        p: {
+          key: "usage",
+          role: "omp.composer.usage",
+          text: seg.text,
+          wrap: "none",
+          ...(seg.tone ? { tone: seg.tone } : {}),
+          title: seg.tooltip,
+          actions: { click: "open-usage" },
+        },
+      });
+    }
+  }
 
   // Rightmost Send kbd / Stop text action
   if (

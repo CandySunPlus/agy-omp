@@ -194,7 +194,7 @@ export const zh: Record<EnMessageKey, string> = {
   "prefs.row.useToasts.hint": "复制、会话与剪贴板消息以浮动玻璃提示框显示",
   "prefs.section.metrics": "指示器与遥测",
   "prefs.row.showUsage.label": "上下文窗口进度条",
-  "prefs.row.showUsage.hint": "在输入框顶部边缘显示 Token 用量条",
+  "prefs.row.showUsage.hint": "在输入框顶部边缘显示上下文进度条，并在底部栏显示实时配额",
   "prefs.row.showRate.label": "实时 Token 速率",
   "prefs.row.showRate.hint": "在输入栏中显示流式生成速率 (tok/s)",
   "prefs.section.composerBar": "输入栏与弹窗",

@@ -256,6 +256,28 @@ export function formatExitResumeHint(
   return `${label}\n${cmd}\n`;
 }
 
+export const QUOTA_TURN_MIN_INTERVAL_MS = 15_000;
+export const QUOTA_POLL_INTERVAL_MS = 300_000;
+export const QUOTA_POLL_MIN_INTERVAL_MS = 240_000;
+export const QUOTA_TOGGLE_MIN_INTERVAL_MS = 60_000;
+
+export function shouldRefreshQuota(opts: {
+  force: boolean;
+  disposed: boolean;
+  showUsage: boolean;
+  lastFetchAt: number;
+  now: number;
+  minIntervalMs: number;
+}): boolean {
+  if (opts.disposed) return false;
+  if (opts.force) return true;
+  if (!opts.showUsage) return false;
+  if (opts.lastFetchAt > 0 && opts.now - opts.lastFetchAt < opts.minIntervalMs) {
+    return false;
+  }
+  return true;
+}
+
 interface PendingPermission {
   toolCallId: string;
   options: AcpPermissionOption[];
@@ -333,6 +355,8 @@ export class AgyOmpApp {
   private quotaLoading = false;
   private lastQuotaFetchAt = 0;
   private quotaFetchInFlight: Promise<void> | null = null;
+  private quotaPollTimer: ReturnType<typeof setInterval> | null = null;
+  private quotaAbortController: AbortController | null = null;
   private sessions: AcpSessionInfo[] = [];
   private workspaceFiles: FileEntry[] = [];
 
@@ -570,6 +594,8 @@ export class AgyOmpApp {
 
       this.emitProgramStatus("idle");
       this.scheduleRender();
+      this.startQuotaPolling();
+      void this.refreshQuota(false, 0);
 
       if (this.opts.initialPrompt) {
         void this.submitPromptText(this.opts.initialPrompt);
@@ -588,6 +614,7 @@ export class AgyOmpApp {
   shutdown(keepTranscript = false, options: ShutdownOptions = {}): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.stopQuotaPolling();
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;
@@ -2188,6 +2215,7 @@ export class AgyOmpApp {
         this.activePlanItem = null;
         this.emitProgramStatus("done");
         this.scheduleRender();
+        void this.refreshQuota(false, QUOTA_TURN_MIN_INTERVAL_MS);
 
         if (!wasCancelled && !this.disposed) {
           const next = this.queuedPrompts.shift();
@@ -2920,10 +2948,40 @@ export class AgyOmpApp {
     void this.refreshQuota(forceRefresh);
   }
 
-  private async refreshQuota(force = false): Promise<void> {
-    if (this.disposed) return;
-    const now = Date.now();
-    if (!force && this.lastQuotaFetchAt > 0 && now - this.lastQuotaFetchAt < 60_000) {
+  private startQuotaPolling(): void {
+    if (this.quotaPollTimer) {
+      clearInterval(this.quotaPollTimer);
+    }
+    this.quotaPollTimer = setInterval(() => {
+      if (!this.disposed && !this.busy) {
+        void this.refreshQuota(false, QUOTA_POLL_MIN_INTERVAL_MS);
+      }
+    }, QUOTA_POLL_INTERVAL_MS);
+    (this.quotaPollTimer as { unref?: () => void }).unref?.();
+  }
+
+  private stopQuotaPolling(): void {
+    if (this.quotaPollTimer) {
+      clearInterval(this.quotaPollTimer);
+      this.quotaPollTimer = null;
+    }
+    if (this.quotaAbortController) {
+      this.quotaAbortController.abort();
+      this.quotaAbortController = null;
+    }
+  }
+
+  private async refreshQuota(force = false, minIntervalMs = 60_000): Promise<void> {
+    if (
+      !shouldRefreshQuota({
+        force,
+        disposed: this.disposed,
+        showUsage: this.settings.showUsage,
+        lastFetchAt: this.lastQuotaFetchAt,
+        now: Date.now(),
+        minIntervalMs,
+      })
+    ) {
       return;
     }
     if (this.quotaFetchInFlight) {
@@ -2936,18 +2994,25 @@ export class AgyOmpApp {
       this.scheduleRender();
     }
 
+    const ac = new AbortController();
+    this.quotaAbortController = ac;
+
     const job = (async () => {
       try {
         const snap = await fetchAgyUsage({
           binary: this.opts.agyBinary,
           locale: this.getLocale(),
+          signal: ac.signal,
         });
-        if (this.disposed) return;
+        if (this.disposed || ac.signal.aborted) return;
         this.lastQuotaFetchAt = Date.now();
         if (snap.groups.length > 0 || !this.quota || this.quota.groups.length === 0) {
           this.quota = snap;
         }
       } finally {
+        if (this.quotaAbortController === ac) {
+          this.quotaAbortController = null;
+        }
         this.quotaLoading = false;
         this.quotaFetchInFlight = null;
         if (!this.disposed) {
@@ -3080,7 +3145,11 @@ export class AgyOmpApp {
     } else if (itemId === "ui:useToasts") {
       this.settings.useToasts = value === null ? true : Boolean(value);
     } else if (itemId === "ui:showUsage") {
+      const wasShown = this.settings.showUsage;
       this.settings.showUsage = value === null ? true : Boolean(value);
+      if (!wasShown && this.settings.showUsage) {
+        void this.refreshQuota(false, QUOTA_TOGGLE_MIN_INTERVAL_MS);
+      }
     } else if (itemId === "ui:showRate") {
       this.settings.showRate = value === null ? true : Boolean(value);
     } else if (itemId === "ui:autocompleteStyle") {

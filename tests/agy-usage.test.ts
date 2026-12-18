@@ -1,11 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import {
+  fetchAgyUsage,
   formatQuotaSummarySeg,
   formatResetCountdown,
   formatUsageMarkdown,
   parseAgyUsageJson,
   selectActiveQuotaGroup,
 } from "../src/acp/agy-usage.ts";
+import {
+  QUOTA_POLL_MIN_INTERVAL_MS,
+  QUOTA_TURN_MIN_INTERVAL_MS,
+  shouldRefreshQuota,
+} from "../src/app.ts";
 
 const SAMPLE_AGY_JSON = JSON.stringify({
   conversation_id: "",
@@ -144,5 +150,51 @@ describe("agy-usage quota helpers", () => {
 
     const errMd = formatUsageMarkdown({ fetchedAt: nowMs, groups: [], error: "not logged in" });
     expect(errMd).toContain("Could not fetch Antigravity quota usage: not logged in.");
+  });
+
+  test("fetchAgyUsage respects already-aborted AbortSignal without spawning", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const snap = await fetchAgyUsage({
+      binary: "definitely-nonexistent-agy-binary",
+      signal: ac.signal,
+    });
+    expect(snap.groups).toEqual([]);
+    expect(snap.error).toBe("Aborted");
+  });
+
+  test("shouldRefreshQuota gates background vs forced refreshes accurately", () => {
+    const base = {
+      force: false,
+      disposed: false,
+      showUsage: true,
+      lastFetchAt: 0,
+      now: 100_000,
+      minIntervalMs: QUOTA_TURN_MIN_INTERVAL_MS,
+    };
+
+    expect(shouldRefreshQuota({ ...base, disposed: true })).toBe(false);
+    expect(shouldRefreshQuota({ ...base, disposed: true, force: true })).toBe(false);
+    expect(shouldRefreshQuota({ ...base, showUsage: false, force: true, lastFetchAt: 99_999 })).toBe(true);
+    expect(shouldRefreshQuota({ ...base, showUsage: false })).toBe(false);
+    expect(shouldRefreshQuota(base)).toBe(true);
+    expect(shouldRefreshQuota({ ...base, lastFetchAt: 100_000 - QUOTA_TURN_MIN_INTERVAL_MS + 1 })).toBe(false);
+    expect(shouldRefreshQuota({ ...base, lastFetchAt: 100_000 - QUOTA_TURN_MIN_INTERVAL_MS })).toBe(true);
+    expect(
+      shouldRefreshQuota({
+        ...base,
+        now: 500_000,
+        lastFetchAt: 500_000 - QUOTA_POLL_MIN_INTERVAL_MS + 1000,
+        minIntervalMs: QUOTA_POLL_MIN_INTERVAL_MS,
+      }),
+    ).toBe(false);
+    expect(
+      shouldRefreshQuota({
+        ...base,
+        now: 500_000,
+        lastFetchAt: 500_000 - QUOTA_POLL_MIN_INTERVAL_MS,
+        minIntervalMs: QUOTA_POLL_MIN_INTERVAL_MS,
+      }),
+    ).toBe(true);
   });
 });
