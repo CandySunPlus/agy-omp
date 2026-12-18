@@ -231,6 +231,8 @@ export const zh: Record<EnMessageKey, string> = {
   "prefs.row.diffMode.hint": "自动模式跟随 Tern 设置 › Agents › Chat › Edits",
   "prefs.row.diffMode.unified": "统一视图",
   "prefs.row.diffMode.split": "分栏对比",
+  "prefs.row.gitViewMode.label": "Git 默认视图",
+  "prefs.row.gitViewMode.hint": "打开 /git 时的默认展示模式（视图内仍可随时切换）",
   "prefs.row.foldThinking.label": "始终折叠思考过程",
   "prefs.row.foldThinking.hint": "思考过程流式输出期间也保持折叠收起",
   "prefs.row.toolPreviewLines.label": "工具预览行数",
@@ -843,6 +845,11 @@ export const zh: Record<EnMessageKey, string> = {
   "git.head.files": "{sha} 包含 {count} 个文件",
   "git.emptyDiff": "选择变更文件以查看差异。",
   "git.binaryFile": "二进制文件 — 无法显示文本差异。",
+  "git.help.title": "快捷键帮助",
+  "git.tip.prevHunk": "上一个变更块 ([)",
+  "git.tip.nextHunk": "下一个变更块 (])",
+  "git.tip.ws": "忽略空白差异 (-w)",
+  "git.tip.wrap": "切换自动换行 (w)",
 
   // Time
   "time.now": "刚刚",

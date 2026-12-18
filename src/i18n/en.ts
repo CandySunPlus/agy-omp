@@ -230,6 +230,8 @@ export const en = {
   "prefs.row.diffMode.hint": "Auto follows Tern Settings › Agents › Chat › Edits",
   "prefs.row.diffMode.unified": "Unified",
   "prefs.row.diffMode.split": "Split",
+  "prefs.row.gitViewMode.label": "Git default view",
+  "prefs.row.gitViewMode.hint": "Initial diff layout when opening /git (still switchable in view)",
   "prefs.row.foldThinking.label": "Always fold thinking",
   "prefs.row.foldThinking.hint": "Keep thinking sections collapsed even while streaming",
   "prefs.row.toolPreviewLines.label": "Tool preview lines",
@@ -847,6 +849,11 @@ export const en = {
   "git.head.files": "{count} files in {sha}",
   "git.emptyDiff": "Select a changed file to inspect its diff.",
   "git.binaryFile": "Binary file — text diff unavailable.",
+  "git.help.title": "Keyboard shortcuts",
+  "git.tip.prevHunk": "Previous hunk ([)",
+  "git.tip.nextHunk": "Next hunk (])",
+  "git.tip.ws": "Ignore whitespace (-w)",
+  "git.tip.wrap": "Toggle line wrap (w)",
 
   // Time
   "time.now": "now",

@@ -121,8 +121,18 @@ describe("session-info view", () => {
 
     const bodyCol = findNode(tree, (n) => n.id === `${SESSION_INFO_OVERLAY_ID}.body`);
     expect(bodyCol?.p?.gap).toBe("sm");
-    expect(AGY_OMP_SURFACE_CSS).toContain("omp.overlay.sessionInfo");
-    expect(AGY_OMP_SURFACE_CSS).toContain("min-width: 5.5em");
+
+    const idLabelWrap = findNode(tree, (n) => n.id === `${SESSION_INFO_OVERLAY_ID}.id.id.labelWrap`);
+    expect(idLabelWrap?.p?.shrink).toBe(0);
+    expect(idLabelWrap?.p?.min).toEqual({ w: "10ch" });
+
+    const idLabel = findNode(tree, (n) => n.id === `${SESSION_INFO_OVERLAY_ID}.id.id.label`);
+    expect(idLabel?.p?.role).toBeUndefined();
+    expect(idLabel?.p?.wrap).toBe("none");
+    expect(idLabel?.p?.spans).toEqual([{ s: "muted", t: "ID" }]);
+
+    expect(AGY_OMP_SURFACE_CSS).toContain("[data-role='omp.overlay.sessionInfo']");
+    expect(AGY_OMP_SURFACE_CSS).not.toContain(".sf-overlay");
   });
 
   test("buildSessionInfoOverlay falls back cleanly when disconnected or missing progress kind and localizes to zh", () => {

@@ -88,6 +88,7 @@ export type TranscriptItem =
 
 export interface UiSettings {
   diffMode: "auto" | "unified" | "split";
+  gitViewMode?: "file" | "split" | "inline" | "hunks";
   foldThinking: boolean;
   toolPreviewLines: number;
   showRate: boolean;

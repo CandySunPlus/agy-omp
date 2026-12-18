@@ -100,13 +100,14 @@ export function findSelectedGitFile(state: GitAppState): GitChangedFile | undefi
 export function createInitialGitAppState(
   snapshot: GitSnapshot,
   initialDiff: GitFileDiff | null,
+  initialViewMode: GitViewMode = "split",
 ): GitAppState {
   const first = orderedGitFiles(snapshot)[0];
   return {
     snapshot,
     selectedKey: first ? buildGitFileKey(first.area, first.path) : null,
     currentDiff: initialDiff,
-    viewMode: "split",
+    viewMode: initialViewMode,
     viewStyle: "path",
     foldedSections: { staged: false, unstaged: false },
     collapsedDirs: {},
@@ -666,7 +667,7 @@ export function buildGitAppOverlay(
           key: "prev-hunk",
           icon: "chev-up",
           act: "git-prev-hunk",
-          title: "Prev hunk  [",
+          title: t(locale, "git.tip.prevHunk"),
           supportsButtonKind: caps.supportsButtonKind,
         }),
         buildIconButton({
@@ -674,7 +675,7 @@ export function buildGitAppOverlay(
           key: "next-hunk",
           icon: "chev",
           act: "git-next-hunk",
-          title: "Next hunk  ]",
+          title: t(locale, "git.tip.nextHunk"),
           supportsButtonKind: caps.supportsButtonKind,
         }),
       ],
@@ -687,7 +688,7 @@ export function buildGitAppOverlay(
       key: "whitespace",
       icon: "type",
       act: "git-toggle-ws",
-      title: "Ignore whitespace (-w)",
+      title: t(locale, "git.tip.ws"),
       on: state.ignoreWhitespace,
       supportsButtonKind: caps.supportsButtonKind,
     }),
@@ -696,7 +697,7 @@ export function buildGitAppOverlay(
       key: "wrap",
       icon: "corner-down-right",
       act: "git-toggle-wrap",
-      title: "Wrap lines (w)",
+      title: t(locale, "git.tip.wrap"),
       on: state.wrap,
       supportsButtonKind: caps.supportsButtonKind,
     }),

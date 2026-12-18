@@ -127,15 +127,21 @@ function buildIdentityField(opts: {
     p: { key: opts.key, role: "omp.info.field", align: "center", gap: "md" },
     c: [
       {
-        id: `${base}.label`,
-        k: "text",
-        p: {
-          key: "label",
-          role: "omp.info.label",
-          shrink: 0,
-          wrap: "none",
-          spans: [{ t: opts.label }],
-        },
+        id: `${base}.labelWrap`,
+        k: "col",
+        p: { key: "label", shrink: 0, min: { w: "10ch" } },
+        c: [
+          {
+            id: `${base}.label`,
+            k: "text",
+            p: {
+              key: "t",
+              shrink: 0,
+              wrap: "none",
+              spans: [{ s: "muted", t: opts.label }],
+            },
+          },
+        ],
       },
       rightNode,
     ],

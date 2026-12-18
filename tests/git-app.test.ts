@@ -448,11 +448,44 @@ describe("git-app UI builder", () => {
     const state = createInitialGitAppState(cleanSnap, null);
     state.showHelp = true;
 
-    const overlay = buildGitAppOverlay(state, { locale: "zh" });
+    const overlay = buildGitAppOverlay(state, { locale: "zh", supportsButtonKind: true });
     expect(findNode(overlay, (n) => n.id === GIT_HEAD_LIST_ID)).toBeDefined();
     expect(findNode(overlay, (n) => n.p?.role === "omp.app.git.subject")).toBeDefined();
     expect(findNode(overlay, (n) => n.p?.role === "omp.app.git.help")).toBeDefined();
     expect(findNode(overlay, (n) => n.id === `${GIT_APP_OVERLAY_ID}.commit`)).toBeUndefined();
     expect(JSON.stringify(findNode(overlay, (n) => n.id === `${GIT_APP_OVERLAY_ID}.side.headBar.count`)?.p?.spans)).toContain("1 个文件");
+  });
+
+  test("honors initialViewMode option and renders localized non-undefined button tooltips", () => {
+    const inlineInit = createInitialGitAppState(sampleSnap, sampleDiff, "inline");
+    expect(inlineInit.viewMode).toBe("inline");
+    const fileInit = createInitialGitAppState(sampleSnap, sampleDiff, "file");
+    expect(fileInit.viewMode).toBe("file");
+
+    const collectTooltips = (node: TspNode): string[] => {
+      const out: string[] = [];
+      if (typeof node.p?.title === "string") out.push(node.p.title);
+      if (typeof node.p?.aria === "string") out.push(node.p.aria);
+      if (node.c) {
+        for (const child of node.c) out.push(...collectTooltips(child));
+      }
+      return out;
+    };
+
+    for (const locale of ["en", "zh"] as const) {
+      const overlay = buildGitAppOverlay(fileInit, {
+        supportsTabsKind: true,
+        supportsButtonKind: true,
+        supportsButtonsKind: true,
+        locale,
+      });
+      const tips = collectTooltips(overlay);
+      expect(tips.length).toBeGreaterThan(0);
+      for (const tip of tips) {
+        expect(tip).not.toContain("undefined");
+      }
+      const helpBtn = findNode(overlay, (n) => n.id === `${GIT_APP_OVERLAY_ID}.bar.help`);
+      expect(helpBtn?.p?.title).toBe(locale === "zh" ? "快捷键帮助 (?)" : "Keyboard shortcuts (?)");
+    }
   });
 });

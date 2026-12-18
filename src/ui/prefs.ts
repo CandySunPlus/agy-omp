@@ -621,6 +621,24 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         },
       },
       {
+        id: "ui:gitViewMode",
+        label: t(locale, "prefs.row.gitViewMode.label"),
+        hint: t(locale, "prefs.row.gitViewMode.hint"),
+        changed: (ctx.settings.gitViewMode ?? "split") !== "split",
+        defaultLabel: t(locale, "git.tab.split"),
+        control: {
+          k: "choice",
+          value: ctx.settings.gitViewMode ?? "split",
+          options: [
+            { value: "file", label: t(locale, "git.tab.file") },
+            { value: "split", label: t(locale, "git.tab.split") },
+            { value: "inline", label: t(locale, "git.tab.inline") },
+            { value: "hunks", label: t(locale, "git.tab.hunks") },
+          ],
+          style: "segmented",
+        },
+      },
+      {
         id: "ui:foldThinking",
         label: t(locale, "prefs.row.foldThinking.label"),
         hint: t(locale, "prefs.row.foldThinking.hint"),

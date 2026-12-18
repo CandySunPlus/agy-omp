@@ -342,4 +342,22 @@ describe("Native OMP Prefs Builder", () => {
     expect(byId.session?.changed).toBe(1);
     expect(byId.composer?.changed).toBe(2);
   });
+
+  test("exposes ui:gitViewMode on display page with split default and changed counter", () => {
+    const defaultCtx = makePrefsContext();
+    const displayRows = getVisiblePrefsRows({ page: "display", query: "", cursor: 0, focus: null }, defaultCtx);
+    const gitRow = displayRows.find((r) => r.id === "ui:gitViewMode");
+    expect(gitRow?.changed).toBe(false);
+    expect(gitRow?.control.k).toBe("choice");
+    if (gitRow?.control.k === "choice") {
+      expect(gitRow.control.value).toBe("split");
+      expect(gitRow.control.options.map((o) => o.value)).toEqual(["file", "split", "inline", "hunks"]);
+    }
+
+    const customCtx = makePrefsContext({
+      settings: makeSettings({ gitViewMode: "inline" }),
+    });
+    const customDisplay = buildPrefsPages(customCtx).find((p) => p.id === "display");
+    expect(customDisplay?.changed).toBe(1);
+  });
 });

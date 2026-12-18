@@ -377,6 +377,7 @@ type SubmitDeliveryIntent = "default" | "flip" | "queue" | "steer";
 
 const DEFAULT_SETTINGS: UiSettings = {
   diffMode: "auto",
+  gitViewMode: "split",
   foldThinking: false,
   toolPreviewLines: DEFAULT_TOOL_PREVIEW_LINES,
   showRate: true,
@@ -396,31 +397,22 @@ const DEFAULT_SETTINGS: UiSettings = {
 };
 
 export const AGY_OMP_SURFACE_CSS = `
-.sf-card[data-role='omp.welcome'] [data-role='omp.welcome.wordmark'] {
+[data-role='omp.welcome'] [data-role='omp.welcome.wordmark'] {
   letter-spacing: -0.02em;
 }
-.sf-seg[data-id='dock.composer.bar.extras.orch'] {
+[data-id='dock.composer.bar.extras.orch'] {
   color: var(--omp-statusLineModel, var(--accent-ink));
 }
-.sf-overlay[data-role='omp.overlay.context'] .sf-stats {
+[data-role='omp.overlay.context'] .sf-stats {
   margin-bottom: 4px;
 }
-.sf-overlay[data-role='omp.overlay.sessionInfo'] .sf-text[data-role='omp.info.label'] {
-  flex: 0 0 auto;
-  width: auto;
-  min-width: 5.5em;
-  max-width: none;
-  overflow: visible;
-  text-overflow: clip;
+[data-role='omp.overlay.sessionInfo'] [data-role='omp.info.identity'] {
+  gap: 4px;
 }
-.sf-overlay[data-role='omp.overlay.sessionInfo'] .sf-col[data-id='layer.sessionInfo.body'] {
-  padding-bottom: 8px;
-}
-.sf-col[data-role='omp.app.git.main'] > .sf-row[data-role='omp.app.git.bar'] {
+[data-role='omp.app.git.main'] > [data-role='omp.app.git.bar'] {
   flex-shrink: 0;
 }
-.sf-col[data-role='omp.app.git.main'] > .sf-col[data-id='layer.git.diff.hunks'],
-.sf-col[data-role='omp.app.git.main'] > .sf-code[data-id='layer.git.diff.code'] {
+[data-role='omp.app.git.main'] > [data-role='omp.app.git.diff'] {
   flex: 1 1 0;
   min-height: 0;
   overflow: auto;
@@ -3483,9 +3475,10 @@ export class AgyOmpApp {
   private openGitApp(): void {
     const snapshot = getGitSnapshot(this.opts.cwd);
     const first = orderedGitFiles(snapshot)[0];
+    const defaultViewMode: GitViewMode = this.settings.gitViewMode ?? "split";
     const diff =
       snapshot.isRepo && first
-        ? getGitFileDiff(snapshot.root, first, { includeFileContent: true })
+        ? getGitFileDiff(snapshot.root, first, { includeFileContent: defaultViewMode === "file" })
         : null;
     this.logger.info("git", "Opened Git app", {
       isRepo: snapshot.isRepo,
@@ -3495,7 +3488,7 @@ export class AgyOmpApp {
     });
     this.overlay = {
       type: "git-app",
-      state: createInitialGitAppState(snapshot, diff),
+      state: createInitialGitAppState(snapshot, diff, defaultViewMode),
     };
     this.syncFocus();
     this.scheduleRender();
@@ -3634,6 +3627,11 @@ export class AgyOmpApp {
     } else if (itemId === "ui:diffMode") {
       this.settings.diffMode =
         value === "unified" || value === "split" ? value : "auto";
+    } else if (itemId === "ui:gitViewMode") {
+      this.settings.gitViewMode =
+        value === "file" || value === "split" || value === "inline" || value === "hunks"
+          ? value
+          : "split";
     } else if (itemId === "ui:foldThinking") {
       this.settings.foldThinking = value === null ? false : Boolean(value);
     } else if (itemId === "ui:toolPreviewLines") {
@@ -7138,6 +7136,13 @@ function loadSettings(): UiSettings {
   const parsed = readOmpSettings() as Partial<UiSettings>;
   const merged: UiSettings = { ...DEFAULT_SETTINGS, ...parsed };
   merged.language = normalizeLanguagePreference(parsed.language);
+  merged.gitViewMode =
+    parsed.gitViewMode === "file" ||
+    parsed.gitViewMode === "split" ||
+    parsed.gitViewMode === "inline" ||
+    parsed.gitViewMode === "hunks"
+      ? parsed.gitViewMode
+      : "split";
   return merged;
 }
 
