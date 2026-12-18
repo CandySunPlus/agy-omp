@@ -249,6 +249,12 @@ export const en = {
   "prefs.row.startupSplash.label": "Startup animation",
   "prefs.row.startupSplash.hint":
     "Show the animated OMP-style startup splash while Antigravity ACP loads",
+  "prefs.row.splashStyle.label": "Startup scene",
+  "prefs.row.splashStyle.hint": "Choose the animation for the next launch",
+  "prefs.row.splashStyle.tide": "Particle Tide",
+  "prefs.row.splashStyle.orbit": "Orbital Dawn",
+  "prefs.row.splashStyle.gate": "Warp Gate",
+  "prefs.row.splashStyle.terrain": "Neon Terrain",
   "prefs.section.metrics": "Meters & Telemetry",
   "prefs.row.showUsage.label": "Context window meter",
   "prefs.row.showUsage.hint": "Display context meter along composer top edge and live quota in composer bar",

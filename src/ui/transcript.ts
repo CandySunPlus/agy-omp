@@ -20,6 +20,7 @@ import {
 import type { TspNode } from "../tsp/types.ts";
 import { AGY_OMP_VERSION } from "../version.ts";
 import { buildDiffHunks, formatDiffStat } from "./diff-util.ts";
+import type { SplashStyle } from "./splash/art.ts";
 
 export const ANTIGRAVITY_LOGO_SVG = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
 <path d="M14.1452 14.6818C14.9937 15.3182 16.2664 14.894 15.0997 13.7273C11.5998 10.3333 12.3421 1 7.99366 1C3.64518 1 4.3876 10.3333 0.887603 13.7273C-0.385123 15 0.993664 15.3182 1.84215 14.6818C5.13002 12.4545 4.9179 8.5303 7.99366 8.5303C11.0694 8.5303 10.8573 12.4545 14.1452 14.6818Z" fill="currentColor"/>
@@ -103,6 +104,7 @@ export interface UiSettings {
   showTodoHud?: boolean;
   useToasts?: boolean;
   startupSplash?: boolean;
+  splashStyle?: SplashStyle;
   compactThinkingLevel?: boolean;
   secretPasteGuard?: boolean;
   attachmentStyle?: "tile" | "chip" | "pill";

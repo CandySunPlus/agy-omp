@@ -1,5 +1,6 @@
 import { type Locale, t } from "../i18n/index.ts";
 import type { KeyEvent, SurfaceRegions, TspNode } from "../tsp/types.ts";
+import { SCENE_CSS, type SplashArt } from "./splash/art.ts";
 import { formatWelcomeVersion } from "./transcript.ts";
 
 export const SPLASH_SURFACE_ID = "splash";
@@ -102,7 +103,7 @@ ${Array.from({ length: WAVE_COLUMNS }, (_, i) =>
   ${frameKeys}
   100% { transform: translate(0px,0px) }
 }
-[data-role='omp.setup.splash'] > :not(.agy-tide):not(.agy-sp-veil) {
+[data-role='omp.setup.splash'] > :not(.agy-tide):not(.agy-scene):not(.agy-sp-veil) {
   position: relative;
   z-index: 1;
 }
@@ -127,6 +128,7 @@ ${Array.from({ length: WAVE_COLUMNS }, (_, i) =>
 @media (max-width: 360px) {
   .agy-particles { transform: scale(.48) }
 }
+${SCENE_CSS}
 .agy-sp-veil {
   position: absolute;
   inset: 0;
@@ -233,7 +235,7 @@ export interface SplashBuildContext {
   resuming: boolean;
   modelLabel?: string | null;
   logoBlobId?: string | null;
-  particleBlobId?: string | null;
+  art?: SplashArt | null;
   dark: boolean;
   exiting?: boolean;
   supportsEl: boolean;
@@ -347,9 +349,9 @@ function buildStaticLockup(ctx: SplashBuildContext, locale: Locale): TspNode {
 export function buildSplashRegions(ctx: SplashBuildContext): SurfaceRegions {
   const locale = ctx.locale ?? "en";
   const themeClass = ctx.dark ? "dark" : "light";
-  const particles = ctx.supportsEl && ctx.supportsStyles && ctx.particleBlobId;
+  const art = ctx.supportsEl && ctx.supportsStyles ? ctx.art : null;
   const splashChildren: TspNode[] = [];
-  if (particles) {
+  if (art?.style === "tide") {
     splashChildren.push({
       id: "main.splash.fx",
       k: "el",
@@ -361,10 +363,12 @@ export function buildSplashRegions(ctx: SplashBuildContext): SurfaceRegions {
         c: waveColumns,
       }],
     });
+  } else if (art) {
+    splashChildren.push(art.backdrop);
   }
   splashChildren.push(
     { id: "main.splash.top", k: "spacer", p: { key: "top", grow: 1 } },
-    particles ? buildParticles(particles) : buildStaticLockup(ctx, locale),
+    !art ? buildStaticLockup(ctx, locale) : art.style === "tide" ? buildParticles(art.atlas) : art.title,
   );
 
   const stageLabel = getSplashStageLabel({
@@ -400,7 +404,8 @@ export function buildSplashRegions(ctx: SplashBuildContext): SurfaceRegions {
         p: { key: "spinner", style: "orbit", tone: "accent" },
       });
     }
-    if (ctx.supportsShimmer) {
+    // Native shimmer uses the host palette, which can be dark on a cinematic backdrop.
+    if (ctx.supportsShimmer && (!art || art.style === "tide")) {
       lineChildren.push({
         id: "main.splash.status.line.shimmer",
         k: "shimmer",
@@ -488,7 +493,7 @@ export function buildSplashRegions(ctx: SplashBuildContext): SurfaceRegions {
     },
   );
 
-  if (ctx.exiting && particles) {
+  if (ctx.exiting && art) {
     splashChildren.push({
       id: "main.splash.veil",
       k: "el",

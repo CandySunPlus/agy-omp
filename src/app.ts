@@ -218,7 +218,7 @@ import {
   SPLASH_SURFACE_ROLE,
   type StartupSplashStage,
 } from "./ui/splash.ts";
-import particleAtlas from "./ui/splash-atlas.png.base64.txt" with { type: "text" };
+import { normalizeSplashStyle, prepareSplashArt, type SplashArt } from "./ui/splash/art.ts";
 import {
   ANTIGRAVITY_LOGO_SVG,
   buildMainRegion,
@@ -509,7 +509,7 @@ export class AgyOmpApp {
   private agentVersion = "";
   private updateInProgress = false;
   private logoBlobId: string | null = null;
-  private particleBlobId: string | null = null;
+  private splashArt: SplashArt | null = null;
   private tspHelloReceived = false;
   private splashActive = false;
   private splashExiting = false;
@@ -770,7 +770,7 @@ export class AgyOmpApp {
         role: SPLASH_SURFACE_ROLE,
       });
       this.logoBlobId = this.tsp.sendBlob("image/svg+xml", loadAntigravityLogo());
-      this.particleBlobId = this.tsp.sendBlob("image/png", Buffer.from(particleAtlas, "base64"));
+      this.splashArt = prepareSplashArt(this.tsp, this.settings.splashStyle ?? "tide");
       this.tsp.sendStylesheet(SPLASH_STYLESHEET_NAME, AGY_SPLASH_SURFACE_CSS);
       this.tsp.render(this.buildSplashSurfaceRegions());
     } else {
@@ -1117,7 +1117,7 @@ export class AgyOmpApp {
       resuming: Boolean(this.opts.resumeSessionId || this.opts.continueLatest),
       modelLabel: this.connecting ? null : this.getModelLabel(),
       logoBlobId: this.logoBlobId,
-      particleBlobId: this.tsp.hasKind("image") ? this.particleBlobId : null,
+      art: this.tsp.hasKind("image") ? this.splashArt : null,
       dark: this.tsp.isDark(),
       exiting: this.splashExiting,
       supportsEl: this.tsp.hasKind("el"),
@@ -4366,6 +4366,8 @@ export class AgyOmpApp {
       this.settings.useToasts = value === null ? true : Boolean(value);
     } else if (itemId === "ui:startupSplash") {
       this.settings.startupSplash = value === null ? true : Boolean(value);
+    } else if (itemId === "ui:splashStyle") {
+      this.settings.splashStyle = normalizeSplashStyle(value);
     } else if (itemId === "ui:showUsage") {
       const wasShown = this.settings.showUsage;
       this.settings.showUsage = value === null ? true : Boolean(value);
@@ -8171,6 +8173,7 @@ function loadSettings(): UiSettings {
   const parsed = readOmpSettings() as Partial<UiSettings>;
   const merged: UiSettings = { ...DEFAULT_SETTINGS, ...parsed };
   merged.language = normalizeLanguagePreference(parsed.language);
+  merged.splashStyle = normalizeSplashStyle(parsed.splashStyle);
   merged.projectMcpMode = normalizeProjectMcpMode(parsed.projectMcpMode);
   merged.gitViewMode =
     parsed.gitViewMode === "file" ||

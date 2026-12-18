@@ -308,6 +308,16 @@ describe("Native OMP Prefs Builder", () => {
     expect(splashRow?.changed).toBeUndefined();
     expect(splashRow?.defaultLabel).toBeUndefined();
     expect(splashRow?.control).toEqual({ k: "switch", on: true });
+    const sceneRow = displayRows.find((r) => r.id === "ui:splashStyle");
+    expect(sceneRow?.control).toMatchObject({
+      k: "choice",
+      options: [
+        { value: "tide", label: "Particle Tide" },
+        { value: "orbit", label: "Orbital Dawn" },
+        { value: "gate", label: "Warp Gate" },
+        { value: "terrain", label: "Neon Terrain" },
+      ],
+    });
 
     const disabledSplashCtx = makePrefsContext({ settings: makeSettings({ startupSplash: false }) });
     const disabledSplashPages = buildPrefsPages(disabledSplashCtx);

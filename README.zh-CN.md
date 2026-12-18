@@ -156,6 +156,7 @@ tern plugin install github.com/CandySunPlus/agy-omp/plugin
 | `/sessions`（`/resume`） / `/fork` | 浏览并恢复历史会话（支持切换目录范围筛选），或分叉当前对话 |
 | `/new` / `/copy` / `/clear` | 开启新会话 / 复制上一条回复（OSC 52） / 清空当前可见对话记录 |
 | `/config`（`/settings`） | 打开统一设置与 ACP 配置面板（`Ctrl+O` 展开/折叠全部工具输出，`Ctrl+T` 展开/折叠待办列表） |
+| `/config` → 显示与对话 → 开场场景 | 选择粒子潮汐（默认）、行星破晓、跃迁隧道或霓虹地形，下次启动生效。按 `Enter`、空格或 `Esc` 跳过动画 |
 | `/update` | 检查更新（`/update` 或 `/update check`）或安装最新发布版与 Tern 插件（`/update apply`） |
 | `/help` 或空输入框按 `?` | 显示命令、技能与快捷键帮助弹窗（连按两次 `Esc` 清空草稿；`Alt+Up` / `Shift+Up` 或点击排队项可在发送前编辑） |
 | 在输入框中输入 `/`、`--` 或 `@` | 光标锚定的行内自动补全（`Tab` 接受补全建议但不立即发送，`/skill:` 行内唤起技能列表） |

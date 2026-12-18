@@ -609,6 +609,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
   const showTodoHud = ctx.settings.showTodoHud !== false;
   const useToasts = ctx.settings.useToasts !== false;
   const startupSplash = ctx.settings.startupSplash !== false;
+  const splashStyle = ctx.settings.splashStyle ?? "tide";
   const previewLines = Math.max(3, Math.min(30, ctx.settings.toolPreviewLines || DEFAULT_TOOL_PREVIEW_LINES));
 
   sections.push({
@@ -730,6 +731,23 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         control: {
           k: "switch",
           on: startupSplash,
+        },
+      },
+      {
+        id: "ui:splashStyle",
+        label: t(locale, "prefs.row.splashStyle.label"),
+        hint: t(locale, "prefs.row.splashStyle.hint"),
+        ...changedMeta(splashStyle !== "tide", t(locale, "prefs.row.splashStyle.tide")),
+        control: {
+          k: "choice",
+          value: splashStyle,
+          options: [
+            { value: "tide", label: t(locale, "prefs.row.splashStyle.tide") },
+            { value: "orbit", label: t(locale, "prefs.row.splashStyle.orbit") },
+            { value: "gate", label: t(locale, "prefs.row.splashStyle.gate") },
+            { value: "terrain", label: t(locale, "prefs.row.splashStyle.terrain") },
+          ],
+          style: "menu",
         },
       },
     ],

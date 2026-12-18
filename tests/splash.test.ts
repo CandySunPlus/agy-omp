@@ -56,7 +56,7 @@ describe("Startup Splash UI Builders & Helpers", () => {
       appVersion: "0.2.0",
       stage: "authenticating",
       resuming: false,
-      particleBlobId: "blob-splash",
+      art: { style: "tide", atlas: "blob-splash" },
       dark: true,
       supportsEl: true,
       supportsStyles: true,
@@ -142,7 +142,7 @@ describe("Startup Splash UI Builders & Helpers", () => {
       stage: "ready",
       resuming: true,
       modelLabel: "Orchestrator (Neon)",
-      particleBlobId: "blob-1",
+      art: { style: "tide", atlas: "blob-1" },
       dark: false,
       exiting: true,
       supportsEl: true,
@@ -183,7 +183,7 @@ describe("Startup Splash UI Builders & Helpers", () => {
       stage: "starting",
       resuming: false,
       logoBlobId: null,
-      particleBlobId: "blob-splash",
+      art: { style: "tide", atlas: "blob-splash" },
       dark: true,
       exiting: true,
       supportsEl: false,
@@ -463,6 +463,7 @@ afterEach(() => {
 function createSplashAppHarness(opts?: {
   reduceMotion?: boolean;
   startupSplash?: boolean;
+  splashStyle?: string;
   cliSplash?: boolean;
 }) {
   const dir = mkdtempSync(join(tmpdir(), "agy-omp-splash-"));
@@ -476,6 +477,7 @@ function createSplashAppHarness(opts?: {
       language: "en",
       syncAgySettings: false,
       startupSplash: opts?.startupSplash ?? true,
+      splashStyle: opts?.splashStyle,
     }),
     "utf8",
   );
@@ -506,7 +508,7 @@ function createSplashAppHarness(opts?: {
     setProgramStatus: (state) => events.push({ type: "tsp.status", data: state }),
     setTitle: () => {},
     copyToClipboard: () => {},
-    sendBlob: (mime) => mime === "image/png" ? "blob-splash" : "blob-welcome",
+    sendBlob: (mime) => mime === "image/png" ? "blob-splash" : `blob-${mime}`,
     sendStylesheet: (name, css) =>
       events.push({ type: "tsp.stylesheet", data: { name, len: css?.length ?? 0 } }),
     close: (keep) => events.push({ type: "tsp.close", data: keep }),
@@ -553,6 +555,23 @@ function createSplashAppHarness(opts?: {
 }
 
 describe("AgyOmpApp startup splash lifecycle", () => {
+  test.each(["orbit", "gate", "terrain"])("loads and skips the %s scene", async (splashStyle) => {
+    const h = createSplashAppHarness({ splashStyle });
+    const run = h.app.run();
+    const { main } = h.events.find((e) => e.type === "tsp.render")!.data as SurfaceRegions;
+    expect(findNode(main, "main.splash.fx")?.p?.class).toContain(`agy-${splashStyle}`);
+    expect(findNode(main, "main.splash.scene.sky")?.p?.blob).toBe("blob-image/jpeg");
+    expect(findNode(main, "main.splash.scene.fx")?.p?.blob).toBe("blob-splash");
+    expect(findNode(main, "main.splash.scene.title")?.p?.alt).toBe("Antigravity");
+    expect(findNode(main, "main.splash.atlas")).toBeUndefined();
+    expect(findNode(main, "main.splash.status.progress")?.p?.value).toBe(0.18);
+    h.internal.handleKey({ name: "escape", ctrl: false, alt: false, shift: false, meta: false });
+    expect(h.internal.splashActive).toBe(false);
+    h.resolveAcpStart();
+    await run;
+    h.dispose();
+  });
+
   test("progresses through stages and transitions cleanly to inline acp with draft focus", async () => {
     const h = createSplashAppHarness();
     const runPromise = h.app.run();
