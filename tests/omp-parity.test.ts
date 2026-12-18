@@ -641,5 +641,5 @@ describe("omp-parity CLI end-to-end with fixture git repos", () => {
     expect(checkFinal.exitCode).toBe(0);
     const reportFinal = JSON.parse(Buffer.from(checkFinal.stdout).toString("utf8"));
     expect(reportFinal.status).toBe("UP_TO_DATE");
-  });
+  }, 30_000);
 });

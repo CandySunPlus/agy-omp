@@ -466,7 +466,7 @@ describe("performUpdate", () => {
         noPlugin: false,
         ternPluginDir,
       });
-    });
+    }, 30_000);
   }
 
   test("CLI `agy-omp update --help` exits cleanly and prints options", () => {

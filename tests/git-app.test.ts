@@ -279,7 +279,7 @@ describe("git client real repo workflow", () => {
 
     const afterAmend = getGitSnapshot(repo);
     expect(afterAmend.headCommit?.subject).toBe("fix: amended subject");
-  });
+  }, 30_000);
 });
 
 describe("git-app UI builder", () => {

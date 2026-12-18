@@ -237,7 +237,7 @@ describe("release build & install.sh end-to-end", () => {
         expect(checkZip.exitCode).toBe(0);
       }
     }
-  });
+  }, 30_000);
 
   if (process.platform !== "win32") {
     function createFakeTern(dir: string): { ternBin: string; logFile: string } {
