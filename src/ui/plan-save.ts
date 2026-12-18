@@ -5,15 +5,23 @@ import { type Locale, t } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
 import { buildActionButton } from "./composer.ts";
 import type { PlanReviewState } from "./plan-review.ts";
-import { reviewPath } from "./review-path.ts";
+import { canonicalPath, reviewPath } from "./review-path.ts";
 
 export const PLAN_PATH = "layer.planSave.path";
+
+function planRelativePath(cwd: string, filePath: string): string {
+  try {
+    return relative(canonicalPath(cwd), filePath);
+  } catch {
+    return relative(cwd, filePath);
+  }
+}
 
 export function openPlanSave(state: PlanReviewState, cwd: string): void {
   state.approveMenuOpen = false;
   state.statusMessage = undefined;
   state.savePath = new EditorState();
-  if (state.filePath) state.savePath.setText(relative(cwd, state.filePath));
+  if (state.filePath) state.savePath.setText(planRelativePath(cwd, state.filePath));
 }
 
 /** Only the opened document may be updated. Save-as never replaces another file. */
@@ -48,7 +56,7 @@ export function savePlan(state: PlanReviewState, cwd: string, locale: Locale): b
     return false;
   }
   state.filePath = path;
-  state.sourceLabel = relative(cwd, path);
+  state.sourceLabel = planRelativePath(cwd, path);
   state.savedText = state.text;
   state.dirtySaved = true;
   state.savePath = undefined;
