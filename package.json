@@ -1,6 +1,6 @@
 {
   "name": "agy-omp",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "OMP-style Tern Surface Protocol (TSP) UI and transparent ACP stdio proxy for Google Antigravity (agy acp)",
   "license": "MIT",
   "repository": {
