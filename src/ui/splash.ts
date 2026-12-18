@@ -16,277 +16,116 @@ export type StartupSplashStage =
   | "configuring"
   | "ready";
 
-export const ANTIGRAVITY_SPLASH_LOGO_SVG = `<svg width="128" height="128" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-<defs>
-<linearGradient id="agyGrad" x1="0" y1="0" x2="16" y2="16" gradientUnits="userSpaceOnUse">
-<stop offset="0%" stop-color="#60A5FA"/>
-<stop offset="50%" stop-color="#8B5CF6"/>
-<stop offset="100%" stop-color="#22D3EE"/>
-</linearGradient>
-</defs>
-<path d="M14.1452 14.6818C14.9937 15.3182 16.2664 14.894 15.0997 13.7273C11.5998 10.3333 12.3421 1 7.99366 1C3.64518 1 4.3876 10.3333 0.887603 13.7273C-0.385123 15 0.993664 15.3182 1.84215 14.6818C5.13002 12.4545 4.9179 8.5303 7.99366 8.5303C11.0694 8.5303 10.8573 12.4545 14.1452 14.6818Z" fill="url(#agyGrad)"/>
-</svg>
-`;
+// The transparent PNG contains 96 pre-rendered projections, in row-major order.
+// Hold each tile until the next frame; interpolating between rows exposes other tiles.
+const FRAME_WIDTH = 600;
+const FRAME_HEIGHT = 160;
+const COLUMNS = 6;
+const ROWS = 16;
+const FRAMES = COLUMNS * ROWS;
+const WAVE_COLUMNS = 96;
+const frameKeys = Array.from({ length: FRAMES }, (_, i) => {
+  const x = -(i % COLUMNS) * FRAME_WIDTH;
+  const y = -Math.floor(i / COLUMNS) * FRAME_HEIGHT;
+  const start = ((100 * i) / FRAMES).toFixed(4);
+  const end = ((100 * (i + 0.999)) / FRAMES).toFixed(4);
+  return `${start}%,${end}%{transform:translate(${x}px,${y}px)}`;
+}).join("");
 
 export const AGY_SPLASH_SURFACE_CSS = `
 [data-role='omp.setup.splash'] {
   position: relative;
   overflow: hidden;
 }
-[data-role='omp.setup.splash'] > :not(.agy-sp-fx):not(.agy-sp-veil) {
-  position: relative;
-  z-index: 2;
-}
-.agy-sp-fx {
+.agy-tide {
   position: absolute;
   inset: 0;
-  pointer-events: none;
   overflow: hidden;
-  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 55%, #252342, #131420 75%);
 }
-.agy-sp-stars,
-.agy-sp-stars2 {
+.agy-tide.light {
+  background: radial-gradient(ellipse at 50% 55%, #ebeeff, #fafbff 75%);
+}
+.agy-tide-waves {
   position: absolute;
   inset: 0;
-  background-repeat: repeat;
 }
-.agy-sp-fx.dark .agy-sp-stars {
-  background-image:
-    radial-gradient(circle 1.5px at 22px 34px, rgb(255 255 255 / 72%) 42%, transparent),
-    radial-gradient(circle 1.2px at 96px 118px, rgb(147 197 253 / 68%) 42%, transparent),
-    radial-gradient(circle 1.5px at 158px 54px, rgb(255 255 255 / 60%) 42%, transparent),
-    radial-gradient(circle 1.8px at 64px 176px, rgb(196 181 253 / 66%) 42%, transparent),
-    radial-gradient(circle 1.2px at 190px 186px, rgb(103 232 249 / 64%) 42%, transparent);
-  background-size: 220px 220px;
-  opacity: 0.72;
-  animation: agy-sp-drift-a 22s linear infinite;
-}
-.agy-sp-fx.dark .agy-sp-stars2 {
-  background-image:
-    radial-gradient(circle 1.2px at 36px 26px, rgb(224 242 254 / 52%) 42%, transparent),
-    radial-gradient(circle 1.4px at 104px 86px, rgb(196 181 253 / 48%) 42%, transparent),
-    radial-gradient(circle 1px at 78px 128px, rgb(255 255 255 / 45%) 42%, transparent);
-  background-size: 140px 140px;
-  opacity: 0.48;
-  animation: agy-sp-drift-b 14s linear infinite;
-}
-.agy-sp-fx.light .agy-sp-stars {
-  background-image:
-    radial-gradient(circle 1.5px at 22px 34px, rgb(59 130 246 / 28%) 42%, transparent),
-    radial-gradient(circle 1.2px at 96px 118px, rgb(139 92 246 / 26%) 42%, transparent),
-    radial-gradient(circle 1.5px at 158px 54px, rgb(8 145 178 / 24%) 42%, transparent),
-    radial-gradient(circle 1.8px at 64px 176px, rgb(99 102 241 / 25%) 42%, transparent),
-    radial-gradient(circle 1.2px at 190px 186px, rgb(14 165 233 / 24%) 42%, transparent);
-  background-size: 220px 220px;
-  opacity: 0.78;
-  animation: agy-sp-drift-a 22s linear infinite;
-}
-.agy-sp-fx.light .agy-sp-stars2 {
-  background-image:
-    radial-gradient(circle 1.2px at 36px 26px, rgb(59 130 246 / 20%) 42%, transparent),
-    radial-gradient(circle 1.4px at 104px 86px, rgb(139 92 246 / 18%) 42%, transparent),
-    radial-gradient(circle 1px at 78px 128px, rgb(6 182 212 / 18%) 42%, transparent);
-  background-size: 140px 140px;
-  opacity: 0.56;
-  animation: agy-sp-drift-b 14s linear infinite;
-}
-@keyframes agy-sp-drift-a {
-  from {
-    background-position: 0 0;
-  }
-  to {
-    background-position: -220px -220px;
-  }
-}
-@keyframes agy-sp-drift-b {
-  from {
-    background-position: 0 0;
-  }
-  to {
-    background-position: 140px -140px;
-  }
-}
-.agy-sp-aura {
+.agy-tide-column {
   position: absolute;
-  left: 50%;
-  top: 44%;
-  width: min(640px, 92vw);
-  height: min(440px, 76vh);
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  background: radial-gradient(
-    ellipse at 50% 50%,
-    rgb(96 165 250 / 22%) 0%,
-    rgb(139 92 246 / 18%) 38%,
-    rgb(34 211 238 / 10%) 56%,
-    transparent 70%
-  );
-  animation: agy-sp-breathe 3.6s ease-in-out infinite;
+  top: 69%;
+  width: 3px;
+  height: 125px;
+  background-image: radial-gradient(circle 1.5px at 1.5px 3px, #9e90ff 60%, transparent);
+  background-size: 3px 7px;
+  background-repeat: repeat-y;
+  animation: agy-swell 3.3s ease-in-out infinite alternate;
 }
-.agy-sp-fx.light .agy-sp-aura {
-  background: radial-gradient(
-    ellipse at 50% 50%,
-    rgb(59 130 246 / 14%) 0%,
-    rgb(139 92 246 / 12%) 38%,
-    rgb(6 182 212 / 8%) 56%,
-    transparent 70%
-  );
+.agy-tide-front {
+  background-image: radial-gradient(circle 1.5px at 1.5px 3px, #62d7fc 60%, transparent);
+  height: 76px;
+  animation: agy-surge 2.6s ease-in-out infinite alternate;
 }
-.agy-sp-fx.ready .agy-sp-aura {
-  background: radial-gradient(
-    ellipse at 50% 50%,
-    rgb(34 211 238 / 28%) 0%,
-    rgb(96 165 250 / 22%) 38%,
-    rgb(139 92 246 / 14%) 58%,
-    transparent 70%
-  );
+${Array.from({ length: WAVE_COLUMNS }, (_, i) =>
+  `.agy-wave-${i}{left:${((i * 100) / WAVE_COLUMNS).toFixed(2)}%;animation-delay:-${(i * 0.123).toFixed(3)}s}`
+).join("")}
+@keyframes agy-swell {
+  from { transform: translateY(-92px); opacity: .22 }
+  to { transform: translateY(15px); opacity: .65 }
 }
-@keyframes agy-sp-breathe {
-  0%,
-  100% {
-    transform: translate(-50%, -50%) scale(0.95);
-    opacity: 0.78;
-  }
-  50% {
-    transform: translate(-50%, -50%) scale(1.06);
-    opacity: 1;
-  }
+@keyframes agy-surge {
+  from { transform: translateY(54px); opacity: .55 }
+  to { transform: translateY(-37px); opacity: .18 }
 }
-.agy-sp-orbit,
-.agy-sp-orbit2 {
+.agy-particles {
+  position: relative;
+  width: ${FRAME_WIDTH}px;
+  height: ${FRAME_HEIGHT}px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.agy-particle-sheet {
   position: absolute;
-  left: 50%;
-  top: 44%;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  mask-image: radial-gradient(circle closest-side, transparent 96%, #000 97%);
-  -webkit-mask-image: radial-gradient(circle closest-side, transparent 96%, #000 97%);
+  left: 0;
+  top: 0;
+  width: ${FRAME_WIDTH * COLUMNS}px;
+  height: ${FRAME_HEIGHT * ROWS}px;
+  animation: agy-cloud 4.25s linear infinite;
 }
-.agy-sp-orbit {
-  width: 290px;
-  height: 290px;
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg,
-    rgb(96 165 250 / 42%) 55deg,
-    rgb(34 211 238 / 36%) 115deg,
-    transparent 180deg,
-    rgb(139 92 246 / 34%) 255deg,
-    transparent 360deg
-  );
-  animation: agy-sp-spin 14s linear infinite;
+[data-role='agy.splash.atlas'] {
+  width: ${FRAME_WIDTH * COLUMNS}px;
+  height: ${FRAME_HEIGHT * ROWS}px;
+  max-width: none;
+  max-height: none;
 }
-.agy-sp-orbit2 {
-  width: 380px;
-  height: 380px;
-  opacity: 0.6;
-  background: conic-gradient(
-    from 140deg,
-    transparent 0deg,
-    rgb(139 92 246 / 32%) 60deg,
-    rgb(34 211 238 / 24%) 130deg,
-    transparent 210deg,
-    rgb(96 165 250 / 28%) 290deg,
-    transparent 360deg
-  );
-  animation: agy-sp-spin 22s linear infinite reverse;
+@keyframes agy-cloud {
+  ${frameKeys}
+  100% { transform: translate(0px,0px) }
 }
-.agy-sp-fx.light .agy-sp-orbit {
-  opacity: 0.68;
-}
-.agy-sp-fx.light .agy-sp-orbit2 {
-  opacity: 0.45;
-}
-@keyframes agy-sp-spin {
-  from {
-    transform: translate(-50%, -50%) rotate(0deg);
-  }
-  to {
-    transform: translate(-50%, -50%) rotate(360deg);
-  }
-}
-.agy-sp-beam {
-  width: min(240px, 60vw);
-  height: 2px;
-  border-radius: 999px;
-  margin-bottom: 6px;
-  background: linear-gradient(90deg, #60a5fa, #8b5cf6, #22d3ee, #60a5fa);
-  background-size: 240% 100%;
-  animation: agy-sp-shimmer 2.4s linear infinite;
-  opacity: 0.9;
-}
-@keyframes agy-sp-shimmer {
-  from {
-    background-position: 0% 0%;
-  }
-  to {
-    background-position: 240% 0%;
-  }
-}
-[data-role='omp.setup.splash'] [data-role='omp.welcome.logo'] {
-  filter: drop-shadow(0 0 18px rgb(96 165 250 / 34%)) drop-shadow(0 0 36px rgb(139 92 246 / 22%));
-  animation:
-    agy-sp-logo-in 0.65s cubic-bezier(0.16, 1, 0.3, 1) both,
-    agy-sp-float 3.4s ease-in-out 0.65s infinite;
-}
-[data-role='omp.setup.splash'] [data-role='omp.welcome.wordmark'] {
-  letter-spacing: -0.02em;
-  animation: agy-sp-wordmark-in 0.6s cubic-bezier(0.16, 1, 0.3, 1) 0.1s both;
-}
-[data-role='omp.setup.splash'] [data-role='omp.welcome.version'] {
-  animation: agy-sp-fade-up 0.55s ease-out 0.2s both;
+[data-role='omp.setup.splash'] > :not(.agy-tide):not(.agy-sp-veil) {
+  position: relative;
+  z-index: 1;
 }
 [data-role='omp.setup.splash'] [data-id='main.splash.status'] {
-  margin-top: 20px;
-  animation: agy-sp-fade-up 0.55s ease-out 0.28s both;
+  margin-bottom: 110px;
 }
-[data-role='omp.setup.splash'] [data-role='omp.setup.outro.progress'] {
-  width: min(260px, 68vw);
-}
-[data-role='omp.setup.splash'] [data-role='omp.setup.hint'] {
-  opacity: 0.72;
-  animation: agy-sp-fade-up 0.55s ease-out 0.38s both;
-}
-@keyframes agy-sp-logo-in {
-  from {
-    opacity: 0;
-    transform: translateY(18px) scale(0.84);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
+@media (max-height: 600px) {
+  .agy-tide-waves { transform: scaleY(.72) translateY(28px) }
+  [data-role='omp.setup.splash'] [data-id='main.splash.status'] {
+    margin-bottom: 80px;
   }
 }
-@keyframes agy-sp-float {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-6px);
+@media (max-height: 420px) {
+  .agy-tide-waves { display: none }
+  [data-role='omp.setup.splash'] [data-id='main.splash.status'] {
+    margin-bottom: 0;
   }
 }
-@keyframes agy-sp-wordmark-in {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-    letter-spacing: 0.08em;
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-    letter-spacing: -0.02em;
-  }
+@media (max-width: 560px) {
+  .agy-particles { transform: scale(.65); margin-bottom: -24px }
 }
-@keyframes agy-sp-fade-up {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+@media (max-width: 360px) {
+  .agy-particles { transform: scale(.48) }
 }
 .agy-sp-veil {
   position: absolute;
@@ -311,19 +150,11 @@ export const AGY_SPLASH_SURFACE_CSS = `
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .agy-sp-stars,
-  .agy-sp-stars2,
-  .agy-sp-aura,
-  .agy-sp-orbit,
-  .agy-sp-orbit2,
-  .agy-sp-beam,
-  [data-role='omp.setup.splash'] [data-role='omp.welcome.logo'],
-  [data-role='omp.setup.splash'] [data-role='omp.welcome.wordmark'],
-  [data-role='omp.setup.splash'] [data-role='omp.welcome.version'],
-  [data-role='omp.setup.splash'] [data-id='main.splash.status'],
-  [data-role='omp.setup.splash'] [data-role='omp.setup.hint'],
-  .agy-sp-veil {
+  .agy-tide-column, .agy-particle-sheet, .agy-sp-veil {
     animation: none !important;
+  }
+  .agy-particle-sheet {
+    transform: translate(0px, -${FRAME_HEIGHT * 4}px);
   }
 }
 `.trim();
@@ -402,6 +233,7 @@ export interface SplashBuildContext {
   resuming: boolean;
   modelLabel?: string | null;
   logoBlobId?: string | null;
+  particleBlobId?: string | null;
   dark: boolean;
   exiting?: boolean;
   supportsEl: boolean;
@@ -412,39 +244,43 @@ export interface SplashBuildContext {
   locale?: Locale;
 }
 
-/**
- * Builds the OMP-parity `omp.setup.splash` TSP region tree for the fullscreen startup screen.
- */
-export function buildSplashRegions(ctx: SplashBuildContext): SurfaceRegions {
-  const locale = ctx.locale ?? "en";
-  const themeClass = ctx.dark ? "dark" : "light";
-  const useCosmos = ctx.supportsEl && ctx.supportsStyles;
-  const splashChildren: TspNode[] = [];
+// Reuse the static wave nodes across ACP stage updates.
+const waveColumns: TspNode[] = Array.from({ length: WAVE_COLUMNS * 2 }, (_, i) => ({
+  id: `main.splash.wave.${i}`,
+  k: "el",
+  p: {
+    key: `wave-${i}`,
+    tag: "div",
+    class: `agy-tide-column agy-wave-${i % WAVE_COLUMNS}${i >= WAVE_COLUMNS ? " agy-tide-front" : ""}`,
+  },
+}));
 
-  if (useCosmos) {
-    const fxClasses = ["agy-sp-fx", themeClass];
-    if (ctx.stage === "ready") fxClasses.push("ready");
-    if (ctx.exiting) fxClasses.push("exiting");
-    splashChildren.push({
-      id: "main.splash.fx",
+function buildParticles(blob: string): TspNode {
+  return {
+    id: "main.splash.particles",
+    k: "el",
+    p: { key: "particles", tag: "div", class: "agy-particles" },
+    c: [{
+      id: "main.splash.sheet",
       k: "el",
-      p: { key: "fx", tag: "div", class: fxClasses.join(" ") },
-      c: [
-        { id: "main.splash.fx.stars", k: "el", p: { key: "stars", tag: "div", class: "agy-sp-stars" } },
-        { id: "main.splash.fx.stars2", k: "el", p: { key: "stars2", tag: "div", class: "agy-sp-stars2" } },
-        { id: "main.splash.fx.aura", k: "el", p: { key: "aura", tag: "div", class: "agy-sp-aura" } },
-        { id: "main.splash.fx.orbit", k: "el", p: { key: "orbit", tag: "div", class: "agy-sp-orbit" } },
-        { id: "main.splash.fx.orbit2", k: "el", p: { key: "orbit2", tag: "div", class: "agy-sp-orbit2" } },
-      ],
-    });
-  }
+      p: { key: "sheet", tag: "div", class: "agy-particle-sheet" },
+      c: [{
+        id: "main.splash.atlas",
+        k: "image",
+        p: {
+          key: "atlas",
+          role: "agy.splash.atlas",
+          blob,
+          alt: "Antigravity",
+          w: FRAME_WIDTH * COLUMNS,
+          h: FRAME_HEIGHT * ROWS,
+        },
+      }],
+    }],
+  };
+}
 
-  splashChildren.push({
-    id: "main.splash.top",
-    k: "spacer",
-    p: { key: "top", grow: 1 },
-  });
-
+function buildStaticLockup(ctx: SplashBuildContext, locale: Locale): TspNode {
   const lockupChildren: TspNode[] = [];
   if (ctx.logoBlobId) {
     lockupChildren.push({
@@ -500,12 +336,36 @@ export function buildSplashRegions(ctx: SplashBuildContext): SurfaceRegions {
     c: markChildren,
   });
 
-  splashChildren.push({
+  return {
     id: "main.splash.lockup",
     k: "row",
     p: { key: "lockup", role: "omp.welcome.lockup", align: "center", gap: "md" },
     c: lockupChildren,
-  });
+  };
+}
+
+export function buildSplashRegions(ctx: SplashBuildContext): SurfaceRegions {
+  const locale = ctx.locale ?? "en";
+  const themeClass = ctx.dark ? "dark" : "light";
+  const particles = ctx.supportsEl && ctx.supportsStyles && ctx.particleBlobId;
+  const splashChildren: TspNode[] = [];
+  if (particles) {
+    splashChildren.push({
+      id: "main.splash.fx",
+      k: "el",
+      p: { key: "fx", tag: "div", class: `agy-tide ${themeClass}` },
+      c: [{
+        id: "main.splash.waves",
+        k: "el",
+        p: { key: "waves", tag: "div", class: "agy-tide-waves" },
+        c: waveColumns,
+      }],
+    });
+  }
+  splashChildren.push(
+    { id: "main.splash.top", k: "spacer", p: { key: "top", grow: 1 } },
+    particles ? buildParticles(particles) : buildStaticLockup(ctx, locale),
+  );
 
   const stageLabel = getSplashStageLabel({
     stage: ctx.stage,
@@ -566,13 +426,6 @@ export function buildSplashRegions(ctx: SplashBuildContext): SurfaceRegions {
   }
 
   const statusChildren: TspNode[] = [];
-  if (useCosmos) {
-    statusChildren.push({
-      id: "main.splash.status.beam",
-      k: "el",
-      p: { key: "beam", tag: "div", class: "agy-sp-beam" },
-    });
-  }
   statusChildren.push({
     id: "main.splash.status.line",
     k: "row",
@@ -635,7 +488,7 @@ export function buildSplashRegions(ctx: SplashBuildContext): SurfaceRegions {
     },
   );
 
-  if (ctx.exiting && useCosmos) {
+  if (ctx.exiting && particles) {
     splashChildren.push({
       id: "main.splash.veil",
       k: "el",

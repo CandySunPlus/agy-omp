@@ -207,7 +207,6 @@ import {
 } from "./ui/prefs.ts";
 import {
   AGY_SPLASH_SURFACE_CSS,
-  ANTIGRAVITY_SPLASH_LOGO_SVG,
   buildSplashRegions,
   isSplashSkipKey,
   shouldShowStartupSplash,
@@ -219,6 +218,7 @@ import {
   SPLASH_SURFACE_ROLE,
   type StartupSplashStage,
 } from "./ui/splash.ts";
+import particleAtlas from "./ui/splash-atlas.png.base64.txt" with { type: "text" };
 import {
   ANTIGRAVITY_LOGO_SVG,
   buildMainRegion,
@@ -509,7 +509,7 @@ export class AgyOmpApp {
   private agentVersion = "";
   private updateInProgress = false;
   private logoBlobId: string | null = null;
-  private splashLogoBlobId: string | null = null;
+  private particleBlobId: string | null = null;
   private tspHelloReceived = false;
   private splashActive = false;
   private splashExiting = false;
@@ -770,7 +770,7 @@ export class AgyOmpApp {
         role: SPLASH_SURFACE_ROLE,
       });
       this.logoBlobId = this.tsp.sendBlob("image/svg+xml", loadAntigravityLogo());
-      this.splashLogoBlobId = this.tsp.sendBlob("image/svg+xml", loadAntigravitySplashLogo());
+      this.particleBlobId = this.tsp.sendBlob("image/png", Buffer.from(particleAtlas, "base64"));
       this.tsp.sendStylesheet(SPLASH_STYLESHEET_NAME, AGY_SPLASH_SURFACE_CSS);
       this.tsp.render(this.buildSplashSurfaceRegions());
     } else {
@@ -1116,7 +1116,8 @@ export class AgyOmpApp {
       stage: this.splashStage,
       resuming: Boolean(this.opts.resumeSessionId || this.opts.continueLatest),
       modelLabel: this.connecting ? null : this.getModelLabel(),
-      logoBlobId: this.splashLogoBlobId ?? this.logoBlobId,
+      logoBlobId: this.logoBlobId,
+      particleBlobId: this.tsp.hasKind("image") ? this.particleBlobId : null,
       dark: this.tsp.isDark(),
       exiting: this.splashExiting,
       supportsEl: this.tsp.hasKind("el"),
@@ -8118,12 +8119,6 @@ function loadCustomAntigravitySvg(): string | null {
 
 function loadAntigravityLogo(): string {
   return loadCustomAntigravitySvg() ?? ANTIGRAVITY_LOGO_SVG;
-}
-
-function loadAntigravitySplashLogo(): string {
-  const custom = loadCustomAntigravitySvg();
-  if (custom && !custom.includes("currentColor")) return custom;
-  return ANTIGRAVITY_SPLASH_LOGO_SVG;
 }
 
 function extractBlockText(block: AcpContentBlock): string {

@@ -50,13 +50,13 @@ function decodeApcFrames(
 }
 
 describe("Startup Splash UI Builders & Helpers", () => {
-  test("builds OMP-parity splash region tree with ambient cosmos and lockup", () => {
+  test("renders the particle title with live startup status and skip controls", () => {
     const regions = buildSplashRegions({
       agentVersion: "1.9.0",
       appVersion: "0.2.0",
       stage: "authenticating",
       resuming: false,
-      logoBlobId: "blob-splash",
+      particleBlobId: "blob-splash",
       dark: true,
       supportsEl: true,
       supportsStyles: true,
@@ -75,42 +75,10 @@ describe("Startup Splash UI Builders & Helpers", () => {
 
     const fx = findNode(splash, "main.splash.fx");
     expect(fx?.k).toBe("el");
-    expect(fx?.p?.class).toBe("agy-sp-fx dark");
-    expect(fx?.c?.map((n) => n.id)).toEqual([
-      "main.splash.fx.stars",
-      "main.splash.fx.stars2",
-      "main.splash.fx.aura",
-      "main.splash.fx.orbit",
-      "main.splash.fx.orbit2",
-    ]);
-
-    const lockup = findNode(splash, "main.splash.lockup");
-    expect(lockup?.k).toBe("row");
-    expect(lockup?.p?.role).toBe("omp.welcome.lockup");
-
-    const logo = findNode(lockup, "main.splash.lockup.logo");
-    expect(logo?.k).toBe("image");
-    expect(logo?.p).toMatchObject({
-      role: "omp.welcome.logo",
-      blob: "blob-splash",
-      w: 128,
-      h: 128,
-    });
-
-    const mark = findNode(lockup, "main.splash.lockup.mark");
-    expect(mark?.p?.role).toBe("omp.welcome.mark");
-    expect(findNode(mark, "main.splash.lockup.mark.wordmark")?.p).toMatchObject({
-      role: "omp.welcome.wordmark",
-      spans: [{ s: "strong", t: "Antigravity" }],
-    });
-    expect(findNode(mark, "main.splash.lockup.mark.version")?.p).toMatchObject({
-      role: "omp.welcome.version",
-      spans: [{ s: "dim mono", t: "agy 1.9.0 · agy-omp 0.2.0" }],
-    });
-
-    const beam = findNode(splash, "main.splash.status.beam");
-    expect(beam?.k).toBe("el");
-    expect(beam?.p?.class).toBe("agy-sp-beam");
+    const atlas = findNode(splash, "main.splash.atlas");
+    expect(atlas?.k).toBe("image");
+    expect(atlas?.p).toMatchObject({ blob: "blob-splash", alt: "Antigravity" });
+    expect(findNode(splash, "main.splash.lockup")).toBeUndefined();
 
     const spinner = findNode(splash, "main.splash.status.line.spinner");
     expect(spinner?.k).toBe("spinner");
@@ -174,7 +142,7 @@ describe("Startup Splash UI Builders & Helpers", () => {
       stage: "ready",
       resuming: true,
       modelLabel: "Orchestrator (Neon)",
-      logoBlobId: "blob-1",
+      particleBlobId: "blob-1",
       dark: false,
       exiting: true,
       supportsEl: true,
@@ -185,9 +153,7 @@ describe("Startup Splash UI Builders & Helpers", () => {
       locale: "zh",
     });
 
-    expect(findNode(readyZh.main, "main.splash.fx")?.p?.class).toBe(
-      "agy-sp-fx light ready exiting",
-    );
+    expect(findNode(readyZh.main, "main.splash.atlas")?.p?.blob).toBe("blob-1");
     expect(findNode(readyZh.main, "main.splash.status.line.icon")?.p).toMatchObject({
       name: "check",
       tone: "success",
@@ -217,6 +183,7 @@ describe("Startup Splash UI Builders & Helpers", () => {
       stage: "starting",
       resuming: false,
       logoBlobId: null,
+      particleBlobId: "blob-splash",
       dark: true,
       exiting: true,
       supportsEl: false,
@@ -228,7 +195,10 @@ describe("Startup Splash UI Builders & Helpers", () => {
     });
 
     expect(findNode(fallback.main, "main.splash.fx")).toBeUndefined();
-    expect(findNode(fallback.main, "main.splash.status.beam")).toBeUndefined();
+    expect(findNode(fallback.main, "main.splash.atlas")).toBeUndefined();
+    expect(findNode(fallback.main, "main.splash.lockup.mark.wordmark")?.p?.spans).toEqual([
+      { s: "strong", t: "Antigravity" },
+    ]);
     expect(findNode(fallback.main, "main.splash.veil")).toBeUndefined();
     expect(findNode(fallback.main, "main.splash.lockup.logo")).toBeUndefined();
     expect(findNode(fallback.main, "main.splash.status.line.spinner")).toBeUndefined();
@@ -270,9 +240,7 @@ describe("Startup Splash UI Builders & Helpers", () => {
     );
   });
 
-  test("splash CSS includes seamless star drift loops and reduced-motion safeguards", () => {
-    expect(AGY_SPLASH_SURFACE_CSS).toContain("@keyframes agy-sp-drift-a");
-    expect(AGY_SPLASH_SURFACE_CSS).toContain("@keyframes agy-sp-drift-b");
+  test("splash CSS honors reduced motion", () => {
     expect(AGY_SPLASH_SURFACE_CSS).toContain("@media (prefers-reduced-motion: reduce)");
   });
 });
@@ -538,10 +506,7 @@ function createSplashAppHarness(opts?: {
     setProgramStatus: (state) => events.push({ type: "tsp.status", data: state }),
     setTitle: () => {},
     copyToClipboard: () => {},
-    sendBlob: (_mime, data) => {
-      const text = typeof data === "string" ? data : Buffer.from(data).toString("utf8");
-      return text.includes("agyGrad") ? "blob-splash" : "blob-welcome";
-    },
+    sendBlob: (mime) => mime === "image/png" ? "blob-splash" : "blob-welcome",
     sendStylesheet: (name, css) =>
       events.push({ type: "tsp.stylesheet", data: { name, len: css?.length ?? 0 } }),
     close: (keep) => events.push({ type: "tsp.close", data: keep }),
@@ -615,6 +580,8 @@ describe("AgyOmpApp startup splash lifecycle", () => {
 
     expect(h.internal.splashActive).toBe(false);
     const renders = h.events.filter((e) => e.type === "tsp.render");
+    const initial = renders[0]!.data as SurfaceRegions;
+    expect(findNode(initial.main, "main.splash.atlas")?.p?.blob).toBe("blob-splash");
     expect(
       renders.some((r) => {
         const reg = r.data as SurfaceRegions;
