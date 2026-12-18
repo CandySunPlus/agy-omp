@@ -328,6 +328,12 @@ describe("Tern plugin manifest & Luau scripts sanity", () => {
     expect(win.includes("--host-locale")).toBe(true);
     expect(win.includes("cx.session:event")).toBe(true);
     expect(win.includes("cx.session:surface")).toBe(true);
+    expect(win.includes("sf = surf_id")).toBe(true);
+    expect(win.includes("cx.hosts:list()")).toBe(true);
+    expect(win.includes("schedule_startup_sync(")).toBe(true);
+    expect(win.includes("^[%w_%-%.]+$")).toBe(true);
+    expect(win.includes("if pane.exited ~= nil or pane.at_prompt == true")).toBe(false);
+    expect(win.includes('pane.kind == "terminal" and pane.at_prompt == true and pane.running == nil and pane.busy ~= true')).toBe(true);
     expect(win.includes("agy-host-locale=")).toBe(true);
     expect(win.includes('tern.on("focus"')).toBe(true);
     expect(win.includes('tern.on("title"')).toBe(true);

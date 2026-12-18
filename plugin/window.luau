@@ -268,10 +268,10 @@ local function sanitize_locale_tag(raw: any): string?
 		return nil
 	end
 	local trimmed = raw:match("^%s*(.-)%s*$") or raw
-	if #trimmed < 2 or #trimmed > 32 then
+	if #trimmed < 2 or #trimmed > 35 then
 		return nil
 	end
-	if trimmed:match("^[%w_%-]+$") == nil then
+	if trimmed:match("^[%w_%-%.]+$") == nil then
 		return nil
 	end
 	if normalize_locale_tag(trimmed) == nil then
@@ -323,7 +323,12 @@ local function pane_may_be_agy_omp(pane: PaneInfo): boolean
 	if pane.kind ~= nil and pane.kind ~= "terminal" and pane.kind ~= "agent" then
 		return false
 	end
-	if pane.exited ~= nil or pane.at_prompt == true then
+	if pane.exited ~= nil then
+		return false
+	end
+	-- Tern reports `at_prompt = true` for listening agent/TSP surfaces as well as
+	-- idle shells; only skip plain terminal panes sitting idle at a shell prompt.
+	if pane.kind == "terminal" and pane.at_prompt == true and pane.running == nil and pane.busy ~= true then
 		return false
 	end
 	return true
@@ -403,6 +408,7 @@ local function try_push_locale_to_pane(
 	local ok_ev = pcall(function()
 		cx.session:event(pane_id, {
 			ev = "action",
+			sf = surf_id,
 			id = target_id,
 			act = HOST_LOCALE_ACT_PREFIX .. locale_tag,
 			value = locale_tag,
@@ -420,15 +426,31 @@ local function sync_locale_to_all_panes(cx: WindowCx, raw_locale: string?, force
 	if locale_tag == nil then
 		return
 	end
+	local seen: { [number]: boolean } = {}
 	local ok_panes, panes = pcall(function()
 		return cx.session:panes()
 	end)
-	if not ok_panes or type(panes) ~= "table" then
-		return
+	if ok_panes and type(panes) == "table" then
+		for _, pane in panes :: { PaneInfo } do
+			seen[pane.pane] = true
+			if pane_may_be_agy_omp(pane) then
+				try_push_locale_to_pane(cx, pane.pane, locale_tag, force, pane)
+			end
+		end
 	end
-	for _, pane in panes :: { PaneInfo } do
-		if pane_may_be_agy_omp(pane) then
-			try_push_locale_to_pane(cx, pane.pane, locale_tag, force, pane)
+	local ok_hosts, hosts = pcall(function()
+		return cx.hosts:list()
+	end)
+	if ok_hosts and type(hosts) == "table" then
+		for _, host in hosts :: { ManagedHost } do
+			if type(host.panes) == "table" then
+				for _, pane_id in host.panes do
+					if type(pane_id) == "number" and not seen[pane_id] then
+						seen[pane_id] = true
+						try_push_locale_to_pane(cx, pane_id, locale_tag, force, nil)
+					end
+				end
+			end
 		end
 	end
 end
@@ -825,11 +847,7 @@ tern.command({
 	end,
 })
 
-persist_tern_ui_locale(nil)
-
-tern.on("window_start", function(cx: WindowCx): ()
-	persist_tern_ui_locale(nil)
-	sync_locale_to_all_panes(cx, nil, false)
+local function cancel_startup_sync_timer(): ()
 	if startup_sync_timer ~= nil then
 		local prev_timer = startup_sync_timer
 		startup_sync_timer = nil
@@ -837,12 +855,26 @@ tern.on("window_start", function(cx: WindowCx): ()
 			prev_timer:cancel()
 		end)
 	end
-	startup_sync_timer = tern.timer(600, function(timer_cx: WindowCx?): ()
+end
+
+local function schedule_startup_sync(delay_ms: number): ()
+	cancel_startup_sync_timer()
+	startup_sync_timer = tern.timer(delay_ms, function(timer_cx: WindowCx?): ()
 		startup_sync_timer = nil
 		if timer_cx ~= nil then
+			persist_tern_ui_locale(nil)
 			sync_locale_to_all_panes(timer_cx, nil, false)
 		end
 	end)
+end
+
+persist_tern_ui_locale(nil)
+schedule_startup_sync(250)
+
+tern.on("window_start", function(cx: WindowCx): ()
+	persist_tern_ui_locale(nil)
+	sync_locale_to_all_panes(cx, nil, false)
+	schedule_startup_sync(600)
 end)
 
 tern.on("locale", function(ev: LocaleEvent, cx: WindowCx): ()
@@ -894,7 +926,19 @@ tern.on("command_finished", function(ev: CommandFinishedEvent, _cx: WindowCx): (
 end)
 
 tern.on("pane_created", function(ev: { pane: number }, cx: WindowCx): ()
-	try_push_locale_to_pane(cx, ev.pane, nil, false, nil)
+	if try_push_locale_to_pane(cx, ev.pane, nil, false, nil) then
+		return
+	end
+	local ok_pane, info = pcall(function()
+		return cx.session:pane(ev.pane)
+	end)
+	if ok_pane and info ~= nil then
+		local looks_like = line_looks_like_agy_omp(info.program)
+			or (info.running ~= nil and line_looks_like_agy_omp(info.running.line))
+		if looks_like then
+			schedule_pane_locale_probe(ev.pane, 1)
+		end
+	end
 end)
 
 tern.on("pane_closed", function(ev: { pane: number }, _cx: WindowCx): ()
@@ -903,13 +947,7 @@ tern.on("pane_closed", function(ev: { pane: number }, _cx: WindowCx): ()
 end)
 
 tern.on("unload", function(_cx: any): ()
-	if startup_sync_timer ~= nil then
-		local prev_timer = startup_sync_timer
-		startup_sync_timer = nil
-		pcall(function()
-			prev_timer:cancel()
-		end)
-	end
+	cancel_startup_sync_timer()
 	for _, timer_handle in pane_probe_timers do
 		pcall(function()
 			timer_handle:cancel()

@@ -709,6 +709,24 @@ describe("cross-host Tern UI locale bridge", () => {
     expect(
       extractHostLocaleFromTspEvent({
         ev: "action",
+        sf: "acp",
+        id: "main",
+        act: `${HOST_LOCALE_BRIDGE_ACT}=zh-Hans`,
+        value: "zh-Hans",
+      }),
+    ).toBe("zh-Hans");
+    expect(
+      extractHostLocaleFromTspEvent({
+        ev: "action",
+        sf: "splash",
+        id: "main",
+        act: `${HOST_LOCALE_BRIDGE_ACT}=zh-Hans`,
+        value: "zh-Hans",
+      }),
+    ).toBe("zh-Hans");
+    expect(
+      extractHostLocaleFromTspEvent({
+        ev: "action",
         id: "agy.host",
         act: "locale",
         value: "en-US",
