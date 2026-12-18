@@ -508,7 +508,7 @@ function createSplashAppHarness(opts?: {
     setProgramStatus: (state) => events.push({ type: "tsp.status", data: state }),
     setTitle: () => {},
     copyToClipboard: () => {},
-    sendBlob: (mime) => mime === "image/png" ? "blob-splash" : `blob-${mime}`,
+    sendBlob: (mime) => `blob-${mime}`,
     sendStylesheet: (name, css) =>
       events.push({ type: "tsp.stylesheet", data: { name, len: css?.length ?? 0 } }),
     close: (keep) => events.push({ type: "tsp.close", data: keep }),
@@ -560,11 +560,12 @@ describe("AgyOmpApp startup splash lifecycle", () => {
     const run = h.app.run();
     const { main } = h.events.find((e) => e.type === "tsp.render")!.data as SurfaceRegions;
     expect(findNode(main, "main.splash.fx")?.p?.class).toContain(`agy-${splashStyle}`);
-    expect(findNode(main, "main.splash.scene.sky")?.p?.blob).toBe("blob-image/jpeg");
-    expect(findNode(main, "main.splash.scene.fx")?.p?.blob).toBe("blob-splash");
+    expect(findNode(main, "main.splash.scene.sky")?.p?.blob).toBe("blob-image/png");
+    expect(findNode(main, "main.splash.scene.fx")?.p?.blob).toBe("blob-image/png");
     expect(findNode(main, "main.splash.scene.title")?.p?.alt).toBe("Antigravity");
     expect(findNode(main, "main.splash.atlas")).toBeUndefined();
-    expect(findNode(main, "main.splash.status.progress")?.p?.value).toBe(0.18);
+    const meter = findNode(main, "main.splash.status.progress")?.p?.spans as { t: string }[];
+    expect(meter.map((span) => span.t).join("")).toBe("[####................] 18%");
     h.internal.handleKey({ name: "escape", ctrl: false, alt: false, shift: false, meta: false });
     expect(h.internal.splashActive).toBe(false);
     h.resolveAcpStart();
@@ -600,7 +601,7 @@ describe("AgyOmpApp startup splash lifecycle", () => {
     expect(h.internal.splashActive).toBe(false);
     const renders = h.events.filter((e) => e.type === "tsp.render");
     const initial = renders[0]!.data as SurfaceRegions;
-    expect(findNode(initial.main, "main.splash.atlas")?.p?.blob).toBe("blob-splash");
+    expect(findNode(initial.main, "main.splash.atlas")?.p?.blob).toBe("blob-image/png");
     expect(
       renders.some((r) => {
         const reg = r.data as SurfaceRegions;

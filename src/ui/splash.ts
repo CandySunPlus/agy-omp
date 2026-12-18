@@ -377,6 +377,7 @@ export function buildSplashRegions(ctx: SplashBuildContext): SurfaceRegions {
     modelLabel: ctx.modelLabel,
     locale,
   });
+  const terminal = art && art.style !== "tide";
   const lineChildren: TspNode[] = [];
   if (ctx.stage === "ready") {
     lineChildren.push(
@@ -396,6 +397,24 @@ export function buildSplashRegions(ctx: SplashBuildContext): SurfaceRegions {
         },
       },
     );
+  } else if (terminal) {
+    lineChildren.push(
+      {
+        id: "main.splash.status.line.text",
+        k: "text",
+        p: {
+          key: "text",
+          role: "omp.setup.outro.status",
+          wrap: "none",
+          spans: [{ s: "mono strong", t: "> " }, { s: "mono", t: stageLabel }],
+        },
+      },
+      {
+        id: "main.splash.status.line.cursor",
+        k: "el",
+        p: { key: "cursor", tag: "div", class: "agy-cursor" },
+      },
+    );
   } else {
     if (ctx.supportsSpinner) {
       lineChildren.push({
@@ -404,8 +423,7 @@ export function buildSplashRegions(ctx: SplashBuildContext): SurfaceRegions {
         p: { key: "spinner", style: "orbit", tone: "accent" },
       });
     }
-    // Native shimmer uses the host palette, which can be dark on a cinematic backdrop.
-    if (ctx.supportsShimmer && (!art || art.style === "tide")) {
+    if (ctx.supportsShimmer) {
       lineChildren.push({
         id: "main.splash.status.line.shimmer",
         k: "shimmer",
@@ -437,7 +455,25 @@ export function buildSplashRegions(ctx: SplashBuildContext): SurfaceRegions {
     p: { key: "line", align: "center", gap: "xs" },
     c: lineChildren,
   });
-  if (ctx.supportsProgress) {
+  if (terminal) {
+    const fraction = getSplashStageProgress(ctx.stage);
+    const cells = 20;
+    const filled = Math.round(fraction * cells);
+    statusChildren.push({
+      id: "main.splash.status.progress",
+      k: "text",
+      p: {
+        key: "progress",
+        wrap: "none",
+        spans: [
+          { s: "mono muted", t: "[" },
+          { s: "mono strong", t: "#".repeat(filled) },
+          { s: "mono muted", t: `${".".repeat(cells - filled)}] ` },
+          { s: "mono strong", t: `${Math.round(fraction * 100)}%` },
+        ],
+      },
+    });
+  } else if (ctx.supportsProgress) {
     statusChildren.push({
       id: "main.splash.status.progress",
       k: "progress",

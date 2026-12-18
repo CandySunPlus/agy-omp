@@ -1,11 +1,11 @@
 import type { TspClient } from "../../tsp/client.ts";
 import type { TspNode } from "../../tsp/types.ts";
 import tide from "../splash-atlas.png.base64.txt" with { type: "text" };
-import gate from "./gate.jpg.base64.txt" with { type: "text" };
+import gate from "./gate.png.base64.txt" with { type: "text" };
 import gateFx from "./gate-fx.png.base64.txt" with { type: "text" };
-import orbit from "./orbit.jpg.base64.txt" with { type: "text" };
+import orbit from "./orbit.png.base64.txt" with { type: "text" };
 import orbitFx from "./orbit-fx.png.base64.txt" with { type: "text" };
-import terrain from "./terrain.jpg.base64.txt" with { type: "text" };
+import terrain from "./terrain.png.base64.txt" with { type: "text" };
 import terrainFx from "./terrain-fx.png.base64.txt" with { type: "text" };
 import title from "./title.png.base64.txt" with { type: "text" };
 
@@ -39,10 +39,10 @@ export function prepareSplashArt(tsp: Pick<TspClient, "sendBlob">, style: Splash
       p: {
         key,
         role: `agy.splash.${key}`,
-        blob: tsp.sendBlob(key === "sky" ? "image/jpeg" : "image/png", Buffer.from(data, "base64")),
+        blob: tsp.sendBlob("image/png", Buffer.from(data, "base64")),
         alt: isTitle ? "Antigravity" : "",
-        w: isTitle ? 324 : 1600,
-        h: isTitle ? 126 : 1000,
+        w: isTitle ? 368 : 1600,
+        h: isTitle ? 48 : 1000,
       },
     };
   }
@@ -134,41 +134,54 @@ export const SCENE_CSS = `
   100% { transform: translateY(27%); opacity: 0 }
 }
 [data-role='agy.splash.title'] {
-  width: 324px;
-  height: 126px;
-  animation: agy-arrive .72s ease-out both;
+  width: 368px;
+  height: 48px;
+  animation: agy-arrive .42s steps(6) both;
 }
 @keyframes agy-arrive {
-  from { transform: scale(.74); opacity: .25 }
-  to { transform: scale(1); opacity: 1 }
+  from { transform: translateY(8px); opacity: .25 }
+  to { transform: translateY(0); opacity: 1 }
 }
 [data-role='omp.setup.splash'] .agy-scene ~ [data-id='main.splash.status'] {
   margin-bottom: 0;
   margin-top: 12px;
 }
 .agy-scene ~ [data-id='main.splash.status'], .agy-scene ~ [data-id='main.splash.hint'] {
-  background: #070b1cba;
-  padding: 6px 14px;
-  border-radius: 8px;
+  background: #04070dba;
+  padding: 5px 12px;
   color: #d9e5ff;
 }
 .agy-scene ~ [data-id='main.splash.hint'] * { color: #c1cce4 }
 .agy-scene ~ [data-id='main.splash.status'] [data-role='omp.setup.outro.status'] {
   margin: 0;
 }
-.agy-scene ~ [data-id='main.splash.status'] .sf-t-muted { color: #e2edff }
+.agy-scene ~ [data-id='main.splash.status'] .sf-t-mono {
+  font-family: monospace;
+  color: #d9e5ff;
+}
+.agy-scene ~ [data-id='main.splash.status'] .sf-t-muted { color: #9aaabb }
 .agy-scene ~ [data-id='main.splash.status'] .sf-t-success { color: #87f6c9 }
-.agy-orbit ~ [data-id='main.splash.status'] .sf-progress .fill { background: #61daff }
-.agy-gate ~ [data-id='main.splash.status'] .sf-progress .fill { background: #ffab58 }
-.agy-terrain ~ [data-id='main.splash.status'] .sf-progress .fill { background: #f587ff }
+.agy-orbit ~ [data-id='main.splash.status'] .sf-t-strong { color: #61eaff }
+.agy-gate ~ [data-id='main.splash.status'] .sf-t-strong { color: #ffab58 }
+.agy-terrain ~ [data-id='main.splash.status'] .sf-t-strong { color: #f587ff }
+.agy-cursor {
+  width: 7px;
+  height: 13px;
+  background: #d9e5ff;
+  animation: agy-blink 1s steps(1) infinite;
+}
+@keyframes agy-blink {
+  0%, 100% { opacity: 1 }
+  55% { opacity: 0 }
+}
 @media (max-width: 680px) {
-  [data-role='agy.splash.title'] { max-width: 216px; max-height: 84px }
+  [data-role='agy.splash.title'] { max-width: 253px; max-height: 33px }
 }
 @media (max-height: 460px) {
-  [data-role='agy.splash.title'] { max-width: 216px; max-height: 84px }
+  [data-role='agy.splash.title'] { max-width: 253px; max-height: 33px }
 }
 @media (prefers-reduced-motion: reduce) {
   .agy-scene [data-role='agy.splash.sky'], .agy-scene [data-role='agy.splash.fx'],
-  [data-role='agy.splash.title'] { animation: none !important }
+  [data-role='agy.splash.title'], .agy-cursor { animation: none !important }
 }
 `;
