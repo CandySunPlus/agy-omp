@@ -238,6 +238,7 @@ describe("Native OMP Prefs Builder", () => {
     expect(sections[0]?.rows.map((r) => r.id)).toEqual([
       "ui:permissionStyle",
       "mode",
+      "ui:sandboxMode",
       "ui:queuedMessages",
       "ui:projectMcpMode",
     ]);
@@ -369,9 +370,10 @@ describe("Native OMP Prefs Builder", () => {
       { page: "shortcuts", query: "host", cursor: 0, focus: null },
       ctx,
     );
-    expect(crossPage.length).toBe(1);
-    expect(crossPage[0]?.page).toBe("composer");
-    expect(crossPage[0]?.rows.map((r) => r.id)).toEqual(["ui:hostChips"]);
+    expect(crossPage.map((section) => [section.page, section.rows.map((r) => r.id)])).toEqual([
+      ["session", ["ui:sandboxMode"]],
+      ["composer", ["ui:hostChips"]],
+    ]);
 
     const zhCtx = makePrefsContext({
       locale: "zh",
@@ -570,6 +572,25 @@ describe("AgyOmpApp Prefs Search & Focus Parity", () => {
   function findPrefsNode(regions: SurfaceRegions | undefined): TspNode | undefined {
     return regions?.layer?.c?.find((n) => n.id === PREFS_NODE_ID);
   }
+
+  test("sandbox changes persist for the next launch and reset to inherited policy", async () => {
+    const h = createPrefsAppHarness();
+    h.internal.openConfigPicker("session");
+    for (const [value, expected] of [["off", false], ["on", true], [null, undefined]] as const) {
+      h.internal.handleTspEvent({
+        ev: "change", sf: "acp", id: PREFS_NODE_ID, item: "ui:sandboxMode", value,
+      });
+      await h.flush();
+      const next = new AgyOmpApp({ cwd: process.env.XDG_CONFIG_HOME!, splash: false });
+      expect(next["launchSandbox"]).toBe(expected);
+      expect(next["settings"].sandboxMode).toBe(value ?? "inherit");
+      if (value === "off") {
+        const forced = new AgyOmpApp({ cwd: process.env.XDG_CONFIG_HOME!, sandbox: true });
+        expect(forced["launchSandbox"]).toBe(true);
+      }
+    }
+    h.dispose();
+  });
 
   test("openConfigPicker attaches search input and emits atomic focus in render extraOps", async () => {
     const h = createPrefsAppHarness();

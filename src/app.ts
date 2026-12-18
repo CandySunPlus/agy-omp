@@ -544,6 +544,7 @@ export class AgyOmpApp {
   private opts: AppLaunchOptions;
   private tsp: TspClient;
   private acp: AcpClient;
+  private readonly launchSandbox: boolean | undefined;
   private editor = new EditorState();
   private settings: UiSettings;
   private commands: CommandRegistry;
@@ -664,6 +665,8 @@ export class AgyOmpApp {
     this.opts = opts;
     this.ternPaneId = sanitizePaneId(process.env.TERN_PANE);
     this.settings = loadSettings();
+    const sandbox = this.settings.sandboxMode;
+    this.launchSandbox = opts.sandbox ?? (sandbox === "inherit" ? undefined : sandbox === "on");
     if (opts.skipPermissions) {
       this.yoloMode = true;
     }
@@ -732,7 +735,7 @@ export class AgyOmpApp {
     this.acp = new AcpClient({
       binary: opts.agyBinary ?? "agy",
       cwd: opts.cwd,
-      sandbox: opts.sandbox,
+      sandbox: this.launchSandbox,
       skipPermissions: opts.skipPermissions,
       agent: opts.agent,
       addDirs: opts.addDirs,
@@ -1446,7 +1449,9 @@ export class AgyOmpApp {
       this.yoloMode = true;
 
       if (this.sessionId) {
-        const backing = resolveYoloBackingMode(this.configOptions, this.modes?.availableModes);
+        const backing = resolveYoloBackingMode(
+          this.configOptions, this.modes?.availableModes, this.launchSandbox,
+        );
         if (backing && currentUpstream !== backing) {
           await this.setUpstreamMode(backing);
         }
@@ -4553,7 +4558,7 @@ export class AgyOmpApp {
       return;
     }
     const sides = this.sideTurns ??= new SideTurns({
-      binary: this.opts.agyBinary, cwd: this.opts.cwd, sandbox: this.opts.sandbox,
+      binary: this.opts.agyBinary, cwd: this.opts.cwd, sandbox: this.launchSandbox,
     }, () => this.scheduleRender());
     const op = sideCommand(arg);
     if (op.action === "history") {
@@ -5038,6 +5043,8 @@ export class AgyOmpApp {
       this.commands.setLocale(this.getLocale());
     } else if (itemId === "ui:syncAgySettings") {
       this.settings.syncAgySettings = value === null ? true : Boolean(value);
+    } else if (itemId === "ui:sandboxMode") {
+      this.settings.sandboxMode = value === "on" || value === "off" ? value : "inherit";
     } else if (itemId === "ui:permissionStyle") {
       const nextStyle = value === "modal" || value === "dock" ? value : "inline";
       this.settings.permissionStyle = nextStyle;
@@ -9186,6 +9193,8 @@ function loadSettings(): UiSettings {
   const parsed = readOmpSettings() as Partial<UiSettings>;
   const merged: UiSettings = { ...DEFAULT_SETTINGS, ...parsed };
   merged.language = normalizeLanguagePreference(parsed.language);
+  merged.sandboxMode =
+    parsed.sandboxMode === "on" || parsed.sandboxMode === "off" ? parsed.sandboxMode : "inherit";
   merged.splashStyle = normalizeSplashStyle(parsed.splashStyle);
   merged.projectMcpMode = normalizeProjectMcpMode(parsed.projectMcpMode);
   merged.gitViewMode =

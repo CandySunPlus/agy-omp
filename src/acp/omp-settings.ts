@@ -284,10 +284,12 @@ function collectAdvertisedModeEntries(
 export function resolveYoloBackingMode(
   configOptions: AcpConfigOption[],
   availableModes?: AcpSessionMode[] | null,
+  sandbox?: boolean,
 ): string | null {
+  // Native auto implicitly enables the terminal sandbox, even without --sandbox.
   const ids = collectAdvertisedModeEntries(configOptions, availableModes)
     .map((m) => m.id)
-    .filter((id) => !isYoloModeId(id));
+    .filter((id) => !isYoloModeId(id) && (sandbox !== false || id.toLowerCase() !== "auto"));
 
   if (ids.length === 0) return null;
 

@@ -130,6 +130,9 @@ describe("omp-settings & virtual YOLO helpers", () => {
     );
     expect(resolveYoloBackingMode(makeModeConfig(["plan", "default"]))).toBe("default");
     expect(resolveYoloBackingMode(makeModeConfig(["plan"]))).toBeNull();
+    expect(resolveYoloBackingMode(makeModeConfig(["auto", "accept-edits", "default"]), null, false))
+      .toBe("accept-edits");
+    expect(resolveYoloBackingMode(makeModeConfig(["auto", "plan"]), null, false)).toBeNull();
 
     // Falls back to legacy availableModes when configOptions has no options
     expect(

@@ -129,6 +129,7 @@ export interface UiSettings {
   queuedMessages?: QueuedMessageMode;
   recentCommands?: string[];
   permissionStyle?: "inline" | "dock" | "modal";
+  sandboxMode?: "inherit" | "on" | "off";
   showTodoHud?: boolean;
   useToasts?: boolean;
   startupSplash?: boolean;

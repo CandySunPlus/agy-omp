@@ -291,6 +291,9 @@ export const en = {
   "prefs.row.orchReload.hint": "Restart ACP worker now so updated planner/executor take effect",
   "prefs.row.orchReload.btn": "Reload worker",
   "prefs.section.execution": "Execution & Approvals",
+  "prefs.row.sandbox.label": "Terminal sandbox",
+  "prefs.row.sandbox.inherit": "Inherit agy",
+  "prefs.row.sandbox.hint": "Restart agy-omp to apply. Auto mode and --sandbox force it on. Off lets commands run directly on the host.",
   "prefs.row.permStyle.label": "Permission prompts",
   "prefs.row.permStyle.hint":
     "Dock dialog rises above composer; inline renders inside tool card",

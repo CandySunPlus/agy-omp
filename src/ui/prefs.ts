@@ -452,6 +452,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
   const currentModeVal =
     modeChoices.find((m) => m.value === ctx.modeId)?.value ?? modeChoices[0]!.value;
   const permStyle = ctx.settings.permissionStyle ?? "inline";
+  const sandboxMode = ctx.settings.sandboxMode ?? "inherit";
   const queuedMode: QueuedMessageMode =
     ctx.settings.queuedMessages === "send-immediately" ? "send-immediately" : "queue";
   const projectMcpMode: ProjectMcpMode = ctx.settings.projectMcpMode ?? "trusted";
@@ -501,6 +502,22 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
           value: currentModeVal,
           options: modeChoices,
           style: "menu",
+        },
+      },
+      {
+        id: "ui:sandboxMode",
+        label: t(locale, "prefs.row.sandbox.label"),
+        hint: t(locale, "prefs.row.sandbox.hint"),
+        ...changedMeta(sandboxMode !== "inherit", t(locale, "prefs.row.sandbox.inherit")),
+        control: {
+          k: "choice",
+          value: sandboxMode,
+          options: [
+            { value: "inherit", label: t(locale, "prefs.row.sandbox.inherit") },
+            { value: "on", label: t(locale, "common.on") },
+            { value: "off", label: t(locale, "common.off") },
+          ],
+          style: "segmented",
         },
       },
       {

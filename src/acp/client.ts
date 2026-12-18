@@ -60,7 +60,9 @@ export class AcpClient {
     const bin = this.opts.binary ?? "agy";
     const args = this.opts.args ?? ["acp", "--process-per-session"];
     const fullArgs = [...args];
-    if (this.opts.sandbox) fullArgs.push("--sandbox");
+    if (this.opts.sandbox !== undefined) {
+      fullArgs.push(this.opts.sandbox ? "--sandbox" : "--sandbox=false");
+    }
     if (this.opts.skipPermissions) fullArgs.push("--dangerously-skip-permissions");
     if (this.opts.agent) fullArgs.push("--agent", this.opts.agent);
     if (this.opts.addDirs) {

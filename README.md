@@ -184,7 +184,7 @@ When the main turn ends, choose **Follow up** on a linked, idle child. Check the
 | `/plan-review [file]` | Review a plan, `S` to save as, arrows to choose a model. Confirmation prepares a draft without sending it. |
 | `/mcp add [name]` | Add a project-local server. Saved disabled; review before trusting and enabling. |
 | `/new` / `/copy` / `/clear` | Start a new session / Copy last answer (OSC 52) / Clear visible transcript |
-| `/config` (`/settings`) | Open unified settings & ACP config picker (`Ctrl+O` toggles all tool outputs) |
+| `/config` (`/settings`) | Open unified settings & ACP config picker (`Ctrl+O` toggles all tool outputs). Choose Inherit agy, On or Off under Session & ACP → Terminal sandbox, then restart `agy-omp`. Auto mode and `--sandbox` force it on; Off prevents YOLO from selecting Auto. |
 | `/agents` · `Ctrl+S` | Agent Hub or tray focus. `Enter` opens a child, `V` toggles the public conversation, `/` searches and `[` / `]` page. Use the composer breadcrumbs to return to ancestors. |
 | `/hub` | Open the work tape on tray hosts, or Activity on older hosts. |
 | `Ctrl+T` | Expand or collapse the live task checklist. When agy reports steps, progress also appears above the composer and is restored on resume. |
