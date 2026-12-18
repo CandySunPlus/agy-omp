@@ -250,6 +250,68 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
     expect(idleDock.c?.[0]?.c?.find((n) => n.id === "dock.composer.line")?.c?.[0]?.p?.placeholder).toContain(
       "向 Antigravity 提问",
     );
+    expect(
+      idleDock.c?.[0]
+        ?.c?.find((n) => n.id === "dock.composer.bar")
+        ?.c?.find((n) => n.id === "dock.composer.bar.send")
+        ?.c?.find((n) => n.id === "dock.composer.bar.send.label")?.p?.text,
+    ).toBe("发送");
+
+    const busyQueueSendDock = buildDockRegion({
+      draftText: "继续",
+      cursor: 2,
+      decor: [],
+      busy: true,
+      connecting: false,
+      workingLabel: "思考中",
+      turnStartedAt: 1000,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: "High",
+      hasModeOption: true,
+      hasEffortOption: true,
+      usage: null,
+      tokensPerSec: 0,
+      settings: { ...zhSettings, queuedMessages: "queue" },
+      now: 2000,
+    });
+    expect(
+      busyQueueSendDock.c?.[1]
+        ?.c?.find((n) => n.id === "dock.composer.bar")
+        ?.c?.find((n) => n.id === "dock.composer.bar.send")
+        ?.c?.find((n) => n.id === "dock.composer.bar.send.label")?.p?.text,
+    ).toBe("排队");
+
+    const busySteerSendDock = buildDockRegion({
+      draftText: "继续",
+      cursor: 2,
+      decor: [],
+      busy: true,
+      connecting: false,
+      workingLabel: "思考中",
+      turnStartedAt: 1000,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: "High",
+      hasModeOption: true,
+      hasEffortOption: true,
+      usage: null,
+      tokensPerSec: 0,
+      settings: { ...zhSettings, queuedMessages: "send-immediately" },
+      now: 2000,
+    });
+    expect(
+      busySteerSendDock.c?.[1]
+        ?.c?.find((n) => n.id === "dock.composer.bar")
+        ?.c?.find((n) => n.id === "dock.composer.bar.send")
+        ?.c?.find((n) => n.id === "dock.composer.bar.send.label")?.p?.text,
+    ).toBe("引导");
 
     const sessionPrefsNode = buildPrefsNode(
       { page: "session", query: "", cursor: 0, focus: null },

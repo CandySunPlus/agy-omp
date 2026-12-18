@@ -320,10 +320,19 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(deliverySeg?.p?.tone).toBe("muted");
     expect(deliverySeg?.p?.actions).toEqual({ click: "toggle-queued-messages" });
     expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.rate")?.p?.text).toBe("42.3 tok/s");
-    // Draft is non-empty so send kbd is shown instead of Stop
-    const sendKbd = bar?.c?.find((n) => n.id === "dock.composer.bar.send");
-    expect(sendKbd).toBeDefined();
-    expect(sendKbd?.p?.title).toContain("Queue");
+    // Draft is non-empty so send action is shown instead of Stop
+    const sendBtn = bar?.c?.find((n) => n.id === "dock.composer.bar.send");
+    expect(sendBtn?.k).toBe("row");
+    expect(sendBtn?.p?.role).toBe("omp.composer.send");
+    expect(sendBtn?.p?.actions).toEqual({ click: "submit-draft" });
+    expect(sendBtn?.p?.title).toContain("Queue");
+    expect(sendBtn?.c?.find((n) => n.id === "dock.composer.bar.send.label")?.p).toMatchObject({
+      text: "Queue",
+      tone: "muted",
+    });
+    expect(sendBtn?.c?.find((n) => n.id === "dock.composer.bar.send.key")?.p).toMatchObject({
+      keys: ["enter"],
+    });
 
     // Busy + send-immediately mode flips delivery seg, placeholder, and send tooltip
     const steerBusy = buildDockRegion({
@@ -357,7 +366,17 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(steerDeliverySeg?.p?.text).toBe("Steer");
     expect(steerDeliverySeg?.p?.tone).toBe("accent");
     expect(steerDeliverySeg?.p?.actions).toEqual({ click: "toggle-queued-messages" });
-    expect(steerBar?.c?.find((n) => n.id === "dock.composer.bar.send")?.p?.title).toContain("Steer turn");
+    const steerSendBtn = steerBar?.c?.find((n) => n.id === "dock.composer.bar.send");
+    expect(steerSendBtn?.p?.tone).toBe("accent");
+    expect(steerSendBtn?.p?.title).toContain("Steer turn");
+    expect(steerSendBtn?.c?.find((n) => n.id === "dock.composer.bar.send.label")?.p).toMatchObject({
+      text: "Steer",
+      tone: "accent",
+    });
+    expect(steerSendBtn?.c?.find((n) => n.id === "dock.composer.bar.send.key")?.p).toMatchObject({
+      keys: ["enter"],
+      tone: "accent",
+    });
 
     // Idle hides delivery seg
     const idleDock = buildDockRegion({
@@ -381,11 +400,19 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       settings: SETTINGS,
       now: 2000,
     });
-    const idleExtras = idleDock.c
+    const idleBar = idleDock.c
       ?.find((n) => n.id === "dock.composer")
-      ?.c?.find((n) => n.id === "dock.composer.bar")
-      ?.c?.find((n) => n.id === "dock.composer.bar.extras");
+      ?.c?.find((n) => n.id === "dock.composer.bar");
+    const idleExtras = idleBar?.c?.find((n) => n.id === "dock.composer.bar.extras");
     expect(idleExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")).toBeUndefined();
+    const idleSendBtn = idleBar?.c?.find((n) => n.id === "dock.composer.bar.send");
+    expect(idleSendBtn?.c?.find((n) => n.id === "dock.composer.bar.send.label")?.p).toMatchObject({
+      text: "Send",
+      tone: "muted",
+    });
+    expect(idleSendBtn?.c?.find((n) => n.id === "dock.composer.bar.send.key")?.p).toMatchObject({
+      keys: ["enter"],
+    });
 
     // Empty draft while busy switches trailing action to Stop
     const busyEmpty = buildDockRegion({
