@@ -22,7 +22,7 @@ const SETTINGS: UiSettings = {
 };
 
 describe("OMP UI Builders (Tern ACP parity)", () => {
-  test("renders omp.welcome card with logo blob, wordmark, version, and tip", () => {
+  test("renders a direct welcome card for Tern's empty-session layout", () => {
     const main = buildMainRegion({
       agentName: "Google Antigravity",
       agentVersion: "1.5.30",
@@ -38,23 +38,8 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       now: 1000,
     });
     expect(main.id).toBe("main");
-    const welcomeBlock = main.c?.[0];
-    expect(welcomeBlock?.id).toBe("main.e0");
-    expect(welcomeBlock?.k).toBe("col");
-    expect(welcomeBlock?.p?.role).toBe("omp.welcome.block");
-    expect(welcomeBlock?.c?.[0]).toEqual({
-      id: "main.e0.top",
-      k: "spacer",
-      p: { key: "top", size: "sm" },
-    });
-    expect(welcomeBlock?.c?.[2]).toEqual({
-      id: "main.e0.bot",
-      k: "spacer",
-      p: { key: "bot", size: "sm" },
-    });
-
-    const welcome = welcomeBlock?.c?.[1];
-    expect(welcome?.id).toBe("main.e0.card");
+    const welcome = main.c?.[0];
+    expect(welcome?.id).toBe("main.e0");
     expect(welcome?.k).toBe("card");
     expect(welcome?.p?.role).toBe("omp.welcome");
 
@@ -62,9 +47,9 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(lockup?.c?.find((n) => n.id === "main.e0.lockup.logo")?.p?.blob).toBe("sha256-test");
     const mark = lockup?.c?.find((n) => n.id === "main.e0.lockup.mark");
     expect(mark?.c?.find((n) => n.id === "main.e0.lockup.mark.version")?.p?.spans).toEqual([
-      { t: `agy 1.5.30 · agy-omp ${AGY_OMP_VERSION}`, s: "dim mono" },
+      { t: "1.5.30", s: "dim" },
     ]);
-    expect(welcome?.c?.some((n) => n.id === "main.e0.tip")).toBe(true);
+    expect(welcome?.c?.some((n) => n.id === "main.e0.tip")).toBe(false);
 
     const noAgentMain = buildMainRegion({
       agentName: "Google Antigravity",
@@ -80,12 +65,10 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       settings: SETTINGS,
       now: 1000,
     });
-    const noAgentMark = noAgentMain.c?.[0]?.c?.[1]?.c
+    const noAgentMark = noAgentMain.c?.[0]?.c
       ?.find((n) => n.id === "main.e0.lockup")
       ?.c?.find((n) => n.id === "main.e0.lockup.mark");
-    expect(noAgentMark?.c?.find((n) => n.id === "main.e0.lockup.mark.version")?.p?.spans).toEqual([
-      { t: "agy-omp 9.9.9", s: "dim mono" },
-    ]);
+    expect(noAgentMark?.c?.some((n) => n.id === "main.e0.lockup.mark.version")).toBe(false);
   });
 
   test("renders flat main children for prompts, thoughts, todo plan, bash, edit, read, reply, and notices", () => {
@@ -206,6 +189,8 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     });
 
     const kids = main.c ?? [];
+    expect(kids[0]?.p?.role).toBe("omp.welcome.block");
+    expect(kids[0]?.c?.[1]?.c?.some((n) => n.id === "main.e0.tip")).toBe(true);
     expect(kids.map((n) => n.id)).toEqual([
       "main.e0",
       "main.p1",

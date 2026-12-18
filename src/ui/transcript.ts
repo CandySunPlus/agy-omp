@@ -256,18 +256,21 @@ function buildWelcomeCard(ctx: TranscriptContext, locale: Locale): TspNode {
     },
   ];
 
-  const versionText = formatWelcomeVersion({
-    connecting: ctx.connecting,
-    agentVersion: ctx.agentVersion,
-    appVersion: ctx.appVersion,
-    locale,
-  });
+  const landing = ctx.items.length === 0 && !ctx.connectionError;
+  const versionText = landing
+    ? (ctx.connecting ? t(locale, "common.connecting") : ctx.agentVersion.trim())
+    : formatWelcomeVersion({
+        connecting: ctx.connecting,
+        agentVersion: ctx.agentVersion,
+        appVersion: ctx.appVersion,
+        locale,
+      });
   if (versionText) {
     markChildren.push({
       id: "main.e0.lockup.mark.version",
       k: "text",
       p: {
-        spans: [{ t: versionText, s: "dim mono" }],
+        spans: [{ t: versionText, s: landing ? "dim" : "dim mono" }],
         key: "version",
         role: "omp.welcome.version",
         wrap: "none",
@@ -297,6 +300,19 @@ function buildWelcomeCard(ctx: TranscriptContext, locale: Locale): TspNode {
       },
       c: lockupChildren,
     },
+  ];
+
+  // Tern recognizes the empty session by its top-level welcome card.
+  if (landing) {
+    return {
+      id: "main.e0",
+      k: "card",
+      p: { key: "e0", role: "omp.welcome" },
+      c: cardChildren,
+    };
+  }
+
+  cardChildren.push(
     {
       id: "main.e0.tip",
       k: "row",
@@ -328,7 +344,7 @@ function buildWelcomeCard(ctx: TranscriptContext, locale: Locale): TspNode {
         },
       ],
     },
-  ];
+  );
 
   if (ctx.connectionError) {
     cardChildren.push({
