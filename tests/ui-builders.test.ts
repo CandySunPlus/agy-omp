@@ -317,10 +317,7 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     const extras = bar?.c?.find((n) => n.id === "dock.composer.bar.extras");
     expect(extras?.k).toBe("status");
     expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.orch")?.p?.text).toBe("Carbon → Neon");
-    const deliverySeg = extras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery");
-    expect(deliverySeg?.p?.text).toBe("Queue");
-    expect(deliverySeg?.p?.tone).toBe("muted");
-    expect(deliverySeg?.p?.actions).toEqual({ click: "toggle-queued-messages" });
+    expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")).toBeUndefined();
     expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.rate")?.p?.text).toBe("42.3 tok/s");
     // Draft is non-empty so send kbd is shown instead of Stop
     const sendBtn = bar?.c?.find((n) => n.id === "dock.composer.bar.send");
@@ -333,7 +330,7 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(sendBtn?.p?.title).toContain("⌥⏎ / ⌃⏎");
     expect(sendBtn?.p?.title).toContain("⌃Q");
 
-    // Busy + send-immediately mode flips delivery seg, placeholder, and send tooltip
+    // Busy + send-immediately mode flips placeholder and send tooltip
     const steerBusy = buildDockRegion({
       draftText: "redirect",
       cursor: 8,
@@ -361,10 +358,7 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(steerEditor?.p?.placeholder).toContain("Queue after turn (Alt+Enter / Ctrl+Enter)");
     const steerBar = steerComposer?.c?.find((n) => n.id === "dock.composer.bar");
     const steerExtras = steerBar?.c?.find((n) => n.id === "dock.composer.bar.extras");
-    const steerDeliverySeg = steerExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery");
-    expect(steerDeliverySeg?.p?.text).toBe("Steer");
-    expect(steerDeliverySeg?.p?.tone).toBe("accent");
-    expect(steerDeliverySeg?.p?.actions).toEqual({ click: "toggle-queued-messages" });
+    expect(steerExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")).toBeUndefined();
     const steerSendBtn = steerBar?.c?.find((n) => n.id === "dock.composer.bar.send");
     expect(steerSendBtn?.k).toBe("kbd");
     expect(steerSendBtn?.p?.tone).toBe("accent");

@@ -198,7 +198,7 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
     const extras = composer?.c
       ?.find((n) => n.id === "dock.composer.bar")
       ?.c?.find((n) => n.id === "dock.composer.bar.extras");
-    expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")?.p?.text).toBe("排队");
+    expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")).toBeUndefined();
 
     const steerDock = buildDockRegion({
       draftText: "",
@@ -221,10 +221,14 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
       settings: { ...zhSettings, queuedMessages: "send-immediately" },
       now: 2000,
     });
-    const steerExtras = steerDock.c?.[1]
+    const steerComposer = steerDock.c?.[1];
+    expect(steerComposer?.c?.find((n) => n.id === "dock.composer.line")?.c?.[0]?.p?.placeholder).toContain(
+      "直接引导当前轮次",
+    );
+    const steerExtras = steerComposer
       ?.c?.find((n) => n.id === "dock.composer.bar")
       ?.c?.find((n) => n.id === "dock.composer.bar.extras");
-    expect(steerExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")?.p?.text).toBe("引导");
+    expect(steerExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")).toBeUndefined();
 
     const idleDock = buildDockRegion({
       draftText: "",

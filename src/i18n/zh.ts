@@ -116,12 +116,6 @@ export const zh: Record<EnMessageKey, string> = {
     "直接引导当前轮次（Enter）· 排队到本轮后（Alt+Enter / Ctrl+Enter）",
   "composer.placeholder.busyQueue":
     "排队后续消息（Enter）· 立即引导（Alt+Enter / Ctrl+Enter）",
-  "composer.delivery.steer": "引导",
-  "composer.delivery.queue": "排队",
-  "composer.delivery.steerTitle":
-    "Enter 直接引导当前轮次 · Alt+Enter / Ctrl+Enter 排队 · 点击切换",
-  "composer.delivery.queueTitle":
-    "Enter 排队到本轮后 · Alt+Enter / Ctrl+Enter 立即引导 · 点击切换",
   "composer.effortTitle": "思考强度：{level} · 点击切换  ⇧⇥",
   "composer.modelTitle": "模型：{model} · 点击切换",
   "composer.modeYoloTitle": "模式：YOLO（自动批准所有权限）· 点击切换",
@@ -713,8 +707,6 @@ export const zh: Record<EnMessageKey, string> = {
   "toast.copiedTool": "已复制工具输出",
   "toast.copiedMessage": "已复制消息",
   "toast.langUpdated": "界面语言已切换为：{label}",
-  "toast.midTurnSteer": "运行中发送模式：立即发送（引导）",
-  "toast.midTurnQueue": "运行中发送模式：等待本轮结束后排队发送",
   "toast.queuedRestoredOne": "已将排队消息还原到输入框",
   "toast.queuedRestoredMany": "已将 {count} 条排队消息还原到输入框",
   "toast.queuedWhilePermission": "正在等待权限确认 · 已加入本轮后队列",

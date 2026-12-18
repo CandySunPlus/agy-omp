@@ -112,12 +112,6 @@ export const en = {
     "Steer active turn (Enter) · Queue after turn (Alt+Enter / Ctrl+Enter)",
   "composer.placeholder.busyQueue":
     "Queue follow-up (Enter) · Steer now (Alt+Enter / Ctrl+Enter)",
-  "composer.delivery.steer": "Steer",
-  "composer.delivery.queue": "Queue",
-  "composer.delivery.steerTitle":
-    "Enter steers active turn · Alt+Enter / Ctrl+Enter queues · click to switch",
-  "composer.delivery.queueTitle":
-    "Enter queues after turn · Alt+Enter / Ctrl+Enter steers · click to switch",
   "composer.effortTitle": "Thinking: {level} · click to cycle  ⇧⇥",
   "composer.modelTitle": "Model: {model} · click to switch",
   "composer.modeYoloTitle": "Mode: YOLO (auto-approving all permissions) · click to switch",
@@ -717,8 +711,6 @@ export const en = {
   "toast.copiedTool": "Copied tool output",
   "toast.copiedMessage": "Copied message",
   "toast.langUpdated": "Language switched to {label}",
-  "toast.midTurnSteer": "Mid-turn mode: Send immediately (Steer)",
-  "toast.midTurnQueue": "Mid-turn mode: Queue after turn",
   "toast.queuedRestoredOne": "Restored queued message to editor",
   "toast.queuedRestoredMany": "Restored {count} queued messages to editor",
   "toast.queuedWhilePermission": "Waiting for permission · queued for after turn",

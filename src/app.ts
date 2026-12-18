@@ -1841,19 +1841,11 @@ export class AgyOmpApp {
     return this.settings.queuedMessages === "send-immediately" ? "send-immediately" : "queue";
   }
 
-  private setQueuedMessageMode(mode: QueuedMessageMode, notify = false): void {
+  private setQueuedMessageMode(mode: QueuedMessageMode): void {
     this.settings.queuedMessages = mode;
     saveSettings(this.settings);
     if (this.settings.syncAgySettings !== false) {
       updateAgyCliSettings({ queuedMessages: mode });
-    }
-    if (notify) {
-      this.showToast(
-        "info",
-        mode === "send-immediately"
-          ? this.t("toast.midTurnSteer")
-          : this.t("toast.midTurnQueue"),
-      );
     }
     this.scheduleRender();
   }
@@ -3273,7 +3265,7 @@ export class AgyOmpApp {
       this.settings.secretPasteGuard = value === null ? true : Boolean(value);
     } else if (itemId === "ui:queuedMessages") {
       const mode: QueuedMessageMode = value === "send-immediately" ? "send-immediately" : "queue";
-      this.setQueuedMessageMode(mode, false);
+      this.setQueuedMessageMode(mode);
       return;
     } else if (itemId === "ui:diffMode") {
       this.settings.diffMode =
@@ -5402,12 +5394,6 @@ export class AgyOmpApp {
           break;
         case "submit-draft":
           void this.submitDraft("default");
-          break;
-        case "toggle-queued-messages":
-          this.setQueuedMessageMode(
-            this.getQueuedMessageMode() === "queue" ? "send-immediately" : "queue",
-            true,
-          );
           break;
         case "cancel-turn":
           this.cancelTurn();

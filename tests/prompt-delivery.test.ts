@@ -471,10 +471,10 @@ describe("prompt delivery (queue vs mid-turn steer)", () => {
     expect(reply?.kind === "reply" && reply.interrupted).toBe(true);
   });
 
-  test("persists queuedMessages toggles via dock action & prefs and clears queue on /new or /resume", async () => {
+  test("persists queuedMessages changes via prefs and clears queue on /new or /resume", async () => {
     const { internal, settingsPath } = createHarness({ queuedMessages: "queue" });
 
-    internal.handleTspEvent({ ev: "action", act: "toggle-queued-messages" });
+    await internal.applyPrefsChange("ui:queuedMessages", "send-immediately");
     expect(internal.settings.queuedMessages).toBe("send-immediately");
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).queuedMessages).toBe("send-immediately");
 
