@@ -87,7 +87,7 @@ describe("exit resume hint helpers", () => {
         { cwd: "/tmp/proj" },
         { currentCwd: "/tmp/proj", isTTY: true, platform: "linux" },
       ),
-    ).toBe("\n\x1b[2mResume this session with:\x1b[0m\nagy-omp --resume sess-99\n");
+    ).toBe("\n\x1b[2mResume this session with:\x1b[0m\n\x1b[2magy-omp --resume sess-99\x1b[0m\n");
   });
 });
 
