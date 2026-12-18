@@ -250,12 +250,14 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
     expect(idleDock.c?.[0]?.c?.find((n) => n.id === "dock.composer.line")?.c?.[0]?.p?.placeholder).toContain(
       "向 Antigravity 提问",
     );
-    expect(
-      idleDock.c?.[0]
-        ?.c?.find((n) => n.id === "dock.composer.bar")
-        ?.c?.find((n) => n.id === "dock.composer.bar.send")
-        ?.c?.find((n) => n.id === "dock.composer.bar.send.label")?.p?.text,
-    ).toBe("发送");
+    const idleSendBtn = idleDock.c?.[0]
+      ?.c?.find((n) => n.id === "dock.composer.bar")
+      ?.c?.find((n) => n.id === "dock.composer.bar.send");
+    expect(idleSendBtn?.k).toBe("kbd");
+    expect(idleSendBtn?.p?.title).toContain("发送");
+    expect(idleSendBtn?.p?.title).toContain("⏎ 排队");
+    expect(idleSendBtn?.p?.title).toContain("⌥⏎ / ⌃⏎ 引导");
+    expect(idleSendBtn?.p?.title).toContain("⌃Q 始终排队");
 
     const busyQueueSendDock = buildDockRegion({
       draftText: "继续",
@@ -278,12 +280,14 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
       settings: { ...zhSettings, queuedMessages: "queue" },
       now: 2000,
     });
-    expect(
-      busyQueueSendDock.c?.[1]
-        ?.c?.find((n) => n.id === "dock.composer.bar")
-        ?.c?.find((n) => n.id === "dock.composer.bar.send")
-        ?.c?.find((n) => n.id === "dock.composer.bar.send.label")?.p?.text,
-    ).toBe("排队");
+    const busyQueueSendBtn = busyQueueSendDock.c?.[1]
+      ?.c?.find((n) => n.id === "dock.composer.bar")
+      ?.c?.find((n) => n.id === "dock.composer.bar.send");
+    expect(busyQueueSendBtn?.k).toBe("kbd");
+    expect(busyQueueSendBtn?.p?.title).toContain("排队");
+    expect(busyQueueSendBtn?.p?.title).toContain("立即引导");
+    expect(busyQueueSendBtn?.p?.title).toContain("⌥⏎ / ⌃⏎");
+    expect(busyQueueSendBtn?.p?.title).toContain("⌃Q");
 
     const busySteerSendDock = buildDockRegion({
       draftText: "继续",
@@ -306,12 +310,14 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
       settings: { ...zhSettings, queuedMessages: "send-immediately" },
       now: 2000,
     });
-    expect(
-      busySteerSendDock.c?.[1]
-        ?.c?.find((n) => n.id === "dock.composer.bar")
-        ?.c?.find((n) => n.id === "dock.composer.bar.send")
-        ?.c?.find((n) => n.id === "dock.composer.bar.send.label")?.p?.text,
-    ).toBe("引导");
+    const busySteerSendBtn = busySteerSendDock.c?.[1]
+      ?.c?.find((n) => n.id === "dock.composer.bar")
+      ?.c?.find((n) => n.id === "dock.composer.bar.send");
+    expect(busySteerSendBtn?.k).toBe("kbd");
+    expect(busySteerSendBtn?.p?.title).toContain("引导当前轮次");
+    expect(busySteerSendBtn?.p?.title).toContain("排队到本轮后");
+    expect(busySteerSendBtn?.p?.title).toContain("⌥⏎ / ⌃⏎");
+    expect(busySteerSendBtn?.p?.title).toContain("⌃Q");
 
     const sessionPrefsNode = buildPrefsNode(
       { page: "session", query: "", cursor: 0, focus: null },

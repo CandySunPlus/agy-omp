@@ -72,7 +72,6 @@ export const en = {
 
   // Composer
   "composer.stopTitle": "Stop  esc",
-  "composer.sendTitle": "Send  ⏎",
   "composer.queuedCount": "{count} queued",
   "composer.queuedTitle": "{count} messages queued",
   "composer.queuedItemTitle": "Click to edit queued message",
@@ -100,8 +99,14 @@ export const en = {
   "composer.orchTitle": "Orchestrator Planner → Worker (/orch, Alt+O)",
   "composer.rate": "{rate} tok/s",
   "composer.rateTitle": "Generation rate",
-  "composer.send.steerTitle": "Steer turn  ⏎  (Queue  ⌥⏎ / ⌃⏎)",
-  "composer.send.queueTitle": "Queue  ⏎  (Steer  ⌥⏎ / ⌃⏎)",
+  "composer.send.idleQueueTitle":
+    "Send  ⏎\nWhile busy: ⏎ Queue · ⌥⏎ / ⌃⏎ Steer · ⌃Q Always queue",
+  "composer.send.idleSteerTitle":
+    "Send  ⏎\nWhile busy: ⏎ Steer · ⌥⏎ / ⌃⏎ Queue · ⌃Q Always queue",
+  "composer.send.steerTitle":
+    "Steer active turn  ⏎\nQueue after turn  ⌥⏎ / ⌃⏎ · Always queue  ⌃Q",
+  "composer.send.queueTitle":
+    "Queue  ⏎\nSteer now  ⌥⏎ / ⌃⏎ · Always queue  ⌃Q",
   "composer.imageTagSingular": "[1 image]",
   "composer.imageTagPlural": "[{count} images]",
 

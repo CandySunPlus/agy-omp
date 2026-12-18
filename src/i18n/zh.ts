@@ -76,7 +76,6 @@ export const zh: Record<EnMessageKey, string> = {
 
   // Composer
   "composer.stopTitle": "停止  esc",
-  "composer.sendTitle": "发送  ⏎",
   "composer.queuedCount": "已排队 {count} 条",
   "composer.queuedTitle": "已排队 {count} 条消息",
   "composer.queuedItemTitle": "点击编辑已排队消息",
@@ -104,8 +103,14 @@ export const zh: Record<EnMessageKey, string> = {
   "composer.orchTitle": "Orchestrator 规划器 → 执行器 (/orch, Alt+O)",
   "composer.rate": "{rate} tok/s",
   "composer.rateTitle": "生成速率",
-  "composer.send.steerTitle": "引导当前轮次  ⏎  （排队  ⌥⏎ / ⌃⏎）",
-  "composer.send.queueTitle": "排队  ⏎  （引导  ⌥⏎ / ⌃⏎）",
+  "composer.send.idleQueueTitle":
+    "发送  ⏎\n忙碌时：⏎ 排队 · ⌥⏎ / ⌃⏎ 引导 · ⌃Q 始终排队",
+  "composer.send.idleSteerTitle":
+    "发送  ⏎\n忙碌时：⏎ 引导 · ⌥⏎ / ⌃⏎ 排队 · ⌃Q 始终排队",
+  "composer.send.steerTitle":
+    "引导当前轮次  ⏎\n排队到本轮后  ⌥⏎ / ⌃⏎ · 始终排队  ⌃Q",
+  "composer.send.queueTitle":
+    "排队  ⏎\n立即引导  ⌥⏎ / ⌃⏎ · 始终排队  ⌃Q",
   "composer.imageTagSingular": "[1 张图片]",
   "composer.imageTagPlural": "[{count} 张图片]",
 
