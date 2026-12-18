@@ -1,0 +1,174 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-18T04:59:25.382Z",
+  "upstreams": {
+    "omp": {
+      "repo": "https://github.com/can1357/oh-my-pi.git",
+      "branch": "main",
+      "baselineSha": null,
+      "sparsePaths": [
+        "packages/wire",
+        "packages/tui",
+        "packages/coding-agent/src/modes"
+      ],
+      "watchPaths": [
+        "packages/wire/src/tsp.ts",
+        "packages/wire/src",
+        "packages/tui/src/native",
+        "packages/tui/src",
+        "packages/coding-agent/src/modes/interactive"
+      ],
+      "scanPaths": [
+        "packages/wire/src",
+        "packages/tui/src",
+        "packages/coding-agent/src/modes"
+      ]
+    },
+    "ternSdk": {
+      "repo": "https://github.com/stencil-hq/tern-sdk.git",
+      "branch": "main",
+      "baselineSha": null,
+      "sparsePaths": [
+        "typescript",
+        "plugins"
+      ],
+      "watchPaths": [
+        "typescript",
+        "plugins/tern.d.luau"
+      ],
+      "scanPaths": [
+        "typescript"
+      ]
+    }
+  },
+  "local": {
+    "scanPaths": [
+      "src/tsp",
+      "src/ui",
+      "src/app.ts"
+    ],
+    "ternLuauPath": "tern.d.luau",
+    "ternLuauSha256": "4b8bf2cd46ff408228b8da160991b5564e525a5181151deb577a672ca9bdf1fd",
+    "dynamicRolePatterns": [
+      {
+        "pattern": "^omp\\.tool\\.[a-z0-9_-]+$",
+        "source": "src/ui/transcript.ts",
+        "note": "Generated dynamically via `omp.tool.${mapped.ompName}`"
+      }
+    ]
+  },
+  "moduleMap": [
+    {
+      "area": "TSP wire protocol, node kinds & client",
+      "local": [
+        "src/tsp/types.ts",
+        "src/tsp/client.ts",
+        "src/tsp/differ.ts",
+        "src/tsp/parser.ts"
+      ],
+      "omp": [
+        "packages/wire/src/tsp.ts",
+        "packages/tui/src/native"
+      ],
+      "ternSdk": [
+        "typescript"
+      ]
+    },
+    {
+      "area": "Transcript, welcome card, thinking, tools & inline approvals",
+      "local": [
+        "src/ui/transcript.ts",
+        "src/ui/diff-util.ts"
+      ],
+      "omp": [
+        "packages/coding-agent/src/modes/interactive"
+      ]
+    },
+    {
+      "area": "Composer dock, HUD, queue, todo HUD & host chips",
+      "local": [
+        "src/ui/composer.ts"
+      ],
+      "omp": [
+        "packages/coding-agent/src/modes/interactive"
+      ]
+    },
+    {
+      "area": "Overlays, pickers, autocomplete, usage/context & hotkeys",
+      "local": [
+        "src/ui/overlays.ts"
+      ],
+      "omp": [
+        "packages/coding-agent/src/modes/interactive"
+      ]
+    },
+    {
+      "area": "Native prefs settings modal",
+      "local": [
+        "src/ui/prefs.ts"
+      ],
+      "omp": [
+        "packages/coding-agent/src/modes/interactive"
+      ]
+    },
+    {
+      "area": "TSP event dispatch, keybindings & surface lifecycle",
+      "local": [
+        "src/app.ts"
+      ],
+      "omp": [
+        "packages/coding-agent/src/modes/interactive"
+      ]
+    },
+    {
+      "area": "Tern host/window plugin API definitions",
+      "local": [
+        "plugin/host.luau",
+        "plugin/window.luau",
+        "tern.d.luau"
+      ],
+      "ternSdk": [
+        "plugins/tern.d.luau"
+      ]
+    }
+  ],
+  "deviations": [
+    {
+      "id": "orchestrator-ui",
+      "scope": [
+        "src/ui/composer.ts",
+        "src/ui/overlays.ts",
+        "src/ui/prefs.ts"
+      ],
+      "reason": "Antigravity-specific Orchestrator Planner/Worker selector, status segment, and presets."
+    },
+    {
+      "id": "agy-quota-usage",
+      "scope": [
+        "src/ui/composer.ts",
+        "src/ui/overlays.ts"
+      ],
+      "reason": "Antigravity 5h/weekly account quota bar segment (omp.composer.usage) and /usage modal."
+    },
+    {
+      "id": "virtual-yolo-mode",
+      "scope": [
+        "src/ui/composer.ts",
+        "src/ui/prefs.ts",
+        "src/acp/omp-settings.ts"
+      ],
+      "reason": "Client-side virtual YOLO execution mode with warning tone and bolt icon."
+    },
+    {
+      "id": "acp-backend-mapping",
+      "scope": [
+        "src/ui/transcript.ts",
+        "src/app.ts"
+      ],
+      "reason": "Maps ACP tool kinds, configOptions, and session updates instead of pi-coding-agent direct tool runtime."
+    }
+  ],
+  "ignoredRoles": [],
+  "ignoredKinds": [],
+  "skippedCommits": []
+}

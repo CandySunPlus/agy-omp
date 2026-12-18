@@ -24,7 +24,10 @@
     "start": "bun run src/index.ts",
     "proxy": "bun run src/acp-proxy.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "parity:check": "bun run scripts/omp-parity.ts check",
+    "parity:update": "bun run scripts/omp-parity.ts update",
+    "parity:inventory": "bun run scripts/omp-parity.ts inventory"
   },
   "devDependencies": {}
 }
