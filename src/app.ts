@@ -104,7 +104,7 @@ import {
   t,
 } from "./i18n/index.ts";
 import { TspClient } from "./tsp/client.ts";
-import type { KeyEvent, TspEvent, TspNode, TspPicture } from "./tsp/types.ts";
+import type { KeyEvent, TspEvent, TspNode, TspOp, TspPicture } from "./tsp/types.ts";
 import {
   APPROVE_ARM_MS,
   buildDockRegion,
@@ -177,6 +177,7 @@ import {
   getVisiblePrefsRows,
   PREFS_NODE_ID,
   PREFS_PAGE_ORDER,
+  PREFS_SEARCH_INPUT_ID,
   type PrefsBuildContext,
   type PrefsPageId,
   type PrefsState,
@@ -559,6 +560,8 @@ export class AgyOmpApp {
   private lastCtrlC = 0;
   private lastEscAt = 0;
   private renderScheduled = false;
+  private desiredFocusSynced: string | null | undefined = undefined;
+  private focusSyncRequested = false;
   private disposed = false;
 
   constructor(opts: AppLaunchOptions) {
@@ -718,6 +721,8 @@ export class AgyOmpApp {
       this.tsp.sendStylesheet("agy-omp", AGY_OMP_SURFACE_CSS);
       this.tsp.render(this.buildRegions());
       this.tsp.focus(DRAFT_EDITOR_ID);
+      this.desiredFocusSynced = DRAFT_EDITOR_ID;
+      this.focusSyncRequested = false;
     }
 
     // 2. Scan workspace files & local/OMP skills in background
@@ -986,6 +991,8 @@ export class AgyOmpApp {
         keepPrevious: false,
       },
     );
+    this.desiredFocusSynced = this.canFocusDraft() ? DRAFT_EDITOR_ID : null;
+    this.focusSyncRequested = false;
     this.resolveSplashWaiters();
   }
 
@@ -1040,23 +1047,27 @@ export class AgyOmpApp {
     });
   }
 
-  private syncFocus(): void {
-    if (this.splashActive) return;
+  private getDesiredFocusTarget(): string | null {
     if (this.overlay.type === "log-viewer") {
-      this.tsp.focus(LOG_VIEWER_PICKER_ID);
-      return;
+      return LOG_VIEWER_PICKER_ID;
     }
     if (this.overlay.type === "git-app") {
-      const target =
-        this.overlay.state.editingField === "summary"
-          ? GIT_SUMMARY_INPUT_ID
-          : this.overlay.state.editingField === "description"
-            ? GIT_DESC_EDITOR_ID
-            : null;
-      this.tsp.focus(target);
-      return;
+      return this.overlay.state.editingField === "summary"
+        ? GIT_SUMMARY_INPUT_ID
+        : this.overlay.state.editingField === "description"
+          ? GIT_DESC_EDITOR_ID
+          : null;
     }
-    this.tsp.focus(this.canFocusDraft() ? DRAFT_EDITOR_ID : null);
+    if (this.overlay.type === "prefs") {
+      return this.overlay.state.editing ? null : PREFS_SEARCH_INPUT_ID;
+    }
+    return this.canFocusDraft() ? DRAFT_EDITOR_ID : null;
+  }
+
+  private syncFocus(): void {
+    if (this.splashActive) return;
+    this.focusSyncRequested = true;
+    this.scheduleRender();
   }
 
   private emitProgramStatus(state: "idle" | "working" | "done" | "blocked"): void {
@@ -5609,6 +5620,7 @@ export class AgyOmpApp {
       (!this.pendingPermission || this.settings.permissionStyle === "dock")
     ) {
       this.tsp.focus(DRAFT_EDITOR_ID);
+      this.desiredFocusSynced = DRAFT_EDITOR_ID;
       return;
     }
 
@@ -5702,9 +5714,40 @@ export class AgyOmpApp {
       return;
     }
 
-    // 3c. Native Prefs Settings pointer events
+    // 3c. Native Prefs Settings pointer & search input events
     if (this.overlay.type === "prefs" && ev.id === PREFS_NODE_ID) {
       this.handlePrefsEvent(this.overlay.state, ev);
+      return;
+    }
+
+    if (this.overlay.type === "prefs" && ev.id === PREFS_SEARCH_INPUT_ID) {
+      const state = this.overlay.state;
+      if (ev.ev === "focus") {
+        if (!state.editing) {
+          this.tsp.focus(PREFS_SEARCH_INPUT_ID);
+          this.desiredFocusSynced = PREFS_SEARCH_INPUT_ID;
+        }
+      } else if (
+        ev.ev === "edit" &&
+        !state.editing &&
+        typeof ev.from === "number" &&
+        typeof ev.to === "number" &&
+        typeof ev.text === "string" &&
+        typeof ev.cursor === "number" &&
+        typeof ev.len === "number" &&
+        ev.len === state.query.length
+      ) {
+        const from = Math.max(0, Math.min(state.query.length, ev.from));
+        const to = Math.max(from, Math.min(state.query.length, ev.to));
+        const insert = ev.text.replace(/[\r\n]+/g, " ");
+        const nextQuery = state.query.slice(0, from) + insert + state.query.slice(to);
+        state.query = nextQuery;
+        state.cursor = Math.max(0, Math.min(nextQuery.length, ev.cursor));
+        state.focus = null;
+        this.scheduleRender();
+      } else if (ev.ev === "undo") {
+        // Single-line prefs search input ignores undo frames
+      }
       return;
     }
 
@@ -7030,9 +7073,19 @@ export class AgyOmpApp {
   }
 
   private handlePrefsEvent(state: PrefsState, ev: TspEvent): void {
+    if (ev.ev === "focus") {
+      if (!state.editing) {
+        this.tsp.focus(PREFS_SEARCH_INPUT_ID);
+        this.desiredFocusSynced = PREFS_SEARCH_INPUT_ID;
+      }
+      return;
+    }
+
     if (ev.ev === "action") {
       if (ev.act === "page" && typeof ev.value === "string") {
         state.page = ev.value as PrefsPageId;
+        state.query = "";
+        state.cursor = 0;
         state.focus = null;
         state.editing = undefined;
         this.scheduleRender();
@@ -7191,13 +7244,29 @@ export class AgyOmpApp {
     if (this.renderScheduled || this.disposed) return;
     this.renderScheduled = true;
     queueMicrotask(() => {
-      this.renderScheduled = false;
-      if (this.disposed) return;
+      if (this.disposed) {
+        this.renderScheduled = false;
+        return;
+      }
       if (this.splashActive) {
+        this.renderScheduled = false;
         this.tsp.render(this.buildSplashSurfaceRegions());
         return;
       }
-      this.tsp.render(this.buildRegions(), undefined, this.computeSettleableMainIds());
+      let regions: ReturnType<AgyOmpApp["buildRegions"]>;
+      try {
+        regions = this.buildRegions();
+      } finally {
+        this.renderScheduled = false;
+      }
+      const desiredFocus = this.getDesiredFocusTarget();
+      const extraOps: TspOp[] | undefined =
+        this.focusSyncRequested || desiredFocus !== this.desiredFocusSynced
+          ? [["focus", desiredFocus]]
+          : undefined;
+      this.focusSyncRequested = false;
+      this.desiredFocusSynced = desiredFocus;
+      this.tsp.render(regions, extraOps, this.computeSettleableMainIds());
     });
   }
 

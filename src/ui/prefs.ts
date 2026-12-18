@@ -26,6 +26,8 @@ import type { TspNode } from "../tsp/types.ts";
 import type { UiSettings } from "./transcript.ts";
 
 export const PREFS_NODE_ID = "layer.prefs";
+export const PREFS_SEARCH_INPUT_ID = "layer.prefs.search";
+export const PREFS_SEARCH_ROLE = "omp.prefs.search";
 
 export type PrefsPageId = "models" | "session" | "display" | "composer" | "shortcuts";
 
@@ -289,6 +291,13 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
   return a.every((v, i) => v === b[i]);
 }
 
+function changedMeta(
+  isChanged: boolean,
+  defaultLabel: string,
+): { changed: true; defaultLabel: string } | Record<string, never> {
+  return isChanged ? { changed: true, defaultLabel } : {};
+}
+
 export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
   const locale = localeFromSettings(ctx.settings, ctx.locale);
   const sections: PrefsSectionDef[] = [];
@@ -373,8 +382,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:syncAgySettings",
         label: t(locale, "prefs.row.syncAgy.label"),
         hint: t(locale, "prefs.row.syncAgy.hint"),
-        changed: !syncAgyOn,
-        defaultLabel: t(locale, "common.on"),
+        ...changedMeta(!syncAgyOn, t(locale, "common.on")),
         control: {
           k: "switch",
           on: syncAgyOn,
@@ -392,8 +400,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "orch:planner",
         label: t(locale, "prefs.row.orchPlanner.label"),
         hint: t(locale, "prefs.row.orchPlanner.hint"),
-        changed: ctx.orchestrator.planner !== DEFAULT_ORCH_PLANNER,
-        defaultLabel: DEFAULT_ORCH_PLANNER,
+        ...changedMeta(ctx.orchestrator.planner !== DEFAULT_ORCH_PLANNER, DEFAULT_ORCH_PLANNER),
         control: {
           k: "choice",
           value: ctx.orchestrator.planner,
@@ -406,8 +413,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "orch:executor",
         label: t(locale, "prefs.row.orchExecutor.label"),
         hint: t(locale, "prefs.row.orchExecutor.hint"),
-        changed: ctx.orchestrator.executor !== DEFAULT_ORCH_EXECUTOR,
-        defaultLabel: DEFAULT_ORCH_EXECUTOR,
+        ...changedMeta(ctx.orchestrator.executor !== DEFAULT_ORCH_EXECUTOR, DEFAULT_ORCH_EXECUTOR),
         control: {
           k: "choice",
           value: ctx.orchestrator.executor,
@@ -457,8 +463,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:permissionStyle",
         label: t(locale, "prefs.row.permStyle.label"),
         hint: t(locale, "prefs.row.permStyle.hint"),
-        changed: permStyle !== "inline",
-        defaultLabel: t(locale, "prefs.row.permStyle.inline"),
+        ...changedMeta(permStyle !== "inline", t(locale, "prefs.row.permStyle.inline")),
         control: {
           k: "choice",
           value: permStyle,
@@ -500,8 +505,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:queuedMessages",
         label: t(locale, "prefs.row.queuedMessages.label"),
         hint: t(locale, "prefs.row.queuedMessages.hint"),
-        changed: queuedMode !== "queue",
-        defaultLabel: t(locale, "prefs.row.queuedMessages.queue"),
+        ...changedMeta(queuedMode !== "queue", t(locale, "prefs.row.queuedMessages.queue")),
         control: {
           k: "choice",
           value: queuedMode,
@@ -583,8 +587,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:language",
         label: t(locale, "prefs.row.language.label"),
         hint: t(locale, "prefs.row.language.hint"),
-        changed: langPref !== "auto",
-        defaultLabel: t(locale, "common.auto"),
+        ...changedMeta(langPref !== "auto", t(locale, "common.auto")),
         control: {
           k: "choice",
           value: langPref,
@@ -608,8 +611,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:diffMode",
         label: t(locale, "prefs.row.diffMode.label"),
         hint: t(locale, "prefs.row.diffMode.hint"),
-        changed: ctx.settings.diffMode !== "auto",
-        defaultLabel: t(locale, "common.auto"),
+        ...changedMeta(ctx.settings.diffMode !== "auto", t(locale, "common.auto")),
         control: {
           k: "choice",
           value: ctx.settings.diffMode,
@@ -625,8 +627,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:gitViewMode",
         label: t(locale, "prefs.row.gitViewMode.label"),
         hint: t(locale, "prefs.row.gitViewMode.hint"),
-        changed: (ctx.settings.gitViewMode ?? "split") !== "split",
-        defaultLabel: t(locale, "git.tab.split"),
+        ...changedMeta((ctx.settings.gitViewMode ?? "split") !== "split", t(locale, "git.tab.split")),
         control: {
           k: "choice",
           value: ctx.settings.gitViewMode ?? "split",
@@ -643,8 +644,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:foldThinking",
         label: t(locale, "prefs.row.foldThinking.label"),
         hint: t(locale, "prefs.row.foldThinking.hint"),
-        changed: ctx.settings.foldThinking !== false,
-        defaultLabel: t(locale, "common.off"),
+        ...changedMeta(ctx.settings.foldThinking !== false, t(locale, "common.off")),
         control: {
           k: "switch",
           on: ctx.settings.foldThinking,
@@ -654,10 +654,12 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:toolPreviewLines",
         label: t(locale, "prefs.row.toolPreviewLines.label"),
         hint: t(locale, "prefs.row.toolPreviewLines.hint"),
-        changed: previewLines !== DEFAULT_TOOL_PREVIEW_LINES,
-        defaultLabel: t(locale, "prefs.row.toolPreviewLines.defaultLabel", {
-          count: DEFAULT_TOOL_PREVIEW_LINES,
-        }),
+        ...changedMeta(
+          previewLines !== DEFAULT_TOOL_PREVIEW_LINES,
+          t(locale, "prefs.row.toolPreviewLines.defaultLabel", {
+            count: DEFAULT_TOOL_PREVIEW_LINES,
+          }),
+        ),
         control: {
           k: "number",
           value: previewLines,
@@ -671,8 +673,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:showTodoHud",
         label: t(locale, "prefs.row.showTodoHud.label"),
         hint: t(locale, "prefs.row.showTodoHud.hint"),
-        changed: !showTodoHud,
-        defaultLabel: t(locale, "common.on"),
+        ...changedMeta(!showTodoHud, t(locale, "common.on")),
         control: {
           k: "switch",
           on: showTodoHud,
@@ -682,8 +683,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:useToasts",
         label: t(locale, "prefs.row.useToasts.label"),
         hint: t(locale, "prefs.row.useToasts.hint"),
-        changed: !useToasts,
-        defaultLabel: t(locale, "common.on"),
+        ...changedMeta(!useToasts, t(locale, "common.on")),
         control: {
           k: "switch",
           on: useToasts,
@@ -693,8 +693,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:startupSplash",
         label: t(locale, "prefs.row.startupSplash.label"),
         hint: t(locale, "prefs.row.startupSplash.hint"),
-        changed: !startupSplash,
-        defaultLabel: t(locale, "common.on"),
+        ...changedMeta(!startupSplash, t(locale, "common.on")),
         control: {
           k: "switch",
           on: startupSplash,
@@ -712,8 +711,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:showUsage",
         label: t(locale, "prefs.row.showUsage.label"),
         hint: t(locale, "prefs.row.showUsage.hint"),
-        changed: !ctx.settings.showUsage,
-        defaultLabel: t(locale, "common.on"),
+        ...changedMeta(!ctx.settings.showUsage, t(locale, "common.on")),
         control: {
           k: "switch",
           on: ctx.settings.showUsage,
@@ -723,8 +721,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:showRate",
         label: t(locale, "prefs.row.showRate.label"),
         hint: t(locale, "prefs.row.showRate.hint"),
-        changed: !ctx.settings.showRate,
-        defaultLabel: t(locale, "common.on"),
+        ...changedMeta(!ctx.settings.showRate, t(locale, "common.on")),
         control: {
           k: "switch",
           on: ctx.settings.showRate,
@@ -747,8 +744,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:autocompleteStyle",
         label: t(locale, "prefs.row.autocompleteStyle.label"),
         hint: t(locale, "prefs.row.autocompleteStyle.hint"),
-        changed: acStyle !== "bar",
-        defaultLabel: t(locale, "prefs.row.autocompleteStyle.bar"),
+        ...changedMeta(acStyle !== "bar", t(locale, "prefs.row.autocompleteStyle.bar")),
         control: {
           k: "choice",
           value: acStyle,
@@ -771,8 +767,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:attachmentStyle",
         label: t(locale, "prefs.row.attachmentStyle.label"),
         hint: t(locale, "prefs.row.attachmentStyle.hint"),
-        changed: attStyle !== "tile",
-        defaultLabel: t(locale, "prefs.row.attachmentStyle.tile"),
+        ...changedMeta(attStyle !== "tile", t(locale, "prefs.row.attachmentStyle.tile")),
         control: {
           k: "choice",
           value: attStyle,
@@ -788,8 +783,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:hostChips",
         label: t(locale, "prefs.row.hostChips.label"),
         hint: t(locale, "prefs.row.hostChips.hint"),
-        changed: !sameStringArray(hostChips, DEFAULT_HOST_CHIPS),
-        defaultLabel: t(locale, "common.all"),
+        ...changedMeta(!sameStringArray(hostChips, DEFAULT_HOST_CHIPS), t(locale, "common.all")),
         control: {
           k: "multi",
           values: [...hostChips],
@@ -804,8 +798,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:compactThinkingLevel",
         label: t(locale, "prefs.row.compactThinkingLevel.label"),
         hint: t(locale, "prefs.row.compactThinkingLevel.hint"),
-        changed: Boolean(ctx.settings.compactThinkingLevel),
-        defaultLabel: t(locale, "common.off"),
+        ...changedMeta(Boolean(ctx.settings.compactThinkingLevel), t(locale, "common.off")),
         control: {
           k: "switch",
           on: Boolean(ctx.settings.compactThinkingLevel),
@@ -815,8 +808,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         id: "ui:secretPasteGuard",
         label: t(locale, "prefs.row.secretPasteGuard.label"),
         hint: t(locale, "prefs.row.secretPasteGuard.hint"),
-        changed: ctx.settings.secretPasteGuard === false,
-        defaultLabel: t(locale, "common.on"),
+        ...changedMeta(ctx.settings.secretPasteGuard === false, t(locale, "common.on")),
         control: {
           k: "switch",
           on: ctx.settings.secretPasteGuard !== false,
@@ -983,14 +975,29 @@ export function buildPrefsNode(state: PrefsState, ctx: PrefsBuildContext): TspNo
   const pagesMeta = buildPrefsPages(ctx);
   const activeMeta = pagesMeta.find((p) => p.id === state.page) ?? pagesMeta[0]!;
   const sections = getVisiblePrefsSections(state, ctx);
+  const searching = state.query.length > 0;
+  const cursor = Math.max(0, Math.min(state.query.length, state.cursor));
+  const searchChildren: TspNode[] = state.editing
+    ? []
+    : [
+        {
+          id: PREFS_SEARCH_INPUT_ID,
+          k: "input",
+          p: {
+            role: PREFS_SEARCH_ROLE,
+            text: state.query,
+            cursor,
+            placeholder: t(locale, "prefs.search.placeholder"),
+          },
+        },
+      ];
 
   return {
     id: PREFS_NODE_ID,
     k: "prefs",
     p: {
-      key: "prefs",
       title: t(locale, "prefs.title"),
-      lead: activeMeta.lead,
+      ...(!searching ? { lead: activeMeta.lead } : {}),
       pages: pagesMeta.map((p) => ({
         id: p.id,
         label: p.label,
@@ -1000,10 +1007,10 @@ export function buildPrefsNode(state: PrefsState, ctx: PrefsBuildContext): TspNo
       })),
       page: state.page,
       sections,
-      query: state.query,
-      cursor: state.cursor,
+      ...(searching ? { query: state.query } : {}),
       ...(state.focus ? { focus: state.focus } : {}),
       ...(state.editing ? { editing: state.editing } : {}),
     },
+    ...(searchChildren.length > 0 ? { c: searchChildren } : {}),
   };
 }

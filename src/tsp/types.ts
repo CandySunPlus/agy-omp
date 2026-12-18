@@ -156,4 +156,5 @@ export interface SurfaceRegions {
 export interface TspClientOptions {
   app?: string;
   ver?: string;
+  stalledAckMs?: number;
 }

@@ -231,3 +231,144 @@ describe("TSP Client blobs, scroll, and settle parity", () => {
     client.close();
   });
 });
+
+describe("TspClient hello features and ack recovery", () => {
+  function decodeApc(raw: string): { verb: string; payload: Record<string, unknown> } | null {
+    if (!raw.startsWith("\x1b_tsp;") || !raw.endsWith("\x1b\\")) return null;
+    const inner = raw.slice(6, -2);
+    const semi = inner.indexOf(";");
+    if (semi === -1) return null;
+    const verb = inner.slice(0, semi);
+    const body = inner.slice(semi + 1);
+    return { verb, payload: JSON.parse(body) as Record<string, unknown> };
+  }
+
+  test("hello query advertises only program features edit/undo/send without blobs", () => {
+    const writes: string[] = [];
+    const client = new TspClient("acp", {
+      onKey: () => {},
+      onPaste: () => {},
+      onEvent: () => {},
+    });
+    const internal = client as unknown as {
+      writeRaw: (data: string) => void;
+    };
+    internal.writeRaw = (data) => writes.push(data);
+
+    const origStdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    const origStdoutTty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+    const origSetRawMode = process.stdin.setRawMode;
+    const origResume = process.stdin.resume;
+    const origOn = process.stdin.on;
+    const origOff = process.stdin.off;
+    const origPause = process.stdin.pause;
+    const origTernTsp = process.env.TERN_TSP;
+    const origTermProg = process.env.TERM_PROGRAM;
+
+    try {
+      delete process.env.TERN_TSP;
+      delete process.env.TERM_PROGRAM;
+      Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+      process.stdin.setRawMode = (() => process.stdin) as typeof process.stdin.setRawMode;
+      process.stdin.resume = (() => process.stdin) as typeof process.stdin.resume;
+      process.stdin.on = (() => process.stdin) as typeof process.stdin.on;
+      process.stdin.off = (() => process.stdin) as typeof process.stdin.off;
+      process.stdin.pause = (() => process.stdin) as typeof process.stdin.pause;
+
+      client.start({ id: "acp", mode: "inline" });
+
+      const decoded = writes.map(decodeApc).filter((d): d is NonNullable<typeof d> => d !== null);
+      const helloMsg = decoded.find((d) => d.verb === "q" && d.payload.q === "hello");
+      expect(helloMsg?.payload.features).toEqual(["edit", "undo", "send"]);
+    } finally {
+      client.close();
+      if (origTernTsp === undefined) delete process.env.TERN_TSP;
+      else process.env.TERN_TSP = origTernTsp;
+      if (origTermProg === undefined) delete process.env.TERM_PROGRAM;
+      else process.env.TERM_PROGRAM = origTermProg;
+      if (origStdinTty) Object.defineProperty(process.stdin, "isTTY", origStdinTty);
+      if (origStdoutTty) Object.defineProperty(process.stdout, "isTTY", origStdoutTty);
+      process.stdin.setRawMode = origSetRawMode;
+      process.stdin.resume = origResume;
+      process.stdin.on = origOn;
+      process.stdin.off = origOff;
+      process.stdin.pause = origPause;
+    }
+  });
+
+  test("cumulative ack frees all older frames and flushes pending render", () => {
+    const frames: string[] = [];
+    const client = new TspClient("acp", {
+      onKey: () => {},
+      onPaste: () => {},
+      onEvent: () => {},
+    });
+    const internal = client as unknown as {
+      writeRaw: (data: string) => void;
+      handleStdin: (chunk: string) => void;
+      pendingOpen: { openOpts: SurfaceOpenOptions } | null;
+      inFlight: number;
+    };
+    internal.writeRaw = (data) => frames.push(data);
+    internal.pendingOpen = { openOpts: { id: "acp", mode: "inline" } };
+    internal.handleStdin('\x1b_tsp;r;{"r":"hello","v":1,"credits":2,"kinds":["col","text"]}\x1b\\');
+    frames.length = 0;
+
+    // Send 2 frames to saturate maxCredits (2)
+    client.render({ main: { id: "main", k: "col", c: [{ id: "m1", k: "text", p: { text: "1" } }] } });
+    client.render({ main: { id: "main", k: "col", c: [{ id: "m1", k: "text", p: { text: "2" } }] } });
+    expect(internal.inFlight).toBe(2);
+    expect(frames.length).toBe(2);
+
+    // 3rd render is queued behind credits
+    client.render({ main: { id: "main", k: "col", c: [{ id: "m1", k: "text", p: { text: "3" } }] } });
+    expect(frames.length).toBe(2);
+
+    // Single cumulative ack for s: 2 clears frames 1 and 2 and flushes frame 3
+    internal.handleStdin('\x1b_tsp;e;{"ev":"ack","sf":"acp","s":2}\x1b\\');
+    expect(frames.length).toBe(3);
+    expect(internal.inFlight).toBe(1);
+    const flushed = decodeApc(frames[2]!);
+    expect(flushed?.payload.s).toBe(3);
+
+    client.close();
+  });
+
+  test("stalled ack resets credits after stalledAckMs and flushes queued render", async () => {
+    const frames: string[] = [];
+    const client = new TspClient(
+      "acp",
+      {
+        onKey: () => {},
+        onPaste: () => {},
+        onEvent: () => {},
+      },
+      { stalledAckMs: 25 },
+    );
+    const internal = client as unknown as {
+      writeRaw: (data: string) => void;
+      handleStdin: (chunk: string) => void;
+      pendingOpen: { openOpts: SurfaceOpenOptions } | null;
+      inFlight: number;
+    };
+    internal.writeRaw = (data) => frames.push(data);
+    internal.pendingOpen = { openOpts: { id: "acp", mode: "inline" } };
+    internal.handleStdin('\x1b_tsp;r;{"r":"hello","v":1,"credits":2,"kinds":["col","text"]}\x1b\\');
+    frames.length = 0;
+
+    client.render({ main: { id: "main", k: "col", c: [{ id: "m1", k: "text", p: { text: "1" } }] } });
+    client.render({ main: { id: "main", k: "col", c: [{ id: "m1", k: "text", p: { text: "2" } }] } });
+    client.render({ main: { id: "main", k: "col", c: [{ id: "m1", k: "text", p: { text: "3" } }] } });
+    expect(frames.length).toBe(2);
+    expect(internal.inFlight).toBe(2);
+
+    await new Promise((r) => setTimeout(r, 60));
+
+    expect(frames.length).toBe(3);
+    expect(internal.inFlight).toBe(1);
+    expect(decodeApc(frames[2]!)?.payload.s).toBe(3);
+
+    client.close();
+  });
+});
