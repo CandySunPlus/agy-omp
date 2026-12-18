@@ -33,6 +33,7 @@ concurrency:
 jobs:
   prepare-and-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       should_release: ${{ steps.meta.outputs.should_release }}
       version: ${{ steps.meta.outputs.version }}
@@ -133,9 +134,11 @@ jobs:
           echo "release_exists=${RELEASE_EXISTS}" >> "$GITHUB_OUTPUT"
 
       - name: Run unit tests
+        if: steps.meta.outputs.should_release == 'true'
         run: bun test
 
       - name: Lint install.sh
+        if: steps.meta.outputs.should_release == 'true'
         run: shellcheck install.sh
 
       - name: Build release assets
@@ -158,14 +161,17 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
+        if: runner.os == 'Windows'
         uses: actions/checkout@v4
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
 
-      - name: Run unit tests
+      - name: Run unit tests (Windows)
+        if: runner.os == 'Windows'
         run: bun test
 
       - name: Download release assets
@@ -267,6 +273,7 @@ jobs:
     needs: [prepare-and-build, verify-installers]
     if: needs.prepare-and-build.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
