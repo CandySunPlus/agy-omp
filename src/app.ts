@@ -219,7 +219,7 @@ export function formatExitResumeHint(
   });
   if (!cmd) return null;
   if (env?.isTTY) {
-    return `\n\x1b[2mResume this session with:\x1b[0m\n${cmd}\n`;
+    return `\n\x1b[2mResume this session with:\x1b[0m\n\x1b[2m${cmd}\x1b[0m\n`;
   }
   return `\nResume this session with:\n${cmd}\n`;
 }
