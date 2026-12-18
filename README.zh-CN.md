@@ -155,7 +155,8 @@ tern plugin install github.com/CandySunPlus/agy-omp/plugin
 | `/usage`（`/quota`）或 `Alt+U` | 查看 Google Antigravity 账号 5 小时与每周配额用量（启动时、每轮结束后及在输入栏定期自动刷新） |
 | `/sessions`（`/resume`） / `/fork` | 浏览并恢复历史会话（支持切换目录范围筛选），或分叉当前对话 |
 | `/new` / `/copy` / `/clear` | 开启新会话 / 复制上一条回复（OSC 52） / 清空当前可见对话记录 |
-| `/config`（`/settings`） | 打开统一设置与 ACP 配置面板（`Ctrl+O` 展开/折叠全部工具输出，`Ctrl+T` 展开/折叠待办列表） |
+| `/config`（`/settings`） | 打开统一设置与 ACP 配置面板（`Ctrl+O` 展开/折叠全部工具输出） |
+| `Ctrl+T` | 展开或折叠对话中的待办清单。agy 上报步骤时，输入框上方同步显示进度，恢复会话时也会还原。 |
 | `/config` → 显示与对话 → 开场场景 | 选择粒子潮汐（默认）、行星破晓、跃迁隧道或霓虹地形，下次启动生效。按 `Enter`、空格或 `Esc` 跳过动画 |
 | `/update` | 检查更新（`/update` 或 `/update check`）或安装最新发布版与 Tern 插件（`/update apply`） |
 | `/help` 或空输入框按 `?` | 显示命令、技能与快捷键帮助弹窗（连按两次 `Esc` 清空草稿；`Alt+Up` / `Shift+Up` 或点击排队项可在发送前编辑） |

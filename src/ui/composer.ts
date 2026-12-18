@@ -390,6 +390,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           p: {
             key: "todo-hud",
             mode: "hud",
+            role: "omp.hud.todo",
             phases: [
               {
                 id: "plan",

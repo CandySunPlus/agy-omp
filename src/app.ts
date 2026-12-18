@@ -52,6 +52,7 @@ import {
   sanitizePaneId,
   writePaneRecoveryState,
 } from "./acp/pane-state.ts";
+import { readAgySteps } from "./acp/agy-steps.ts";
 import { AcpClient } from "./acp/client.ts";
 import type {
   AcpAvailableCommand,
@@ -543,6 +544,7 @@ export class AgyOmpApp {
   private activeTextItem: Extract<TranscriptItem, { kind: "reply" }> | null = null;
   private activePlanItem: Extract<TranscriptItem, { kind: "plan" }> | null = null;
   private toolsByCallId = new Map<string, ToolBlock>();
+  private pendingSteps = new Map<string, AcpToolCallData>();
   private latestPlanEntries: AcpPlanEntry[] = [];
   private toolsExpandedAll = false;
   private planCollapsed = false;
@@ -1640,6 +1642,28 @@ export class AgyOmpApp {
 
   private handleSessionUpdate(_sessionId: string, update: AcpSessionUpdate): void {
     const now = Date.now();
+    if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+      const id = update.toolCallId;
+      const pending = this.pendingSteps.get(id);
+      const call = pending ? { ...pending, ...update } : update;
+      if (pending) this.pendingSteps.delete(id);
+      // Live calls can finish with only an ID and status. Replay starts at completed.
+      const isSteps =
+        (call.name === "update_steps" || call.title === "Run update_steps" || call.title === "update_steps") &&
+        !this.toolsByCallId.has(id);
+      if (isSteps && call.status !== "failed" && call.status !== "completed") {
+        this.pendingSteps.set(id, call);
+        return;
+      }
+      const entries = isSteps && call.status === "completed" ? readAgySteps(call.rawInput) : undefined;
+      if (entries) {
+        this.finishOpenThoughts();
+        this.finishOpenText();
+        update = { sessionUpdate: "plan", entries };
+      } else if (pending) {
+        update = { ...call, sessionUpdate: update.sessionUpdate };
+      }
+    }
 
     switch (update.sessionUpdate) {
       case "user_message_chunk": {
@@ -1767,7 +1791,14 @@ export class AgyOmpApp {
         const entries = update.entries ?? [];
         this.latestPlanEntries = entries;
         this.logger.debug("acp.plan", `Updated plan (${entries.length} entries)`);
-        const allDone = entries.length > 0 && entries.every((e) => e.status === "completed");
+        if (!entries.length) {
+          if (this.activePlanItem) {
+            this.items.splice(this.items.indexOf(this.activePlanItem), 1);
+            this.activePlanItem = null;
+          }
+          break;
+        }
+        const allDone = entries.every((e) => e.status === "completed");
         if (this.activePlanItem) {
           this.activePlanItem.entries = entries;
           this.activePlanItem.status = allDone ? "done" : "running";
@@ -2692,6 +2723,7 @@ export class AgyOmpApp {
         this.activePlanItem = null;
         this.latestPlanEntries = [];
         this.toolsByCallId.clear();
+        this.pendingSteps.clear();
         this.compactionSummaryNoticeId = null;
         this.lastAssistantText = "";
         this.tsp?.resetSettledState?.();
@@ -2904,6 +2936,7 @@ export class AgyOmpApp {
         this.activeThoughtItem = null;
         this.activeTextItem = null;
         this.activePlanItem = null;
+        this.pendingSteps.clear();
         this.emitProgramStatus("done");
         this.scheduleRender();
         void this.refreshQuota(false, QUOTA_TURN_MIN_INTERVAL_MS);
@@ -2974,6 +3007,7 @@ export class AgyOmpApp {
       this.activePlanItem = null;
       this.latestPlanEntries = [];
       this.toolsByCallId.clear();
+      this.pendingSteps.clear();
       this.compactionSummaryNoticeId = null;
       this.usage = null;
       this.lastAssistantText = "";
@@ -3051,6 +3085,7 @@ export class AgyOmpApp {
     this.activePlanItem = null;
     this.latestPlanEntries = [];
     this.toolsByCallId.clear();
+    this.pendingSteps.clear();
     this.compactionSummaryNoticeId = null;
     this.lastAssistantText = "";
     this.tsp?.resetSettledState?.();

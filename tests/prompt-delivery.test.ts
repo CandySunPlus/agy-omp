@@ -6,7 +6,7 @@ import type { AcpContentBlock, AcpPromptResult, AcpSessionUpdate } from "../src/
 import { AgyOmpApp } from "../src/app.ts";
 import type { AttachedImage } from "../src/editor/clipboard.ts";
 import type { EditorState } from "../src/editor/state.ts";
-import type { KeyEvent, TspEvent } from "../src/tsp/types.ts";
+import type { KeyEvent, TspEvent, TspNode } from "../src/tsp/types.ts";
 import type { ToastData, TranscriptItem, UiSettings } from "../src/ui/transcript.ts";
 
 interface DeferredPrompt {
@@ -17,6 +17,7 @@ interface DeferredPrompt {
 }
 
 interface InternalApp {
+  buildRegions: () => { main: TspNode; dock: TspNode };
   sessionId: string | null;
   connecting: boolean;
   busy: boolean;
@@ -171,6 +172,66 @@ afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
+});
+
+describe("agy task progress", () => {
+  test("live updates and completed replay snapshots share one checklist per turn", () => {
+    const { internal } = createHarness({ showTodoHud: true });
+    const send = (update: AcpSessionUpdate) => internal.handleSessionUpdate("sess-1", update);
+    const snapshot = {
+      sessionUpdate: "tool_call", title: "Run update_steps", kind: "other",
+      toolCallId: "first", status: "in_progress",
+      rawInput: { steps: [
+        { title: "Read", status: "done" },
+        { title: "Compare", status: "in_progress" },
+        { title: "Report", status: "pending" },
+      ] },
+    } as const;
+    send(snapshot);
+    send({ sessionUpdate: "tool_call_update", toolCallId: "first", status: "completed" });
+    const { main, dock } = internal.buildRegions();
+    const card = main.c?.find((n) => n.p?.role === "omp.tool.todo");
+    expect(card?.p?.target).toBe("1/3");
+    const hud = dock.c?.find((n) => n.id === "dock.todo")?.c?.find((n) => n.k === "checklist");
+    expect(hud?.p?.phases).toMatchObject([{ items: [
+      { text: "Read", status: "done" },
+      { text: "Compare", status: "active" },
+      { text: "Report", status: "pending" },
+    ] }]);
+    internal.handleKey(keyEvt("t", { ctrl: true }));
+    expect(internal.buildRegions().main.c?.find((n) => n.id === card?.id)?.p?.collapsed).toBe(true);
+
+    send({ ...snapshot, toolCallId: "last", status: "completed",
+      rawInput: { steps: snapshot.rawInput.steps.map(({ title }) => ({ title, status: "done" })) } });
+    expect(internal.items.map((item) => item.kind)).toEqual(["plan"]);
+    expect(internal.buildRegions().main.c?.find((n) => n.id === card?.id)?.p?.target).toBe("3/3");
+    send({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "Next" } });
+    send({ ...snapshot, toolCallId: "next", status: "completed" });
+    expect(internal.items.map((item) => item.kind)).toEqual(["plan", "prompt", "plan"]);
+    send({ ...snapshot, toolCallId: "clear", status: "completed", rawInput: { steps: [] } });
+    expect(internal.buildRegions().dock.c?.some((n) => n.id === "dock.todo")).toBe(false);
+    expect(internal.items.map((item) => item.kind)).toEqual(["plan", "prompt"]);
+  });
+
+  test("failed, unrelated and malformed calls stay visible without overwriting native progress", () => {
+    const { internal } = createHarness();
+    const send = (update: AcpSessionUpdate) => internal.handleSessionUpdate("sess-1", update);
+    send({ sessionUpdate: "plan", entries: [{ content: "Original", priority: "high", status: "pending" }] });
+    const call = {
+      sessionUpdate: "tool_call", title: "Run update_steps", toolCallId: "bad",
+      rawInput: { steps: [{ title: "Incorrect", status: "done" }] },
+    } as const;
+    send({ ...call, status: "in_progress" });
+    send({ sessionUpdate: "tool_call_update", toolCallId: "bad", status: "failed" });
+    send({ ...call, title: "Other", toolCallId: "other", status: "completed" });
+    send({ ...call, toolCallId: "invalid", status: "completed", rawInput: { steps: [null] } });
+    expect(internal.items).toMatchObject([
+      { kind: "plan", entries: [{ content: "Original", status: "pending" }] },
+      { kind: "tool", data: { title: "Run update_steps", status: "failed" } },
+      { kind: "tool", data: { title: "Other" } },
+      { kind: "tool", data: { toolCallId: "invalid" } },
+    ]);
+  });
 });
 
 describe("prompt delivery (queue vs mid-turn steer)", () => {
