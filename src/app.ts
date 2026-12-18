@@ -115,6 +115,7 @@ import { buildDiffHunks } from "./ui/diff-util.ts";
 import {
   type ActiveOverlay,
   buildLayerRegion,
+  buildNormalizedEffortBar,
   COMPLETE_ITEM_PREFIX,
   COMPLETE_LIST_ID,
   type CompletionPopupState,
@@ -975,8 +976,18 @@ export class AgyOmpApp {
       this.legacyModels.currentModelId = targetModelId;
     }
 
-    if (this.legacyModels && resolved.legacyModelId) {
-      this.legacyModels.currentModelId = resolved.legacyModelId;
+    if (this.legacyModels) {
+      if (resolved.legacyModelId) {
+        this.legacyModels.currentModelId = resolved.legacyModelId;
+      } else {
+        const lowTarget = targetModelId.toLowerCase();
+        const exactLegacy = this.legacyModels.availableModels.find(
+          (m) => m.modelId.toLowerCase() === lowTarget,
+        );
+        if (exactLegacy) {
+          this.legacyModels.currentModelId = exactLegacy.modelId;
+        }
+      }
     }
 
     if (persistToAgy) {
@@ -1089,18 +1100,24 @@ export class AgyOmpApp {
   }
 
   private getEffortBarData(): EffortLevelBar | undefined {
+    if (this.isOrchestratorActive()) {
+      return undefined;
+    }
     const opt = this.getEffortConfigOption();
     if (opt && opt.type === "select") {
       const flat = flattenConfigOptions(opt.options);
-      if (flat.length > 0) {
-        return {
-          steps: flat.map((o) => ({ id: o.value, label: o.name })),
-          value: String(opt.currentValue),
-        };
-      }
+      if (flat.length === 0) return undefined;
+      return buildNormalizedEffortBar(
+        flat.map((o) => ({ id: o.value, label: o.name })),
+        String(opt.currentValue),
+      );
+    }
+    if (this.getModelConfigOption()) {
+      return undefined;
     }
     if (this.legacyModels) {
       const curId = this.legacyModels.currentModelId;
+      if (isOrchestratorModelId(curId)) return undefined;
       const base = curId.replace(/-(none|low|medium|high|xhigh|max)$/i, "");
       const siblings = this.legacyModels.availableModels.filter((m) =>
         m.modelId.startsWith(`${base}-`),
@@ -1110,10 +1127,7 @@ export class AgyOmpApp {
           const lvl = m.modelId.slice(base.length + 1);
           return { id: lvl, label: capitalize(lvl) };
         });
-        return {
-          steps,
-          value: normalizeEffortLevel(this.getEffortLabel() ?? steps[0]!.id),
-        };
+        return buildNormalizedEffortBar(steps, this.getEffortLabel() ?? steps[0]!.id);
       }
     }
     return undefined;
@@ -1412,6 +1426,9 @@ export class AgyOmpApp {
         this.logger.debug("acp", `config_option_update (${this.configOptions.length})`);
         if (this.yoloMode && this.getUpstreamModeId().toLowerCase() === "plan") {
           this.yoloMode = false;
+        }
+        if (this.overlay.type === "picker" && this.overlay.state.kind === "model") {
+          this.overlay.state.level = this.getEffortBarData();
         }
         break;
       }
@@ -3719,7 +3736,7 @@ export class AgyOmpApp {
         ...(item.group ? [{ k: this.t("picker.pv.family"), v: item.group }] : []),
       ];
 
-      if (state.kind === "model" && state.level) {
+      if (state.kind === "model" && state.level && !isOrch) {
         const curStep = state.level.steps.find((s) => s.id === state.level!.value);
         kvItems.push({ k: this.t("picker.pv.effort"), v: curStep?.label ?? state.level.value });
       }
@@ -4979,7 +4996,12 @@ export class AgyOmpApp {
       return;
     }
 
-    if (state.kind === "model" && state.level && (key.name === "left" || key.name === "right")) {
+    if (
+      state.kind === "model" &&
+      state.level &&
+      !(state.selectedId && isOrchestratorModelId(state.selectedId)) &&
+      (key.name === "left" || key.name === "right")
+    ) {
       const steps = state.level.steps;
       if (steps.length > 0) {
         const curIdx = Math.max(0, steps.findIndex((s) => s.id === state.level!.value));

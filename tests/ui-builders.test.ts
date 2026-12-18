@@ -4,6 +4,7 @@ import { buildDockRegion, DRAFT_EDITOR_ID } from "../src/ui/composer.ts";
 import {
   buildFileTreeNodes,
   buildLayerRegion,
+  buildNormalizedEffortBar,
   COMPLETE_ITEM_PREFIX,
   COMPLETE_LIST_ID,
   computeGhostText,
@@ -1895,5 +1896,100 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       ?.c?.find((n) => n.id === "layer.context.body.files.tree");
     expect(filesTree?.k).toBe("tree");
     expect((filesTree?.p?.nodes as unknown[])?.length).toBe(2);
+  });
+
+  test("buildNormalizedEffortBar sorts steps low-to-high and hides level slider when Orchestrator is highlighted", () => {
+    const sorted = buildNormalizedEffortBar(
+      [
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra" },
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "Duplicate High" },
+      ],
+      "High",
+    );
+    expect(sorted).toEqual({
+      steps: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra" },
+      ],
+      value: "high",
+    });
+
+    const aliasResolved = buildNormalizedEffortBar(
+      [
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra" },
+        { id: "low", label: "Low" },
+      ],
+      "Extra",
+    );
+    expect(aliasResolved?.value).toBe("xhigh");
+    expect(aliasResolved?.steps.map((s) => s.id)).toEqual(["low", "high", "xhigh"]);
+    expect(buildNormalizedEffortBar([], "high")).toBeUndefined();
+
+    const sampleItems = [
+      { id: "gemini-4-neon", label: "Gemini 4 Neon", detail: "Fast" },
+      { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)", detail: "Orch" },
+    ];
+    const sampleLevel = {
+      steps: [
+        { id: "high", label: "High" },
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "xhigh", label: "XHigh" },
+      ],
+      value: "High",
+    };
+
+    const standardLayer = buildLayerRegion({
+      overlay: {
+        type: "picker",
+        state: {
+          kind: "model",
+          title: "Models",
+          noun: "models",
+          query: "",
+          selectedId: "gemini-4-neon",
+          currentId: "gemini-4-neon",
+          loading: false,
+          error: null,
+          items: sampleItems,
+          level: sampleLevel,
+        },
+      },
+      completion: null,
+      permission: null,
+    });
+    const stdLevel = standardLayer.c?.[0]?.p?.level as {
+      steps?: Array<{ id: string; label: string }>;
+      value?: string;
+    };
+    expect(stdLevel?.steps?.map((s) => s.id)).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(stdLevel?.value).toBe("high");
+
+    const orchLayer = buildLayerRegion({
+      overlay: {
+        type: "picker",
+        state: {
+          kind: "model",
+          title: "Models",
+          noun: "models",
+          query: "",
+          selectedId: "gemini-pro-orchestrator-neon",
+          currentId: "gemini-pro-orchestrator-neon",
+          loading: false,
+          error: null,
+          items: sampleItems,
+          level: sampleLevel,
+        },
+      },
+      completion: null,
+      permission: null,
+    });
+    expect(orchLayer.c?.[0]?.p?.level).toBeUndefined();
   });
 });

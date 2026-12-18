@@ -1,3 +1,4 @@
+import { isOrchestratorModelId } from "../acp/agy-settings.ts";
 import {
   type AgyQuotaSnapshot,
   formatResetCountdown,
@@ -13,6 +14,7 @@ import {
   buildActionButton,
   DRAFT_EDITOR_ID,
   formatCompact,
+  normalizeEffortLevel,
   wrapButtonsGroup,
 } from "./composer.ts";
 import type { DiffHunk } from "./diff-util.ts";
@@ -127,6 +129,90 @@ export interface PickerItemData {
 export interface EffortLevelBar {
   steps: Array<{ id: string; label: string }>;
   value: string;
+}
+
+const EFFORT_ORDER: Readonly<Record<string, number>> = {
+  auto: 0,
+  off: 1,
+  none: 1,
+  minimal: 2,
+  min: 2,
+  low: 3,
+  medium: 4,
+  med: 4,
+  high: 5,
+  xhigh: 6,
+  extra: 6,
+  max: 7,
+  persistent: 8,
+};
+
+function effortRank(rawId: string, rawLabel?: string): number {
+  for (const cand of [rawId, rawLabel]) {
+    if (!cand) continue;
+    const low = cand.trim().toLowerCase();
+    if (!low) continue;
+    const exact = EFFORT_ORDER[low];
+    if (exact !== undefined) return exact;
+    if (low.includes("auto")) return 0;
+    if (low.includes("none") || low === "0") return 1;
+    if (low.includes("min")) return 2;
+    if (low.includes("low")) return 3;
+    if (low.includes("med")) return 4;
+    if (low.includes("xhigh") || low.includes("extra")) return 6;
+    if (low.includes("max")) return 7;
+    if (low.includes("high")) return 5;
+    if (low.includes("persist")) return 8;
+  }
+  return 50;
+}
+
+/**
+ * Deduplicates and stably sorts effort slider steps low-to-high (`off`/`minimal` -> `max`)
+ * and resolves `rawValue` to a valid step ID for Tern's `picker.level` ladder.
+ */
+export function buildNormalizedEffortBar(
+  rawSteps: ReadonlyArray<{ id: string; label: string }>,
+  rawValue: string | null | undefined,
+): EffortLevelBar | undefined {
+  const seen = new Set<string>();
+  const deduped: Array<{ step: { id: string; label: string }; rank: number; idx: number }> = [];
+
+  for (const s of rawSteps) {
+    const id = s.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const label = s.label.trim() || id;
+    deduped.push({
+      step: { id, label },
+      rank: effortRank(id, label),
+      idx: deduped.length,
+    });
+  }
+
+  if (deduped.length === 0) return undefined;
+
+  deduped.sort((a, b) => a.rank - b.rank || a.idx - b.idx);
+  const steps = deduped.map((e) => e.step);
+
+  const want = (rawValue ?? "").trim();
+  const wantLow = want.toLowerCase();
+  const wantRank = want ? effortRank(want) : 50;
+  const wantNorm = want ? normalizeEffortLevel(want) : "";
+
+  const matched =
+    steps.find((s) => s.id === want) ??
+    steps.find((s) => s.id.toLowerCase() === wantLow || s.label.toLowerCase() === wantLow) ??
+    (wantRank < 50
+      ? steps.find((s) => effortRank(s.id, s.label) === wantRank)
+      : undefined) ??
+    (want ? steps.find((s) => normalizeEffortLevel(s.id) === wantNorm) : undefined) ??
+    steps[0]!;
+
+  return {
+    steps,
+    value: matched.id,
+  };
 }
 
 export type ModalPickerKind =
@@ -916,6 +1002,18 @@ function buildModalPicker(state: ModalPickerState, locale: Locale): TspNode {
 
   const hasPreview = Boolean(state.previewMode && state.previewMode !== "none");
 
+  const selectedItem = selected ? scopedItems.find((it) => it.id === selected) : undefined;
+  const isSelectedOrchestrator =
+    state.kind === "model" &&
+    Boolean(
+      (selected && isOrchestratorModelId(selected)) ||
+        (selectedItem && isOrchestratorModelId(selectedItem.label)),
+    );
+  const normalizedLevel =
+    state.kind === "model" && state.level && !isSelectedOrchestrator
+      ? buildNormalizedEffortBar(state.level.steps, state.level.value)
+      : undefined;
+
   const props: Record<string, unknown> = {
     key,
     icon,
@@ -945,14 +1043,14 @@ function buildModalPicker(state: ModalPickerState, locale: Locale): TspNode {
     ...(state.tab ? { tab: state.tab } : {}),
     ...(hasPreview ? { preview: state.previewMode } : {}),
     ...(state.confirm ? { confirm: state.confirm } : {}),
-    ...(state.kind === "model" && state.level
+    ...(normalizedLevel
       ? {
           level: {
             label: t(locale, "picker.level.effort"),
             icon: "brain",
             keys: ["left", "right"],
-            steps: state.level.steps,
-            value: state.level.value,
+            steps: normalizedLevel.steps,
+            value: normalizedLevel.value,
           },
         }
       : {}),
