@@ -422,7 +422,7 @@ export function buildSessionInfoOverlay(data: SessionInfoData): TspNode {
       {
         id: `${SESSION_INFO_OVERLAY_ID}.body`,
         k: "col",
-        p: { key: "body", gap: "md" },
+        p: { key: "body", gap: "sm" },
         c: bodyChildren,
       },
       {

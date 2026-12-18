@@ -214,7 +214,12 @@ describe("scanDirectoryAssets on real agy-omp workspace", () => {
     expect(inv.roles).toContain("omp.plan.toc");
     expect(inv.roles).toContain("omp.app.logs");
     expect(inv.roles).toContain("omp.app.git");
+    expect(inv.roles).toContain("omp.app.git.main");
     expect(inv.roles).toContain("omp.app.git.side");
+    expect(inv.roles).toContain("omp.app.git.changes");
+    expect(inv.roles).toContain("omp.app.ibtn");
+    expect(inv.roles).toContain("omp.app.ibtn.set");
+    expect(inv.roles).toContain("omp.app.status");
 
     expect(inv.chatParts).toEqual([
       "hud",

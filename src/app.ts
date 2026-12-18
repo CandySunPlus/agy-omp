@@ -395,7 +395,7 @@ const DEFAULT_SETTINGS: UiSettings = {
   hostChips: [...DEFAULT_HOST_CHIPS],
 };
 
-const AGY_OMP_SURFACE_CSS = `
+export const AGY_OMP_SURFACE_CSS = `
 .sf-card[data-role='omp.welcome'] [data-role='omp.welcome.wordmark'] {
   letter-spacing: -0.02em;
 }
@@ -404,6 +404,26 @@ const AGY_OMP_SURFACE_CSS = `
 }
 .sf-overlay[data-role='omp.overlay.context'] .sf-stats {
   margin-bottom: 4px;
+}
+.sf-overlay[data-role='omp.overlay.sessionInfo'] .sf-text[data-role='omp.info.label'] {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 5.5em;
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+}
+.sf-overlay[data-role='omp.overlay.sessionInfo'] .sf-col[data-id='layer.sessionInfo.body'] {
+  padding-bottom: 8px;
+}
+.sf-col[data-role='omp.app.git.main'] > .sf-row[data-role='omp.app.git.bar'] {
+  flex-shrink: 0;
+}
+.sf-col[data-role='omp.app.git.main'] > .sf-col[data-id='layer.git.diff.hunks'],
+.sf-col[data-role='omp.app.git.main'] > .sf-code[data-id='layer.git.diff.code'] {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
 }
 `.trim();
 

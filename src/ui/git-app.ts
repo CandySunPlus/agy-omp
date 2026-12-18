@@ -7,7 +7,7 @@ import type {
 } from "../git/client.ts";
 import { type Locale, t } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
-import { buildActionButton, wrapButtonsGroup } from "./composer.ts";
+import { buildActionButton } from "./composer.ts";
 import { formatDiffStat } from "./diff-util.ts";
 
 export const GIT_APP_OVERLAY_ID = "layer.git";
@@ -351,6 +351,51 @@ function buildSidebarSection(opts: {
   return nodes;
 }
 
+interface IconButtonOptions {
+  id: string;
+  key: string;
+  icon: string;
+  act: string;
+  title: string;
+  aria?: string;
+  on?: boolean;
+  supportsButtonKind?: boolean;
+}
+
+function buildIconButton(opts: IconButtonOptions): TspNode {
+  const role = opts.on ? "omp.app.ibtn.set" : "omp.app.ibtn";
+  const aria = opts.aria ?? opts.title;
+  const actions = { click: opts.act };
+  if (opts.supportsButtonKind) {
+    return {
+      id: opts.id,
+      k: "button",
+      p: {
+        key: opts.key,
+        role,
+        variant: "quiet",
+        icon: opts.icon,
+        title: opts.title,
+        aria,
+        actions,
+        ...(opts.on ? { on: true } : {}),
+      },
+    };
+  }
+  return {
+    id: opts.id,
+    k: "icon",
+    p: {
+      key: opts.key,
+      role,
+      name: opts.icon,
+      title: opts.title,
+      aria,
+      actions,
+    },
+  };
+}
+
 function buildDiffBody(
   state: GitAppState,
   selectedFile: GitChangedFile | undefined,
@@ -431,6 +476,7 @@ function buildDiffBody(
       k: "code",
       p: {
         key: "code",
+        role: "omp.app.git.diff",
         text: diff.fileContent ?? diff.unifiedText,
         lang: diff.fileContent !== undefined ? diff.lang : "diff",
         wrap: state.wrap,
@@ -442,7 +488,7 @@ function buildDiffBody(
     return {
       id: `${GIT_APP_OVERLAY_ID}.diff.hunks`,
       k: "col",
-      p: { key: "hunks", gap: "sm", grow: 1 },
+      p: { key: "hunks", role: "omp.app.git.diff", gap: "sm", grow: 1 },
       c: diff.hunks.map((h, idx) => {
         const isCurrent = idx === state.hunkCursor;
         const canToggleHunk = selectedFile.area === "staged" || selectedFile.area === "unstaged";
@@ -530,6 +576,7 @@ function buildDiffBody(
     k: "diff",
     p: {
       key: "diff",
+      role: "omp.app.git.diff",
       path: diff.path,
       lang: diff.lang,
       mode: state.viewMode === "split" ? "split" : "unified",
@@ -609,42 +656,48 @@ export function buildGitAppOverlay(
 
   const toolButtons: TspNode[] = [];
   if (diff && diff.hunks.length > 0) {
-    toolButtons.push(
-      buildActionButton({
-        id: `${GIT_APP_OVERLAY_ID}.bar.prevHunk`,
-        key: "prevHunk",
-        label: "[",
-        act: "git-prev-hunk",
-        variant: "quiet",
-        title: "Prev hunk  [",
-        supportsButtonKind: caps.supportsButtonKind,
-      }),
-      buildActionButton({
-        id: `${GIT_APP_OVERLAY_ID}.bar.nextHunk`,
-        key: "nextHunk",
-        label: "]",
-        act: "git-next-hunk",
-        variant: "quiet",
-        title: "Next hunk  ]",
-        supportsButtonKind: caps.supportsButtonKind,
-      }),
-    );
+    toolButtons.push({
+      id: `${GIT_APP_OVERLAY_ID}.bar.hunkNav`,
+      k: "row",
+      p: { key: "hunkNav", gap: "none", align: "center" },
+      c: [
+        buildIconButton({
+          id: `${GIT_APP_OVERLAY_ID}.bar.prevHunk`,
+          key: "prev-hunk",
+          icon: "chev-up",
+          act: "git-prev-hunk",
+          title: "Prev hunk  [",
+          supportsButtonKind: caps.supportsButtonKind,
+        }),
+        buildIconButton({
+          id: `${GIT_APP_OVERLAY_ID}.bar.nextHunk`,
+          key: "next-hunk",
+          icon: "chev",
+          act: "git-next-hunk",
+          title: "Next hunk  ]",
+          supportsButtonKind: caps.supportsButtonKind,
+        }),
+      ],
+    });
   }
   toolButtons.push(
-    buildActionButton({
-      id: `${GIT_APP_OVERLAY_ID}.bar.wrap`,
-      key: "wrap",
-      label: state.wrap ? "Wrap✓" : "Wrap",
-      act: "git-toggle-wrap",
-      variant: "quiet",
+    viewSwitcherNode,
+    buildIconButton({
+      id: `${GIT_APP_OVERLAY_ID}.bar.ws`,
+      key: "whitespace",
+      icon: "type",
+      act: "git-toggle-ws",
+      title: "Ignore whitespace (-w)",
+      on: state.ignoreWhitespace,
       supportsButtonKind: caps.supportsButtonKind,
     }),
-    buildActionButton({
-      id: `${GIT_APP_OVERLAY_ID}.bar.ws`,
-      key: "ws",
-      label: state.ignoreWhitespace ? "-w✓" : "-w",
-      act: "git-toggle-ws",
-      variant: "quiet",
+    buildIconButton({
+      id: `${GIT_APP_OVERLAY_ID}.bar.wrap`,
+      key: "wrap",
+      icon: "corner-down-right",
+      act: "git-toggle-wrap",
+      title: "Wrap lines (w)",
+      on: state.wrap,
       supportsButtonKind: caps.supportsButtonKind,
     }),
   );
@@ -676,33 +729,99 @@ export function buildGitAppOverlay(
     );
   }
   toolButtons.push(
-    buildActionButton({
+    buildIconButton({
       id: `${GIT_APP_OVERLAY_ID}.bar.refresh`,
       key: "refresh",
-      label: t(locale, "common.refresh"),
-      act: "git-refresh",
       icon: "refresh",
-      variant: "quiet",
+      act: "git-refresh",
+      title: `${t(locale, "common.refresh")} (r)`,
       supportsButtonKind: caps.supportsButtonKind,
     }),
-    buildActionButton({
+    buildIconButton({
       id: `${GIT_APP_OVERLAY_ID}.bar.help`,
       key: "help",
-      label: "?",
+      icon: "keyboard",
       act: "git-toggle-help",
-      variant: state.showHelp ? "primary" : "quiet",
+      title: `${t(locale, "git.help.title")} (?)`,
+      on: state.showHelp,
       supportsButtonKind: caps.supportsButtonKind,
     }),
-    buildActionButton({
+    buildIconButton({
       id: `${GIT_APP_OVERLAY_ID}.bar.close`,
       key: "close",
-      label: t(locale, "common.close"),
+      icon: "x",
       act: "git-close",
-      keys: ["escape"],
-      variant: "default",
+      title: `${t(locale, "common.close")} (Esc)`,
       supportsButtonKind: caps.supportsButtonKind,
     }),
   );
+
+  const whereChildren: TspNode[] = selectedFile
+    ? [
+        {
+          id: `${GIT_APP_OVERLAY_ID}.bar.path`,
+          k: "text",
+          p: {
+            key: "path",
+            role: "omp.app.git.path",
+            shrink: 1,
+            truncate: "start",
+            spans: (() => {
+              const slash = selectedFile.path.lastIndexOf("/");
+              return slash >= 0
+                ? [
+                    { s: "dim", t: selectedFile.path.slice(0, slash + 1) },
+                    { s: "strong", t: selectedFile.path.slice(slash + 1) },
+                  ]
+                : [{ s: "strong", t: selectedFile.path }];
+            })(),
+            title: selectedFile.origPath
+              ? `${selectedFile.origPath} → ${selectedFile.path}`
+              : selectedFile.path,
+          },
+        },
+        ...(statStr
+          ? [
+              {
+                id: `${GIT_APP_OVERLAY_ID}.bar.stat`,
+                k: "text",
+                p: {
+                  key: "stat",
+                  role: "omp.app.git.stat",
+                  shrink: 0,
+                  spans: [{ s: "num", t: statStr }],
+                },
+              } satisfies TspNode,
+            ]
+          : []),
+        {
+          id: `${GIT_APP_OVERLAY_ID}.bar.area`,
+          k: "badge",
+          p: {
+            key: "area",
+            text:
+              selectedFile.area === "staged"
+                ? t(locale, "git.section.staged")
+                : selectedFile.area === "head"
+                  ? "HEAD"
+                  : t(locale, "git.section.unstaged"),
+            tone: selectedFile.area === "staged" ? "success" : "muted",
+          },
+        },
+      ]
+    : [
+        {
+          id: `${GIT_APP_OVERLAY_ID}.bar.path`,
+          k: "text",
+          p: {
+            key: "path",
+            role: "omp.app.git.path",
+            shrink: 1,
+            truncate: "middle",
+            spans: [{ s: "muted", t: snap.branch || snap.root }],
+          },
+        },
+      ];
 
   const toolbar: TspNode = {
     id: `${GIT_APP_OVERLAY_ID}.bar`,
@@ -712,74 +831,14 @@ export function buildGitAppOverlay(
       {
         id: `${GIT_APP_OVERLAY_ID}.bar.where`,
         k: "row",
-        p: { key: "where", role: "omp.app.git.where", align: "center", gap: "sm", grow: 1 },
-        c: [
-          ...(snap.branch
-            ? [
-                {
-                  id: `${GIT_APP_OVERLAY_ID}.bar.branch`,
-                  k: "badge",
-                  p: { key: "branch", text: snap.branch, tone: "accent" },
-                } satisfies TspNode,
-              ]
-            : []),
-          {
-            id: `${GIT_APP_OVERLAY_ID}.bar.path`,
-            k: "text",
-            p: {
-              key: "path",
-              role: "omp.app.git.path",
-              grow: 1,
-              truncate: "middle",
-              spans: [{ s: "mono", t: selectedFile?.path ?? snap.root }],
-            },
-          },
-          ...(statStr
-            ? [
-                {
-                  id: `${GIT_APP_OVERLAY_ID}.bar.stat`,
-                  k: "text",
-                  p: {
-                    key: "stat",
-                    role: "omp.app.git.stat",
-                    spans: [{ s: "num", t: statStr }],
-                  },
-                } satisfies TspNode,
-              ]
-            : []),
-          ...(selectedFile
-            ? [
-                {
-                  id: `${GIT_APP_OVERLAY_ID}.bar.area`,
-                  k: "badge",
-                  p: {
-                    key: "area",
-                    text:
-                      selectedFile.area === "staged"
-                        ? t(locale, "git.section.staged")
-                        : selectedFile.area === "head"
-                          ? "HEAD"
-                          : t(locale, "git.section.unstaged"),
-                    tone: selectedFile.area === "staged" ? "success" : "muted",
-                  },
-                } satisfies TspNode,
-              ]
-            : []),
-        ],
+        p: { key: "where", role: "omp.app.git.where", align: "center", gap: "sm", grow: 1, shrink: 1 },
+        c: whereChildren,
       },
-      viewSwitcherNode,
       {
         id: `${GIT_APP_OVERLAY_ID}.bar.tools`,
         k: "row",
-        p: { key: "tools", role: "omp.app.git.tools", align: "center", gap: "xs" },
-        c: wrapButtonsGroup(
-          `${GIT_APP_OVERLAY_ID}.bar.tools.buttons`,
-          "buttons",
-          toolButtons,
-          caps.supportsButtonsKind,
-          "Git toolbar",
-          "toolbar",
-        ),
+        p: { key: "tools", role: "omp.app.git.tools", align: "center", gap: "xs", shrink: 0 },
+        c: toolButtons,
       },
     ],
   };
@@ -926,22 +985,29 @@ export function buildGitAppOverlay(
           styleToggle,
         ],
       },
-      ...buildSidebarSection({
-        state,
-        area: "unstaged",
-        listId: GIT_UNSTAGED_LIST_ID,
-        files: snap.unstaged,
-        locale,
-        caps,
-      }),
-      ...buildSidebarSection({
-        state,
-        area: "staged",
-        listId: GIT_STAGED_LIST_ID,
-        files: snap.staged,
-        locale,
-        caps,
-      }),
+      {
+        id: `${GIT_APP_OVERLAY_ID}.side.changes`,
+        k: "col",
+        p: { key: "changes", role: "omp.app.git.changes", gap: "sm" },
+        c: [
+          ...buildSidebarSection({
+            state,
+            area: "unstaged",
+            listId: GIT_UNSTAGED_LIST_ID,
+            files: snap.unstaged,
+            locale,
+            caps,
+          }),
+          ...buildSidebarSection({
+            state,
+            area: "staged",
+            listId: GIT_STAGED_LIST_ID,
+            files: snap.staged,
+            locale,
+            caps,
+          }),
+        ],
+      },
     );
 
     const remaining = GIT_SUMMARY_LIMIT - state.summary.length;
@@ -1079,51 +1145,50 @@ export function buildGitAppOverlay(
     });
   }
 
-  const rootChildren: TspNode[] = [
-    toolbar,
-    {
-      id: `${GIT_APP_OVERLAY_ID}.body`,
-      k: "row",
-      p: { key: "body", role: "omp.app.git.body", gap: "md", grow: 1 },
-      c: [
-        {
-          id: `${GIT_APP_OVERLAY_ID}.diff`,
-          k: "col",
-          p: { key: "diffPane", role: "omp.app.git.diff", grow: 1, shrink: 1 },
-          c: [buildDiffBody(state, selectedFile, locale, caps)],
-        },
-        {
-          id: `${GIT_APP_OVERLAY_ID}.side`,
-          k: "col",
-          p: { key: "side", role: "omp.app.git.side", gap: "sm" },
-          c: sidebarChildren,
-        },
-      ],
-    },
-  ];
-
+  const mainChildren: TspNode[] = [toolbar];
   if (state.statusMessage) {
-    rootChildren.push({
+    mainChildren.push({
       id: `${GIT_APP_OVERLAY_ID}.status`,
       k: "text",
       p: {
         key: "status",
-        role: "omp.app.git.status",
+        role: "omp.app.status",
+        truncate: "end",
         spans: [{ s: "muted", t: state.statusMessage }],
       },
     });
   }
+  mainChildren.push(buildDiffBody(state, selectedFile, locale, caps));
+
+  const appNode: TspNode = {
+    id: `${GIT_APP_OVERLAY_ID}.app`,
+    k: "row",
+    p: { key: "app", role: "omp.app.git" },
+    c: [
+      {
+        id: `${GIT_APP_OVERLAY_ID}.main`,
+        k: "col",
+        p: { key: "main", role: "omp.app.git.main", grow: 1, shrink: 1 },
+        c: mainChildren,
+      },
+      {
+        id: `${GIT_APP_OVERLAY_ID}.side`,
+        k: "col",
+        p: { key: "side", role: "omp.app.git.side", gap: "sm" },
+        c: sidebarChildren,
+      },
+    ],
+  };
 
   return {
     id: GIT_APP_OVERLAY_ID,
     k: "overlay",
     p: {
       key: "git",
-      role: "omp.app.git",
       anchor: "center",
       size: "full",
       modal: true,
     },
-    c: rootChildren,
+    c: [appNode],
   };
 }

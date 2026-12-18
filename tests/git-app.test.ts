@@ -356,7 +356,30 @@ describe("git-app UI builder", () => {
     });
 
     expect(overlay.id).toBe(GIT_APP_OVERLAY_ID);
-    expect(overlay.p?.role).toBe("omp.app.git");
+    expect(overlay.k).toBe("overlay");
+    expect(overlay.p?.role).toBeUndefined();
+
+    const appRoot = overlay.c?.[0];
+    expect(appRoot?.id).toBe(`${GIT_APP_OVERLAY_ID}.app`);
+    expect(appRoot?.k).toBe("row");
+    expect(appRoot?.p?.role).toBe("omp.app.git");
+
+    const mainCol = findNode(overlay, (n) => n.id === `${GIT_APP_OVERLAY_ID}.main`);
+    expect(mainCol?.p?.role).toBe("omp.app.git.main");
+    expect(mainCol?.c?.some((c) => c.id === `${GIT_APP_OVERLAY_ID}.bar`)).toBe(true);
+    expect(mainCol?.c?.some((c) => c.p?.role === "omp.app.git.diff")).toBe(true);
+
+    const sideCol = findNode(overlay, (n) => n.id === `${GIT_APP_OVERLAY_ID}.side`);
+    expect(sideCol?.p?.role).toBe("omp.app.git.side");
+    expect(findNode(sideCol!, (n) => n.id === `${GIT_APP_OVERLAY_ID}.side.changes`)?.p?.role).toBe(
+      "omp.app.git.changes",
+    );
+
+    const wrapBtn = findNode(overlay, (n) => n.id === `${GIT_APP_OVERLAY_ID}.bar.wrap`);
+    expect(wrapBtn?.p?.role).toBe("omp.app.ibtn.set");
+    const closeBtn = findNode(overlay, (n) => n.id === `${GIT_APP_OVERLAY_ID}.bar.close`);
+    expect(closeBtn?.p?.role).toBe("omp.app.ibtn");
+
     expect(findNode(overlay, (n) => n.id === GIT_VIEW_TABS_ID)?.k).toBe("tabs");
     expect(findNode(overlay, (n) => n.id === GIT_STYLE_TABS_ID)?.k).toBe("tabs");
 

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { AGY_OMP_SURFACE_CSS } from "../src/app.ts";
 import type { TspNode } from "../src/tsp/types.ts";
 import {
   buildSessionInfoOverlay,
@@ -117,6 +118,11 @@ describe("session-info view", () => {
     expect((copyBtn?.p?.actions as { click?: string })?.click).toBe("session-copy-summary");
     const closeBtn = findNode(tree, (n) => n.id === `${SESSION_INFO_OVERLAY_ID}.foot.close`);
     expect((closeBtn?.p?.actions as { click?: string })?.click).toBe("close-overlay");
+
+    const bodyCol = findNode(tree, (n) => n.id === `${SESSION_INFO_OVERLAY_ID}.body`);
+    expect(bodyCol?.p?.gap).toBe("sm");
+    expect(AGY_OMP_SURFACE_CSS).toContain("omp.overlay.sessionInfo");
+    expect(AGY_OMP_SURFACE_CSS).toContain("min-width: 5.5em");
   });
 
   test("buildSessionInfoOverlay falls back cleanly when disconnected or missing progress kind and localizes to zh", () => {
