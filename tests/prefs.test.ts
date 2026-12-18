@@ -2,11 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgyOmpApp } from "../src/app.ts";
+import { AGY_OMP_SURFACE_CSS, AgyOmpApp } from "../src/app.ts";
 import type { SurfaceRegions, TspEvent, TspNode, TspOp } from "../src/tsp/types.ts";
 import {
   buildPrefsNode,
   buildPrefsPages,
+  buildPrefsSections,
   DEFAULT_HOST_CHIPS,
   DEFAULT_ORCH_EXECUTOR,
   DEFAULT_ORCH_PLANNER,
@@ -446,6 +447,47 @@ describe("Native OMP Prefs Builder", () => {
     expect(customGitRow?.defaultLabel).toBe("Split");
     const customDisplay = buildPrefsPages(customCtx).find((p) => p.id === "display");
     expect(customDisplay?.changed).toBe(1);
+  });
+
+  test("keeps prefs row IDs unique (single ui:projectMcpMode on session) and isolates segmented controls below dropdown menus", () => {
+    const ctx = makePrefsContext();
+    const sections = buildPrefsSections(ctx);
+    const allRowIds = sections.flatMap((s) => s.rows.map((r) => r.id));
+    expect(new Set(allRowIds).size).toBe(allRowIds.length);
+
+    const mcpLocations = sections.flatMap((s) =>
+      s.rows
+        .filter((r) => r.id === "ui:projectMcpMode")
+        .map((r) => ({ section: s.id, page: s.page, row: r.id })),
+    );
+    expect(mcpLocations).toEqual([
+      { section: "execution", page: "session", row: "ui:projectMcpMode" },
+    ]);
+
+    const displayRows = getVisiblePrefsRows(
+      { page: "display", query: "", cursor: 0, focus: null },
+      ctx,
+    );
+    expect(displayRows.some((r) => r.id === "ui:projectMcpMode")).toBe(false);
+
+    const searchedMcp = getVisiblePrefsSections(
+      { page: "models", query: "mcp", cursor: 3, focus: null },
+      ctx,
+    );
+    expect(searchedMcp.length).toBe(1);
+    expect(searchedMcp[0]?.id).toBe("execution");
+    expect(searchedMcp[0]?.page).toBe("session");
+    expect(searchedMcp[0]?.rows.map((r) => r.id)).toEqual(["ui:projectMcpMode"]);
+
+    const mcpChangedPages = buildPrefsPages(
+      makePrefsContext({ settings: makeSettings({ projectMcpMode: "always" }) }),
+    );
+    const byId = Object.fromEntries(mcpChangedPages.map((p) => [p.id, p]));
+    expect(byId.session?.changed).toBe(1);
+    expect(byId.display?.changed).toBeUndefined();
+
+    expect(AGY_OMP_SURFACE_CSS).toMatch(/\.sf-prefs\s+\.pf\s+\.pf-row\.editing\s*\{[^}]*z-index:\s*4;/);
+    expect(AGY_OMP_SURFACE_CSS).toMatch(/\.sf-prefs\s+\.pf\s+\.pf-seg\s*\{[^}]*isolation:\s*isolate;/);
   });
 });
 

@@ -632,37 +632,6 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
           style: "segmented",
         },
       },
-      {
-        id: "ui:projectMcpMode",
-        label: t(locale, "prefs.row.projectMcpMode.label"),
-        hint: t(locale, "prefs.row.projectMcpMode.hint"),
-        ...changedMeta(
-          projectMcpMode !== "trusted",
-          t(locale, "prefs.row.projectMcpMode.trusted"),
-        ),
-        control: {
-          k: "choice",
-          value: projectMcpMode,
-          options: [
-            {
-              value: "trusted",
-              label: t(locale, "prefs.row.projectMcpMode.trusted"),
-              detail: t(locale, "prefs.row.projectMcpMode.trustedDetail"),
-            },
-            {
-              value: "always",
-              label: t(locale, "prefs.row.projectMcpMode.always"),
-              detail: t(locale, "prefs.row.projectMcpMode.alwaysDetail"),
-            },
-            {
-              value: "off",
-              label: t(locale, "prefs.row.projectMcpMode.off"),
-              detail: t(locale, "prefs.row.projectMcpMode.offDetail"),
-            },
-          ],
-          style: "segmented",
-        },
-      },
     ],
   });
 

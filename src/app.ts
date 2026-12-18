@@ -488,6 +488,12 @@ export const AGY_OMP_SURFACE_CSS = `
   min-height: 0;
   overflow: auto;
 }
+.sf-prefs .pf .pf-row.editing {
+  z-index: 4;
+}
+.sf-prefs .pf .pf-seg {
+  isolation: isolate;
+}
 @keyframes agy-welcome-in {
   from {
     opacity: 0;
