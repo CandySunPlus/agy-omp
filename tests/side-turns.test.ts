@@ -6,6 +6,7 @@ import { AgyOmpApp } from "../src/app.ts";
 import type { EditorState } from "../src/editor/state.ts";
 import type { KeyEvent, TspEvent, TspNode } from "../src/tsp/types.ts";
 import { appendSideTurns } from "../src/ui/side-turns.ts";
+import { buildDockRegion } from "../src/ui/composer.ts";
 
 function fixture(session = "side") {
   const cancelled: string[] = [], closed: string[] = [], loaded: string[] = [];
@@ -38,9 +39,16 @@ function fixture(session = "side") {
 }
 
 function view(sides: SideTurns, native: boolean) {
-  const main: TspNode = { id: "main", k: "col" }, dock: TspNode = { id: "dock", k: "col" };
-  appendSideTurns(main, dock, sides, {
+  const main: TspNode = { id: "main", k: "col" };
+  const side = appendSideTurns(main, sides, {
     locale: "en", now: Date.now(), supportsButtonKind: native, supportsMdKind: native, supportsElapsed: native,
+  });
+  const dock = buildDockRegion({
+    side, draftText: "", cursor: 0, decor: [], busy: false, connecting: false, workingLabel: "Working",
+    turnStartedAt: null, queuedPrompts: [], hasPendingPermission: false, hasModalOverlay: false,
+    modelLabel: "Neon", modeLabel: "Default", effortLevel: null, hasModeOption: false, hasEffortOption: false,
+    usage: { used: 20, size: 1000 }, tokensPerSec: 0, locale: "en", now: Date.now(), supportsButtonKind: native,
+    settings: { diffMode: "auto", foldThinking: false, toolPreviewLines: 6, showRate: true, showUsage: true },
   });
   return JSON.stringify({ main, dock });
 }
@@ -135,7 +143,12 @@ test("busy main stays isolated during focus, follow-up, Esc, history and explici
   expect(view(sides, true)).toContain("omp.btw.history");
   app.handleTspEvent({ ev: "action", act: "btw.focus", value: "1" });
   expect(view(sides, true)).toContain("A build");
-  expect(view(sides, true)).toContain("Reply to btw #1");
+  const dock: TspNode = JSON.parse(view(sides, true)).dock;
+  const composer = dock.c!.find(node => node.p?.role === "omp.editor")!;
+  expect(composer.c![0].k).toBe("meter");
+  expect(composer.c![1].c![0].p?.text).toBe("Reply to btw #1");
+  expect(JSON.stringify(composer)).toContain("Follow up with btw #1");
+  expect(JSON.stringify(composer)).toContain("btw.exit=1");
   await submit("more");
   await workers[1].ready.promise;
   expect(loaded).toEqual(["side"]);
@@ -143,6 +156,7 @@ test("busy main stays isolated during focus, follow-up, Esc, history and explici
   expect(app.editor.text).toBe("unsent");
   app.handleKey({ name: "escape", ctrl: false, alt: false, shift: false, meta: false });
   expect(sides.focused).toBeUndefined();
+  expect(view(sides, true)).not.toContain("Follow up with btw #1");
   workers[1].opts.onSessionUpdate("side", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "/clear" } });
   workers[1].result.resolve({ stopReason: "end_turn" });
   await workers[1].ended.promise;

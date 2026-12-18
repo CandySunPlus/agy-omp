@@ -8919,6 +8919,10 @@ export class AgyOmpApp {
     });
 
     const dock = buildDockRegion({
+      side: this.sideTurns?.threads.size ? appendSideTurns(main, this.sideTurns, {
+        locale, now, supportsButtonKind, supportsMdKind: this.tsp.hasKind("md"),
+        supportsElapsed: this.tsp.hasKind("elapsed"),
+      }) : undefined,
       draftText: this.editor.text,
       cursor: this.editor.cursor,
       decor: this.editor.getDecorations(this.pastedTexts),
@@ -8979,12 +8983,6 @@ export class AgyOmpApp {
       now,
     });
 
-    if (this.sideTurns?.threads.size) {
-      appendSideTurns(main, dock, this.sideTurns, {
-        locale, now, supportsButtonKind, supportsMdKind: this.tsp.hasKind("md"),
-        supportsElapsed: this.tsp.hasKind("elapsed"),
-      });
-    }
 
     const modalPermission =
       this.pendingPermission && this.settings.permissionStyle === "modal"

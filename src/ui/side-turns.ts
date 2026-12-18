@@ -87,7 +87,7 @@ function sideCard(thread: SideThread, focused: boolean, display: SideDisplay): T
   return { id, k: "col", p: { key: id, role: thread.folded ? `${role}.folded` : focused ? `${role}.active` : role, gap: "sm" }, c: children };
 }
 
-export function appendSideTurns(main: TspNode, dock: TspNode, sides: SideTurns, display: SideDisplay): void {
+export function appendSideTurns(main: TspNode, sides: SideTurns, display: SideDisplay) {
   if (!sides.threads.size) return;
   const focused = sides.focused && sides.threads.get(sides.focused);
   const cards = main.c ??= [];
@@ -115,13 +115,7 @@ export function appendSideTurns(main: TspNode, dock: TspNode, sides: SideTurns, 
     } });
     cards.push({ id: "main.side.history", k: "col", p: { key: "history", role: `omp.${kind}.history`, gap: "xs" }, c: rows });
   }
-  if (focused || count) {
-    const p = focused ? {
-      text: t(display.locale, "side.target", { tag: `${focused.kind} #${focused.id}` }),
-      actions: { click: `${focused.kind}.exit=${focused.id}` },
-    } : { text: t(display.locale, "side.active", { count }) };
-    (dock.c ??= []).unshift({ id: "dock.side", k: "text", p: { ...p, key: "side", tone: "accent", wrap: "word" } });
-  }
+  if (focused || count) return { focused: focused || undefined, count };
 }
 
 export function sideHistoryHint(locale: Locale, kind: SideKind): string {

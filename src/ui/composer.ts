@@ -170,6 +170,7 @@ export interface ComposerContext {
   jobs?: readonly ShellJob[];
   subagents?: readonly SubagentView[];
   fleet?: FleetState;
+  side?: { focused?: { kind: "btw" | "tan"; id: number }; count: number };
   supportsTray?: boolean;
   settings: UiSettings;
   locale?: Locale;
@@ -464,6 +465,30 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
   }
 
   const recipient = ctx.fleet?.sending ?? ctx.fleet?.to;
+  const side = !ctx.fleet?.to && ctx.side?.focused;
+  const sideTag = side ? `${side.kind} #${side.id}` : undefined;
+  if (side || ctx.side?.count) {
+    const id = "dock.composer.side";
+    const children: TspNode[] = [{
+      id: `${id}.label`, k: "text",
+      p: {
+        key: "label", grow: 1, truncate: "end", tone: side ? "accent" : "muted",
+        text: sideTag ? t(locale, "side.target", { tag: sideTag }) : t(locale, "side.active", { count: ctx.side!.count }),
+      },
+    }];
+    if (side) {
+      const exit = buildActionButton({
+        id: `${id}.exit`, key: "exit", label: t(locale, "side.exit"),
+        act: `${side.kind}.exit=${side.id}`, keys: ["escape"], variant: "quiet",
+        supportsButtonKind: ctx.supportsButtonKind,
+      });
+      if (exit.k === "button") Object.assign(exit.p!, { role: "omp.composer.exit", size: "sm" });
+      children.push(exit);
+    }
+    composerChildren.push({
+      id, k: "row", p: { key: "side", role: "omp.composer.focus", gap: "xs", align: "center" }, c: children,
+    });
+  }
   const addressed = recipient && agents?.find(agent => agent.id === recipient);
   const viewing = !recipient && ctx.fleet?.thread && agents?.find(agent => agent.id === ctx.fleet!.thread);
   if (viewing && agents) {
@@ -632,7 +657,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     ...(chipNodes.length > 0 ? { c: chipNodes } : {}),
   });
 
-  const editorPlaceholder = ctx.busy
+  const editorPlaceholder = sideTag ? t(locale, "side.placeholder", { tag: sideTag }) : ctx.busy
     ? queuedMode === "send-immediately"
       ? t(locale, "composer.placeholder.busySteer")
       : t(locale, "composer.placeholder.busyQueue")
