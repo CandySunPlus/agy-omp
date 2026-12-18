@@ -9,7 +9,7 @@ function render(name: string, overrides: Partial<ToolBlock>, native = true) {
     agentName: "agy", agentVersion: "1", cwd: "/project", modelLabel: "model", modeLabel: "mode",
     effortLabel: null, connecting: false, connectionError: null, items: [], now: 900,
     settings: { diffMode: "auto", foldThinking: false, toolPreviewLines: 5, showRate: false, showUsage: false },
-    supportsJsonKind: native,
+    supportsJsonKind: native, supportsSectionKind: native,
   });
 }
 
@@ -43,10 +43,13 @@ test("web tools take precedence over read/search while retaining Markdown and so
 test("MCP commands retain arguments and structured results even on hosts without JSON nodes", () => {
   const tool = { rawInput: { id: 17 }, rawOutput: { structuredContent: { found: true } } };
   const node = render("mcp__my_server__run_command", tool);
-  expect(node.p).toMatchObject({ title: "MCP · my_server", target: "run_command" });
-  expect(node.c?.filter(n => n.k === "json").map(n => n.p?.value)).toEqual([{ id: 17 }, { found: true }]);
+  expect(node.p).toMatchObject({ title: "my_server/run_command", target: "id=17" });
+  expect(node.c?.[0]).toMatchObject({ k: "json", p: { value: { found: true } } });
+  expect(node.c?.[1]).toMatchObject({ k: "section", p: { collapsed: true }, c: [{ k: "json", p: { value: { id: 17 } } }] });
   const fallback = render("mcp__my_server__run_command", tool, false);
-  expect(fallback.c?.at(-1)).toMatchObject({ k: "code", p: { lang: "json", text: '{\n  "found": true\n}' } });
+  expect(fallback.p?.target).toBe("id=17");
+  expect(fallback.c?.[0]).toMatchObject({ k: "code", p: { lang: "json", text: '{\n  "found": true\n}' } });
+  expect(fallback.c?.at(-1)).toMatchObject({ k: "code", p: { lang: "json", text: '{\n  "id": 17\n}' } });
 });
 
 test("command completion strips only the matching ACP envelope and exposes failures in the tail", () => {
@@ -60,6 +63,55 @@ test("command completion strips only the matching ACP envelope and exposes failu
   const failed = render("bash", { rawOutput: { exit_code: 2, stdout: "x".repeat(25000), stderr: "syntax error" } });
   expect(failed.p).toMatchObject({ status: "error", exit: 2 });
   expect(failed.c?.[0]?.c?.[1]?.p?.text).toMatch(/syntax error$/);
+});
+
+test("failed reads keep the actual target and summarize duplicate ACP output once", () => {
+  const text = "file does not exist";
+  const node = render("read_file", {
+    kind: "read", status: "failed", rawInput: { Path: "/project/a #1.ts:10-15" },
+    rawOutput: text, content: [{ type: "content", content: { type: "text", text } }],
+  });
+  expect(node.p).toMatchObject({
+    status: "error", frame: "inline", tone: "error", target: "a #1.ts:10-15", href: "file:///project/a%20%231.ts",
+    intent: expect.stringContaining("a #1.ts:10-15 · file does not exist"), meta: [text], collapsible: false,
+  });
+  expect(node.c).toBeUndefined();
+  const multiline = render("view_file", { rawOutput: { status: "FAILED", error: { message: "Error: not found\nTry another path." } } });
+  expect(multiline.p?.meta).toEqual(["not found"]);
+  expect(multiline.c?.[0]).toMatchObject({ k: "text", p: { role: "omp.tool.error", text: "not found\nTry another path." } });
+});
+
+test("cancelled or denied edits never claim changes or expose rejected contents", () => {
+  for (const [status, expected] of [["cancelled", "cancelled"], ["permission_denied", "error"]]) {
+    const node = render("edit", {
+      rawOutput: { status }, content: [{ type: "diff", path: "x", newText: "rejected input" }],
+    });
+    expect(node.p?.status).toBe(expected);
+    expect(node.c).toBeUndefined();
+    expect(node.p?.tools).toBeUndefined();
+  }
+});
+
+test("MCP errors use only the diagnostic, and structured results supersede duplicated text", () => {
+  const failed = render("mcp__docs__read", {
+    rawInput: { arguments: { q: "api", token: "private" } },
+    rawOutput: { result: { isError: true, contents: [{ type: "text", text: "Unavailable" }], _meta: "private" } },
+  });
+  expect(failed.p?.status).toBe("error");
+  expect(failed.c?.[0]?.p).toMatchObject({ role: "omp.tool.error", text: "Unavailable" });
+  expect(JSON.stringify(failed)).not.toContain("private");
+  const result = render("mcp__docs__lookup", {
+    rawOutput: { structuredContent: { hits: 2, nested: { password: "private" } } },
+    content: [{ type: "content", content: { type: "text", text: '{"hits":2}' } }],
+  });
+  expect(result.c?.map(n => n.p?.value)).toEqual([{ hits: 2, nested: {} }]);
+});
+
+test("generic HTTP codes are not shell exits and raw envelopes are not printed", () => {
+  const node = render("lookup", { rawOutput: { code: 200, output: "OK", thought: "private" } });
+  expect(node.p?.status).toBe("done");
+  expect(node.c?.[0]?.p?.text).toBe("OK");
+  expect(JSON.stringify(node)).not.toContain("private");
 });
 
 test("multiple edits keep per-file links alongside the total diff", () => {

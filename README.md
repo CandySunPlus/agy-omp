@@ -141,15 +141,19 @@ You can bind any preferred shortcuts to these commands in **Settings › Keyboar
 
 ## Conversation display
 
-On agents supporting system prompt append, new sessions in both clients ask for brief progress at milestones and rich Markdown when useful. Updates are model-generated, not periodic timers. Set `AGY_OMP_GUIDANCE=0` before starting a new session to opt out. Resuming a session keeps its existing instructions.
+For multi-step work, both clients ask the model to give a brief opening update and report findings every two or three tool rounds. This requires system prompt append and is not guaranteed. Set `AGY_OMP_GUIDANCE=0` before starting a new session to opt out of the guidance. Resuming a session keeps its existing instructions.
+
+In new and resumed `agy-omp` sessions, **Local progress** appears outside folded work after 30 seconds without a public reply if the agent is thinking, using tools or working on a plan. It shows the current step and observed tool counts, not the agent’s thoughts. It clears when the agent replies or the turn ends, and is never sent to the model or copied as an answer.
 
 In `agy-omp`, Tern folds thoughts with tool work, leaving progress messages visible. Three or more consecutive successful reads or searches share an expandable summary. Repeated reads of one file group by line range. Expand tools to inspect search hits, command output and exit codes, web sources or MCP arguments and results.
+
+On supported Tern versions, standalone links to workspace media such as PDFs, audio, video and 3D models open inline. Expand a command to switch between Raw and Pseudo. ACP reports the command’s overall result, not a replay of individual statements. Older hosts keep file links and code blocks. Failed requests show the error separately from the reply, with actions to copy it, switch models or review the prompt.
 
 - Completed numeric tables use [OMP's local chart planner](https://github.com/can1357/oh-my-pi/tree/e685ac70ca400aa0817e881a554ef27554fb690b/packages/coding-agent/src/auto-graph). It draws a theme-aware SVG when a chart adds information, including for multi-column tables. Small or uniform comparisons may stay tables. No extra model request is made. Set `AGY_OMP_AUTO_GRAPH=0` to disable automatic charts.
 - Replies support Mermaid, static SVG, images, callouts, tabs, columns, stats, steps, cards and directory trees. Put an `<iframe src="demo.html" title="Preview"></iframe>` on its own line to preview a workspace HTML page or an HTTP(S) URL. **Tern may load a page when it becomes visible.** Set `AGY_OMP_WEB=0` to show links instead.
 - The transparent proxy passes Markdown through; its host controls rendering. The standalone renderer does not change saved messages.
 
-After 20 seconds without progress, a waiting line shows whether a tool is still running. At 30 seconds it highlights the silence. Expand for diagnostics or press `F5` to stop and revise. Retry restores the prompt for review; it does **not** rewind changes or resend automatically. Expand a turn's footer for timing, tool results and token counts when supplied by agy. Replayed history may lack usage data.
+After 20 seconds without a new ACP activity event, a waiting line shows whether a tool is still running. At 30 seconds it highlights the silence. Expand for diagnostics or press `F5` to stop and revise. Retry restores the prompt for review; it does **not** rewind changes or resend automatically. Expand a turn's footer for timing, tool results and token counts when supplied by agy. Replayed history may lack usage data.
 
 Hover or long-press a message to copy, edit or retry. Copy an individual response or include progress from the same turn. `/copy` takes the latest answer. Image reads can open a gallery outside folded activity, and compaction summaries expand separately.
 

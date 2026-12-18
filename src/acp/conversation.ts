@@ -2,7 +2,9 @@ import type { AcpInitializeResult } from "./types.ts";
 
 const guidance = [
   "Follow the user's requested format and language. Keep simple answers direct; no boilerplate.",
-  "During longer tasks, send a brief user-visible progress message between tool rounds when a finding, blocker or change of plan matters. State the result and next step, not private reasoning or a play-by-play.",
+  "For a task that needs multiple tool rounds, give the user a short progress message in their language BEFORE the first tool call, then after each 2-3 rounds of work and before starting a new phase.",
+  "Put each update in normal assistant response text visible to the user, followed by the next tool call in the same turn. Do not put updates in thoughts, tool descriptions or files. State a concrete finding and what comes next, in one sentence. Do not wait for a reply.",
+  "Skip updates for simple single-step tasks or when the user requests only the result, a strict output format, or silence. Never expose private reasoning.",
   "Use visuals only when clearer than prose. Show each idea once:",
   "- Compare numbers in a compact Markdown table with meaningful row labels, separate numeric columns and units. Don't repeat the data in a chart.",
   "- Use a fenced `mermaid` block for flows, sequences or dependencies. For layouts or geometry use a fenced `svg` block with a viewBox, readable labels and theme colors (currentColor, var(--fg), var(--accent), var(--c1) through var(--c6)). Keep SVG static and self-contained: no scripts, event handlers, animation, foreignObject or external resources.",

@@ -108,6 +108,12 @@
       "area": "Transcript, welcome card, thinking, tools & inline approvals",
       "local": [
         "src/ui/transcript.ts",
+        "src/ui/turn.ts",
+        "src/ui/activity.ts",
+        "src/ui/media.ts",
+        "src/ui/shell.ts",
+        "src/ui/tool-input.ts",
+        "src/ui/tool-results.ts",
         "src/ui/diff-util.ts"
       ],
       "omp": [

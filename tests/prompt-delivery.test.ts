@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -238,6 +238,66 @@ describe("turn feedback", () => {
     return harness;
   }
 
+  test("continuous tool and thought events do not hide progress or impersonate assistant text", async () => {
+    const { internal, promptCalls } = await start();
+    const send = (u: AcpSessionUpdate) => internal.handleSessionUpdate("sess-1", u);
+    const main = () => internal.buildRegions().main.c!;
+    const progress = () => main().find(n => n.p?.role === "omp.activity");
+    const startAt = internal.request!.startedAt;
+    try {
+      setSystemTime(startAt + 15_000);
+      send({ sessionUpdate: "tool_call", toolCallId: "r", name: "read_file", status: "completed", rawInput: { Path: "private.ts" } });
+      expect(progress()).toBeUndefined();
+      setSystemTime(startAt + 31_000);
+      send({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "private thought" } });
+      send({ sessionUpdate: "tool_call", toolCallId: "b", name: "run_command", status: "completed",
+        rawInput: { CommandLine: "private command" }, rawOutput: { exit_code: 2 } });
+      send({ sessionUpdate: "tool_call_update", toolCallId: "b", status: "completed" });
+      expect(internal.busy).toBe(true);
+      expect(main().some(n => n.p?.role === "omp.assistant.request")).toBe(false);
+      expect(progress()?.p?.chatPart).toBe("reply");
+      expect(JSON.stringify(progress())).toContain("Reads: 1");
+      expect(JSON.stringify(progress())).toContain("Failed: 1");
+      expect(JSON.stringify(progress())).not.toContain("private");
+      expect(internal.items.some(i => i.kind === "reply")).toBe(false);
+
+      send({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Found the issue." } });
+      send({ sessionUpdate: "tool_call", toolCallId: "c", kind: "edit", status: "in_progress" });
+      expect(JSON.stringify(main())).toContain("Found the issue.");
+      expect(progress()).toBeUndefined();
+      setSystemTime(startAt + 130_000);
+      send({ sessionUpdate: "plan", entries: [{ content: "Check migration", priority: "medium", status: "in_progress" }] });
+      expect(JSON.stringify(progress())).toContain("Check migration");
+      send({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
+      promptCalls[0]!.resolve({ stopReason: "end_turn" });
+      await flushMicrotasks();
+      expect(progress()).toBeUndefined();
+      let copied = "";
+      internal.tsp.copyToClipboard = text => { copied = text; };
+      internal.handleTspEvent({ ev: "action", act: `copy-turn=${internal.items.at(-1)!.id}` });
+      expect(copied).toBe("Found the issue.\n\nDone.");
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("a long thinking interval has a public status without exposing its contents", async () => {
+    const { internal, promptCalls } = await start();
+    try {
+      internal.handleSessionUpdate("sess-1", { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "private thought" } });
+      setSystemTime(internal.request!.startedAt + 164_000);
+      const status = () => internal.buildRegions().main.c?.find(n => n.p?.role === "omp.activity");
+      expect(status()?.p?.chatPart).toBe("reply");
+      expect(JSON.stringify(status())).not.toContain("private");
+      internal.handleKey(keyEvt("escape"));
+      expect(status()).toBeUndefined();
+      promptCalls[0]!.resolve({ stopReason: "cancelled" });
+      await flushMicrotasks();
+    } finally {
+      setSystemTime();
+    }
+  });
+
   test("quiet diagnostics distinguish tools from initial wait, reset on data and never replay a command on F5", async () => {
     const { internal, promptCalls, cancelledSessions } = await start();
     const trace = internal.request!;
@@ -313,14 +373,18 @@ describe("turn feedback", () => {
   test("errors preserve partial replies; retry respects drafts and requires review", async () => {
     const { internal, promptCalls } = await start();
     internal.handleSessionUpdate("sess-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial" } });
-    promptCalls[0]!.reject(new Error("quota exceeded"));
+    promptCalls[0]!.reject(new Error("quota exceeded (-32000)"));
     await flushMicrotasks();
     expect(internal.items.at(-1)).toMatchObject({ kind: "reply", text: "partial", interrupted: true, live: false });
     const id = internal.items[0]!.id;
     let copied = "";
     internal.tsp.copyToClipboard = text => { copied = text; };
     internal.handleTspEvent({ ev: "action", act: `copy-error=${id}` });
-    expect(copied).toBe("quota exceeded");
+    expect(copied).toBe("quota exceeded (-32000)");
+    const reply = internal.buildRegions().main.c?.find(n => n.p?.interrupted);
+    const error = reply?.c?.find(n => n.p?.role === "omp.error");
+    expect(error?.c?.find(n => n.p?.role === "omp.error.message")?.p?.spans).toMatchObject([{ t: "quota exceeded" }]);
+    expect(error?.c?.[0]?.c?.[1]?.p?.text).toBe("-32000");
     internal.editor.setText("draft");
     internal.handleTspEvent({ ev: "action", act: `retry-turn=${id}` });
     expect(internal.editor.text).toBe("draft");
@@ -354,6 +418,28 @@ describe("turn feedback", () => {
     await internal.resumeSession("other");
     expect(internal.items.at(-1)).toMatchObject({ kind: "reply", live: false, text: "answer" });
     expect(JSON.stringify(internal.buildRegions().main)).not.toContain("omp.turn.usage");
+  });
+
+  test("switching the shell view only affects the selected call, not the command or execution", async () => {
+    const { internal, promptCalls } = await start();
+    Object.assign(internal, { tspHelloReceived: true });
+    const script = "echo a && echo b";
+    for (const id of ["one", "two"]) {
+      internal.handleSessionUpdate("sess-1", { sessionUpdate: "tool_call", toolCallId: id, name: "run_command",
+        kind: "execute", rawInput: { CommandLine: script }, status: "in_progress" });
+    }
+    const commands = () => internal.buildRegions().main.c!.filter(n => n.p?.role === "omp.tool.bash").map(n => n.c![0]!.c![0]!);
+    const [first, second] = commands();
+    expect(first?.k).toBe("shell");
+    internal.handleTspEvent({ ev: "action", id: first!.id, act: "shell-viz", value: "view:raw" });
+    const [raw, unchanged] = commands();
+    expect(raw?.p?.presentation).toMatchObject({ rows: [{ role: "raw" }] });
+    expect(unchanged?.p?.presentation).toEqual(second?.p?.presentation);
+    expect(promptCalls).toHaveLength(1);
+    internal.tsp.hasKind = kind => kind !== "shell";
+    expect(commands()[0]).toMatchObject({ k: "code", p: { text: script } });
+    promptCalls[0]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
   });
 
   test("a media event closes the streaming text without swallowing the final answer", async () => {

@@ -36,7 +36,7 @@ function chartFence(table: Tokens.Table): string | null {
 }
 
 type Reply = Extract<TranscriptItem, { kind: "reply" }>;
-type Context = Pick<TranscriptContext, "cwd" | "autoGraph" | "supportsStatsKind" | "supportsTreeKind" | "supportsWebKind">;
+type Context = Pick<TranscriptContext, "cwd" | "autoGraph" | "supportsStatsKind" | "supportsTreeKind" | "supportsWebKind" | "supportsMediaKind">;
 interface CachedReply {
   context: Context;
   text: string;
@@ -53,6 +53,8 @@ export function replyFigures(item: Reply, ctx: Context): readonly TspNode[] {
   const { cwd, autoGraph, supportsStatsKind, supportsTreeKind, supportsWebKind } = ctx;
   const base = `main.${item.id}`;
   const live = item.live;
+  // Never open a partially streamed filename.
+  const supportsMediaKind = !live && ctx.supportsMediaKind;
   const markdown = (text: string, index: number, stream = false): TspNode => {
     const key = index ? `body${index}` : "body";
     return {
@@ -64,7 +66,7 @@ export function replyFigures(item: Reply, ctx: Context): readonly TspNode[] {
   let prev = cache.get(item);
   if (prev && (prev.context.cwd !== cwd || prev.context.autoGraph !== autoGraph ||
     prev.context.supportsStatsKind !== supportsStatsKind || prev.context.supportsTreeKind !== supportsTreeKind ||
-    prev.context.supportsWebKind !== supportsWebKind)) prev = undefined;
+    prev.context.supportsWebKind !== supportsWebKind || prev.context.supportsMediaKind !== supportsMediaKind)) prev = undefined;
   if (prev && prev.text === item.text && prev.live === live) return prev.nodes;
 
   let source = item.text;
@@ -73,9 +75,9 @@ export function replyFigures(item: Reply, ctx: Context): readonly TspNode[] {
     if (source.includes("<") && !endsInsideOpenFence(source)) source = holdPartialEmbed(source);
   }
   const chartable = autoGraph !== false && source.includes("|") && TABLE.test(source);
-  const context = { cwd, autoGraph, supportsStatsKind, supportsTreeKind, supportsWebKind };
+  const context = { cwd, autoGraph, supportsStatsKind, supportsTreeKind, supportsWebKind, supportsMediaKind };
   const result: CachedReply = { context, text: item.text, live, nodes: [] };
-  if (!chartable && !RICH_BLOCK.test(source)) {
+  if (!chartable && !RICH_BLOCK.test(source) && !(supportsMediaKind && /^ {0,3}!?\[/m.test(source))) {
     result.nodes.push(markdown(source, 0, live));
     cache.set(item, result);
     return result.nodes;

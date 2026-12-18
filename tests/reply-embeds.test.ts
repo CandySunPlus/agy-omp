@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { lexMarkdown } from "../src/omp/markdown/lexer.ts";
 import { holdPartialEmbed, renderEmbed } from "../src/ui/reply-embeds.ts";
 
@@ -42,6 +45,26 @@ test("images, examples, inline tags and nonempty frames stay Markdown", () => {
     '<img src="image.png" width="200">', `See ${frame}`, `\`${frame}\``, `> ${frame}`, `~~~html\n${frame}\n~~~`,
     '<iframe title="fake src=page.html"></iframe>', '<iframe src="page.html">text</iframe>', `${frame}${frame}`,
   ]) expect(render(source)).toBeUndefined();
+});
+
+test("only standalone workspace media links become native viewers", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agy-embed-"));
+  try {
+    const path = join(cwd, "sample 1.pdf");
+    writeFileSync(path, "%PDF-1.7");
+    const link = "[Report](./sample%201.pdf)";
+    const embed = (source: string, supportsMediaKind = true) =>
+      renderEmbed(lexMarkdown(source)[0]!, "reply.page", { cwd, supportsMediaKind });
+    for (const source of [link, `!${link}`]) {
+      expect(embed(source)).toMatchObject({ k: "media", p: { path } });
+      expect(embed(source, false)).toBeUndefined();
+    }
+    for (const source of [`See ${link}`, `\`${link}\``, `> ${link}`, "[Report](https://example.org/report.pdf)"]) {
+      expect(embed(source)).toBeUndefined();
+    }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });
 
 test("streaming holds only the final unfinished embed line", () => {

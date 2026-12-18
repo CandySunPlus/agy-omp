@@ -2,6 +2,7 @@ import { isAbsolute, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Token } from "../omp/markdown/lexer.ts";
 import type { TspNode } from "../tsp/types.ts";
+import { replyMedia } from "./media.ts";
 
 const embedLine = /^ {0,3}<(?:img|iframe)\b/i;
 const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'" };
@@ -61,8 +62,14 @@ function pageUrl(src: string, cwd: string): string | undefined {
 export function renderEmbed(
   token: Token,
   id: string,
-  ctx: { cwd: string; supportsWebKind?: boolean; supportsStatsKind?: boolean; supportsTreeKind?: boolean },
+  ctx: { cwd: string; supportsWebKind?: boolean; supportsMediaKind?: boolean; supportsStatsKind?: boolean; supportsTreeKind?: boolean },
 ): TspNode | undefined {
+  if (ctx.supportsMediaKind && token.type === "paragraph" && token.tokens?.length === 1) {
+    const link = token.tokens[0];
+    if (link && (link.type === "link" || link.type === "image") && /^!?\[/.test(link.raw)) {
+      return replyMedia(link.href, ctx.cwd, id);
+    }
+  }
   // Tern's md already renders <img> with its original dimensions and cwd.
   if ((token.type !== "html" && token.type !== "paragraph") || !/^ {0,3}<iframe\b/i.test(token.raw)) return;
   const embed = parseEmbed(token.raw);

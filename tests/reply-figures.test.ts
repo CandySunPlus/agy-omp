@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { replyFigures } from "../src/ui/reply-figures.ts";
 import type { TranscriptItem } from "../src/ui/transcript.ts";
 
@@ -16,6 +19,22 @@ test("incremental charts match a fresh render as tables and later prose arrive",
   const result = replyFigures(reply, context);
   expect(result.map(n => n.p?.text).filter(t => String(t).startsWith("```svg"))).toHaveLength(2);
   expect(result.at(-1)?.p).toMatchObject({ stream: true, text: expect.stringContaining("Closing words.") });
+});
+
+test("only settled media links open, including when host capabilities change after rendering", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agy-media-link-"));
+  try {
+    writeFileSync(join(cwd, "sample.pdf"), "%PDF-1.7");
+    const item: TranscriptItem = { kind: "reply", id: "doc", at: 1, live: true, text: "[Report](sample.pdf)" };
+    const render = (supportsMediaKind: boolean) => replyFigures(item, { cwd, supportsMediaKind })[0];
+    expect(render(true)?.k).toBe("md");
+    item.live = false;
+    expect(render(false)?.k).toBe("md");
+    expect(render(true)).toMatchObject({ k: "media", p: { path: join(cwd, "sample.pdf") } });
+    expect(render(false)).toMatchObject({ k: "md", p: { text: item.text } });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });
 
 test("mixed figures preserve order, links, complete native Markdown and capability fallbacks", () => {

@@ -19,9 +19,9 @@ function read(id: string): ToolBlock {
   };
 }
 
-function render(items: TranscriptItem[], cwd = "/workspace") {
+function render(items: TranscriptItem[], cwd = "/workspace", supportsMediaKind = false) {
   return buildMainRegion({
-    agentName: "Antigravity", agentVersion: "1.6", cwd,
+    agentName: "Antigravity", agentVersion: "1.6", cwd, supportsMediaKind,
     modelLabel: "Test", modeLabel: "Default", effortLabel: null,
     connecting: false, connectionError: null, now: 10, items,
     settings: { diffMode: "auto", foldThinking: true, toolPreviewLines: 6, showRate: true, showUsage: true },
@@ -78,6 +78,82 @@ test("binary read notices resolve only completed, in-project images, even throug
     tool.status = "failed";
     updateToolMedia(tool, undefined, cwd, host);
     expect(tool.media).toBeUndefined();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("whole agy reads and completed edits name local media, never a Git revision or output path", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agy-preview-"));
+  try {
+    const path = join(cwd, "scene.obj");
+    writeFileSync(path, "v 0 0 0\n");
+    const tool = read("model");
+    tool.rawInput = { Path: path };
+    tool.rawOutput = "Showing lines 1-1 of 1\n1: v 0 0 0";
+    const items: TranscriptItem[] = [{ kind: "tool", id: "scene", data: tool, at: 1 }];
+    const node = () => render(items, cwd, true).find(n => n.p?.role === "omp.reads")?.c?.[0]?.c?.[0];
+    updateToolMedia(tool, undefined, cwd, host);
+    expect(node()).toMatchObject({ k: "media", p: { path } });
+    expect(node()?.p?.rev).toBeUndefined();
+    expect(render(items, cwd).some(n => n.c?.[0]?.c?.[0]?.k === "media")).toBe(false);
+    tool.rawOutput = "Showing lines 1-1 of 2\n1: v 0 0 0";
+    updateToolMedia(tool, undefined, cwd, host);
+    expect(tool.media).toBeUndefined();
+    tool.kind = "edit";
+    tool.name = "write_to_file";
+    tool.rawInput = { TargetFile: path };
+    tool.rawOutput = "File written";
+    updateToolMedia(tool, undefined, cwd, host);
+    expect(node()).toMatchObject({ k: "media", p: { path } });
+    tool.rawOutput = { error: "denied" };
+    updateToolMedia(tool, undefined, cwd, host);
+    expect(tool.media).toBeUndefined();
+    tool.rawInput = {};
+    tool.rawOutput = { path, mediaPath: path };
+    updateToolMedia(tool, undefined, cwd, host);
+    expect(tool.media).toBeUndefined();
+    tool.kind = "execute";
+    tool.locations = [{ path }];
+    updateToolMedia(tool, undefined, cwd, host);
+    expect(tool.media).toBeUndefined();
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("local resources require a matching format and a canonical path, including on status-only completion", () => {
+  const root = mkdtempSync(join(tmpdir(), "agy-resource-"));
+  try {
+    const cwd = join(root, "repo");
+    mkdirSync(cwd);
+    for (const name of ["doc 1.pdf", "clip.mp4", "voice.ogg", "part.stl.gz", "doc.pdf.gz", "part.mtl"]) {
+      writeFileSync(join(cwd, name), "");
+    }
+    writeFileSync(join(root, "private.pdf"), "");
+    symlinkSync(join(root, "private.pdf"), join(cwd, "escape.pdf"));
+    const uri = `file://${cwd}/doc%201.pdf`;
+    const resource = { type: "resource", resource: { uri, mimeType: "application/pdf" } } as const;
+    const tool = read("doc");
+    tool.status = "in_progress";
+    updateToolMedia(tool, [{ type: "content", content: resource }], cwd, host);
+    expect(tool.media?.[0]?.path).toBeUndefined();
+    tool.status = "completed";
+    updateToolMedia(tool, undefined, cwd, host);
+    expect(tool.media?.[0]?.path).toBe("doc 1.pdf");
+    tool.status = "failed";
+    updateToolMedia(tool, undefined, cwd, host);
+    expect(tool.media?.[0]?.path).toBeUndefined();
+    const link = (uri: string, mimeType?: string) => captureMedia({ type: "resource_link", uri, mimeType }, host, cwd)!;
+    for (const bad of ["escape.pdf", "../private.pdf", "file://host/private.pdf", "%2e%2e/private.pdf",
+      "doc.pdf.gz", "part.mtl", "https://host/clip.mp4", "clip.mp4?token=abc"]) {
+      expect(link(bad).path).toBeUndefined();
+    }
+    expect(link(uri, "video/mp4").path).toBeUndefined();
+    const data = [link(uri, "application/pdf"), link("clip.mp4", "video/mp4"), link("voice.ogg", "audio/ogg"), link("part.stl.gz")];
+    const nodes = render(data.map((data, i) => ({ kind: "media", id: `${i}`, data, at: i })), cwd, true);
+    expect(nodes.map(n => n.k)).toEqual(["media", "media", "media", "media"]);
+    expect(nodes[0]?.p).toMatchObject({ path: join(cwd, "doc 1.pdf"), chatPart: "reply" });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -238,6 +238,8 @@ import {
   type TranscriptItem,
   type UiSettings,
 } from "./ui/transcript.ts";
+import { applyShellAction } from "./ui/shell.ts";
+import { safeToolOutput } from "./ui/tool-results.ts";
 import { QUIET_MS, requestReport, TurnTrace } from "./ui/turn.ts";
 import { performUpdate } from "./updater.ts";
 import { AGY_OMP_VERSION } from "./version.ts";
@@ -1845,7 +1847,7 @@ export class AgyOmpApp {
 
       case "agent_message_chunk": {
         const txt = update.content.type === "text" ? update.content.text : undefined;
-        const media = captureMedia(update.content, this.tsp);
+        const media = captureMedia(update.content, this.tsp, this.opts.cwd);
         if (!txt && !media) break;
         if (!this.sessionHasTurns) {
           this.sessionHasTurns = true;
@@ -2055,17 +2057,6 @@ export class AgyOmpApp {
       return undefined;
     };
 
-    const extractExit = (rawOut: unknown): number | undefined => {
-      if (!rawOut || typeof rawOut !== "object" || Array.isArray(rawOut)) return undefined;
-      const obj = rawOut as Record<string, unknown>;
-      for (const k of ["exitCode", "exit_code", "exitStatus", "code"]) {
-        if (typeof obj[k] === "number" && Number.isFinite(obj[k])) {
-          return obj[k] as number;
-        }
-      }
-      return undefined;
-    };
-
     let tool = this.toolsByCallId.get(data.toolCallId);
     if (!tool) {
       tool = {
@@ -2081,7 +2072,6 @@ export class AgyOmpApp {
         rawInput: data.rawInput,
         rawOutput: data.rawOutput,
         intent: extractIntent(data.rawInput),
-        exitCode: extractExit(data.rawOutput),
       };
       this.toolsByCallId.set(data.toolCallId, tool);
       this.items.push({
@@ -2106,11 +2096,7 @@ export class AgyOmpApp {
         const nextIntent = extractIntent(data.rawInput);
         if (nextIntent) tool.intent = nextIntent;
       }
-      if (data.rawOutput !== undefined) {
-        tool.rawOutput = data.rawOutput;
-        const nextExit = extractExit(data.rawOutput);
-        if (nextExit !== undefined) tool.exitCode = nextExit;
-      }
+      if (data.rawOutput !== undefined) tool.rawOutput = data.rawOutput;
     }
 
     updateToolMedia(tool, data.content, this.opts.cwd, this.tsp);
@@ -2232,7 +2218,7 @@ export class AgyOmpApp {
   private resolvePermission(action: "deny" | "option", optionId?: string): void {
     const perm = this.pendingPermission;
     if (!perm) return;
-    this.request?.resume(Date.now());
+    this.request?.resume(Date.now(), true);
     this.logger.info("perm", `Permission ${action}`, {
       toolCallId: perm.toolCallId,
       ...(optionId ? { optionId } : {}),
@@ -3049,6 +3035,7 @@ export class AgyOmpApp {
     if (isSteer) {
       this.finishOpenThoughts();
       this.finishOpenText();
+      this.request?.resetFeedback(Date.now());
       this.workingState = { kind: "key", key: "common.steering" };
     } else {
       this.activeThoughtItem = null;
@@ -6840,6 +6827,12 @@ export class AgyOmpApp {
 
     // 6. Generic button / chip / message actions
     if (ev.ev === "action") {
+      if (ev.act === "shell-viz" && typeof ev.value === "string") {
+        const id = ev.id?.match(/^main\.tool:(.+)\.run\.input$/)?.[1];
+        const tool = id && this.toolsByCallId.get(id);
+        if (tool && applyShellAction(tool, ev.value)) this.scheduleRender();
+        return;
+      }
       if (ev.act === "restart-request") {
         this.restartRequest();
         return;
@@ -8421,6 +8414,8 @@ export class AgyOmpApp {
       toast: this.toast,
       supportsJsonKind: this.tsp.hasKind("json"),
       supportsImageKind: this.tsp.hasKind("image"),
+      supportsMediaKind: this.tspHelloReceived && this.tsp.hasKind("media"),
+      supportsShellKind: this.tspHelloReceived && this.tsp.hasKind("shell"),
       supportsMdKind: this.tsp.hasKind("md"),
       supportsSectionKind: this.tsp.hasKind("section"),
       supportsAgentKind: this.tsp.hasKind("agent"),
@@ -8768,7 +8763,7 @@ function extractToolCopyText(tool: ToolBlock, locale: Locale): string {
     chunks.push(
       typeof tool.rawOutput === "string"
         ? tool.rawOutput
-        : JSON.stringify(tool.rawOutput, null, 2),
+        : JSON.stringify(safeToolOutput(tool.rawOutput), null, 2),
     );
   }
   if (

@@ -1,7 +1,7 @@
 import type { AcpPromptResult, AcpSessionUpdate, AcpTurnUsage } from "../acp/types.ts";
 import { type Locale, t } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
-import { extractToolExitCode } from "./activity.ts";
+import { toolCancelled, toolDenied, toolFailed } from "./activity.ts";
 import { buildActionButton, formatCompact, formatDuration } from "./composer.ts";
 import { getToolDiff } from "./diff-util.ts";
 import type { ToolBlock, TranscriptContext } from "./transcript.ts";
@@ -9,6 +9,7 @@ import type { ToolBlock, TranscriptContext } from "./transcript.ts";
 export const QUIET_MS = 20_000;
 const WARNING_MS = 30_000;
 const SLOW_MS = 60_000;
+const PROGRESS_MS = 30_000;
 
 export type TurnOutcome = AcpPromptResult | { stopReason: "error"; error: string };
 
@@ -48,25 +49,30 @@ export class TurnTrace implements Trace {
   outcome?: TurnOutcome;
   promptId: string;
   private tools = new Set<ToolBlock>();
+  private feedbackAt: number;
+  private working = false;
+  private counts?: ReturnType<typeof countActivity>;
 
   constructor(readonly model: string, readonly startedAt: number, promptId: string, private render: () => void) {
     this.promptId = promptId;
     this.lastAt = startedAt;
+    this.feedbackAt = startedAt;
     this.schedule(QUIET_MS);
   }
 
-  // A streaming delta only advances lastAt. Recheck the actual gap at the
-  // deadline, rather than replacing a timer on every token or polling at 1 Hz.
+  // Share one wake-up between transport silence and lack of public text. Tool
+  // traffic postpones the former, never the latter. No per-delta timer churn.
   private schedule(delay: number): void {
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      const gap = Date.now() - this.lastAt;
-      if (gap >= QUIET_MS) {
-        this.warned = true;
-        this.render();
-      }
+      const now = Date.now();
+      const gap = now - this.lastAt;
+      const progressIn = this.feedbackAt + PROGRESS_MS - now;
+      if (gap >= QUIET_MS) this.warned = true;
+      if (this.warned || (this.working && progressIn <= 0)) this.render();
       const next = gap < QUIET_MS ? QUIET_MS : gap < WARNING_MS ? WARNING_MS : SLOW_MS;
-      if (gap < next) this.schedule(next - gap);
+      const delay = Math.min(next > gap ? next - gap : Infinity, progressIn > 0 ? progressIn : Infinity);
+      if (delay !== Infinity) this.schedule(delay);
     }, delay);
     this.timer.unref();
   }
@@ -76,14 +82,28 @@ export class TurnTrace implements Trace {
     this.timer = undefined;
   }
 
-  resume(now: number): void {
+  resume(now: number, afterApproval = false): void {
     this.lastAt = now;
+    if (afterApproval) {
+      this.feedbackAt = now;
+      this.counts = undefined;
+    }
     if (this.warned) {
       this.warned = false;
       this.dispose();
       this.schedule(QUIET_MS);
       this.render();
     }
+  }
+
+  resetFeedback(now: number): void {
+    this.feedbackAt = now;
+    this.working = false;
+  }
+
+  progress(now: number) {
+    if (!this.working || now - this.feedbackAt < PROGRESS_MS) return;
+    return this.counts ??= countActivity(this.tools);
   }
 
   observe(update: AcpSessionUpdate, now: number): void {
@@ -93,10 +113,16 @@ export class TurnTrace implements Trace {
         this.usage = update._meta?.antigravity?.turnUsage ?? this.usage;
         return;
       case "agent_message_chunk":
+        if (update.content.type === "text" && !update.content.text) return;
+        if (update.content.type !== "text" || update.content.text?.trim()) this.resetFeedback(now);
+        break;
       case "agent_thought_chunk":
         if (update.content.type === "text" && !update.content.text) return;
+        this.working = true;
         break;
       case "tool_call": case "tool_call_update": case "plan":
+        this.working = true;
+        break;
       case "compaction_update": case "compaction_summary_chunk": case "notice":
         break;
       default: return;
@@ -110,6 +136,7 @@ export class TurnTrace implements Trace {
 
   track(tool: ToolBlock): void {
     this.tools.add(tool);
+    this.counts = undefined;
   }
 
   runningTool(): string | undefined {
@@ -138,8 +165,8 @@ export class TurnTrace implements Trace {
         tool.status = reason === "error" ? "failed" : "cancelled";
         tool.endedAt = now;
       }
-      if (tool.approved === "denied" || tool.status === "cancelled") stopped++;
-      else if (tool.status === "failed" || extractToolExitCode(tool)) failed++;
+      if (toolDenied(tool) || toolCancelled(tool)) stopped++;
+      else if (toolFailed(tool)) failed++;
       else {
         done++;
         for (const part of tool.content) {
@@ -159,6 +186,40 @@ export class TurnTrace implements Trace {
       files: paths.size, added, removed, done, failed, stopped,
     };
   }
+}
+
+function countActivity(tools: Set<ToolBlock>) {
+  const counts = { reads: 0, edits: 0, commands: 0, other: 0, failed: 0, stopped: 0, running: 0 };
+  for (const tool of tools) {
+    if (toolCancelled(tool) || toolDenied(tool)) counts.stopped++;
+    else if (toolFailed(tool)) counts.failed++;
+    else if (tool.status !== "completed") counts.running++;
+    else if (tool.kind === "read" || tool.name === "read_file") counts.reads++;
+    else if (tool.kind === "edit" || tool.content.some(p => p.type === "diff")) counts.edits++;
+    else if (tool.kind === "execute" || tool.name === "run_command") counts.commands++;
+    else counts.other++;
+  }
+  return counts;
+}
+
+// A note/notice folds into Tern's work group. Keep one separate visible block
+// outside transcript history, copy, retry and the model's message stream.
+export function buildProgressNode(trace: TurnTrace, now: number, locale: Locale, step?: string): TspNode | undefined {
+  const counts = trace.progress(now);
+  if (!counts) return;
+  const id = `main.progress:${trace.promptId}`;
+  const parts = [];
+  for (const key of ["reads", "edits", "commands", "other", "failed", "stopped", "running"] as const) {
+    if (counts[key]) parts.push(t(locale, `turn.progress.${key}`, { count: counts[key] }));
+  }
+  const spans = [{ t: `${t(locale, "turn.progress")}  `, s: "accent strong" }];
+  if (step) spans.push({ t: step, s: "strong" });
+  if (parts.length) spans.push({ t: (step ? " · " : "") + parts.join(" · "), s: "muted" });
+  else if (!step) spans.push({ t: t(locale, "turn.progress.waiting"), s: "muted" });
+  return {
+    id, k: "col", p: { key: id, role: "omp.activity", chatPart: "reply" },
+    c: [{ id: `${id}.summary`, k: "text", p: { key: "summary", spans, wrap: "word" } }],
+  };
 }
 
 function facts(trace: Trace, locale: Locale, showUsage: boolean): string {
@@ -254,11 +315,30 @@ export function buildTurnFooter(id: string, durationMs: number, turn: TurnSummar
     actions.push(button(ctx, id, "copy", t(locale, "turn.copyError"), `copy-error=${turn.promptId}`));
   }
   usage.id = `${id}.stats`;
+  const failed = turn.reason === "error";
+  const head: TspNode[] = [{ id: `${id}.reason`, k: "text", p: {
+    key: "reason", wrap: "word",
+    ...(turn.reason === "cancelled"
+      ? { role: "omp.assistant.abort", spans: [{ t: reason, s: "error" }] }
+      : { tone: failed ? "error" : "warning", text: reason }),
+  } }];
+  // AcpClient appends the JSON-RPC code to the message. Preserve the original for Copy.
+  const code = turn.error?.match(/ \((-?\d+)\)$/);
+  if (code) head.push({ id: `${id}.code`, k: "badge", p: { key: "code", role: "omp.error.code", text: code[1], tone: "error" } });
+  const children: TspNode[] = [{ id: `${id}.head`, k: "row", p: { key: "head", gap: "sm" }, c: head }];
+  if (turn.error) {
+    const message = code ? turn.error.slice(0, code.index) : turn.error;
+    children.push({ id: `${id}.message`, k: "text", p: {
+      key: "message", role: "omp.error.message", spans: [{ t: message, s: "mono" }], wrap: "word",
+    } });
+  }
+  if (failed) for (const action of actions) action.p!.role = "omp.error.action";
+  children.push({ id: `${id}.actions`, k: "row", p: {
+    key: "actions", ...(failed ? { role: "omp.error.actions" } : {}), wrap: true, gap: "sm",
+  }, c: actions }, usage);
   return {
-    id, k: "col", p: { key: id, gap: "xs" }, c: [
-      { id: `${id}.reason`, k: "text", p: { key: "reason", tone: turn.error ? "error" : "warning", text: turn.error ? `${reason}: ${turn.error}` : reason } },
-      { id: `${id}.actions`, k: "row", p: { key: "actions", wrap: true, gap: "xs" }, c: actions },
-      usage,
-    ],
+    id, k: failed ? "card" : "col",
+    p: { key: id, gap: "xs", ...(failed ? { role: "omp.error", tone: "error" } : {}) },
+    c: children,
   };
 }

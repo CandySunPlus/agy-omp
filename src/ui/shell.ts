@@ -1,0 +1,247 @@
+import { homedir } from "node:os";
+import { isAbsolute, relative, resolve } from "node:path";
+import { type Locale, t } from "../i18n/index.ts";
+import { escapeLength } from "../omp/utils/ansi-escape.ts";
+import type { TspNode } from "../tsp/types.ts";
+import { record } from "./tool-input.ts";
+import type { ToolBlock } from "./transcript.ts";
+
+const defaults = {
+  view: "pseudo", layers: { color: true, inline: true, idioms: true, effects: true, unwrap: true },
+  split: false, playing: false, speed: 1, expandedNodes: [],
+};
+const preferences = new WeakMap<ToolBlock, typeof defaults>();
+
+/** Presentation controls only. ACP supplies no shell journal to seek, play or inspect. */
+export function applyShellAction(tool: ToolBlock, value: string): boolean {
+  const current = preferences.get(tool) ?? defaults;
+  if (value === "view:raw" || value === "view:pseudo") {
+    preferences.set(tool, { ...current, view: value.slice(5) });
+  } else if (value === "split") {
+    preferences.set(tool, { ...current, split: !current.split });
+  } else if (value.startsWith("layer:")) {
+    const key = value.slice(6) as keyof typeof defaults.layers;
+    if (!Object.hasOwn(current.layers, key)) return false;
+    preferences.set(tool, { ...current, layers: { ...current.layers, [key]: !current.layers[key] } });
+  } else return false;
+  return true;
+}
+
+interface Segment {
+  text: string;
+  range: [number, number];
+  style?: string;
+  language?: string;
+}
+
+interface Row {
+  id: string;
+  depth: number;
+  range: [number, number];
+  role: "raw" | "stmt";
+  segments: Segment[];
+  effects: { kind: string; glyph: string; label: string; why: string }[];
+}
+
+// Read source only. Preserve quoting, escapes and UTF-16 offsets; never evaluate expansions.
+// Complex shell constructs stay verbatim rather than guessing their statement boundaries.
+function shellRows(script: string, prefs: typeof defaults, raw: boolean): Row[] {
+  const rows: Row[] = [];
+  const { layers } = prefs;
+  const literal = /<<|\$\(|`|\\\n/.test(script);
+  const lines = script.split("\n");
+  let offset = 0;
+  for (const line of lines) {
+    let segments: Segment[] = [];
+    let effects: Row["effects"] = [];
+    let start = offset;
+    let command = true;
+    let program = "";
+    let inline = false;
+    function flush(end: number) {
+      rows.push({ id: `source:${start}`, depth: 0, range: [start, end], role: raw || literal ? "raw" : "stmt", segments, effects });
+      segments = [];
+      effects = [];
+      start = end;
+    }
+    if (literal) {
+      segments.push({ text: line, range: [offset, offset + line.length] });
+    } else {
+      const last = offset + line.trimEnd().length;
+      const tokens = /\s+|#.*|&&|\|\||\d*>>?&\d+|&>>?|\d*>>?|[;|&<()]|(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;|&<()])+|./gs;
+      for (const match of line.matchAll(tokens)) {
+        const word = match[0];
+        // An incomplete/multiline quote makes the remaining statement boundaries ambiguous.
+        if (word === "'" || word === '"') {
+          let start = 0;
+          return lines.map((text): Row => {
+            const range: [number, number] = [start, start + text.length];
+            start += text.length + 1;
+            return { id: `source:${range[0]}`, depth: 0, role: "raw", range, segments: [{ text, range }], effects: [] };
+          });
+        }
+        const lo = offset + match.index!;
+        const hi = lo + word.length;
+        const segment: Segment = { text: word, range: [lo, hi] };
+        const chain = /^(?:;|&&|\|\||&)$/.test(word);
+        let style: string | undefined;
+        if (chain || word === "|" || word === "(") {
+          style = "op";
+          command = true;
+          inline = false;
+          if (!raw && layers.idioms && (word === "&&" || word === "||")) {
+            const space = segments.length && !/\s$/.test(segments.at(-1)!.text) ? " " : "";
+            segment.text = space + (word === "&&" ? "and" : "or");
+            style = "kw";
+          }
+        } else if (/^\s/.test(word)) {
+          if (!raw && !segments.length && start !== offset) continue;
+        } else if (word.startsWith("#")) style = "comment";
+        else if (/^(?:\d*>|<|\))/.test(word)) style = "op";
+        else if (command && /^[a-zA-Z_]\w*=/.test(word)) style = "var";
+        else if (command) {
+          style = "cmd";
+          program = word.split("/").at(-1)!;
+          command = false;
+        } else if (word.startsWith("-")) {
+          style = "flag";
+          inline = /^-[a-z]*[ce]$/.test(word);
+        } else {
+          if (/^['"]/.test(word)) style = "str";
+          else if (word.startsWith("$")) style = "var";
+          else if (/^\d+$/.test(word)) style = "num";
+          else if (word.includes("/")) style = "path";
+          if (!raw && inline && layers.inline && style === "str") {
+            if (/^(?:ba|z)?sh$/.test(program) && layers.unwrap) segment.language = "bash";
+            else if (/^python[\d.]*$/.test(program)) segment.language = "python";
+            else if (program === "node" || program === "bun") segment.language = "javascript";
+          }
+          inline = false;
+        }
+        if (layers.effects) {
+          const kind = style === "cmd" && /^(?:curl|wget|ssh)$/.test(program) ? "network"
+            : style === "cmd" && program === "rm" ? "destructive"
+            : style === "cmd" && program === "sudo" ? "privilege"
+            : word === "&" ? "background" : /^\d*>>?$/.test(word) ? "write" : undefined;
+          if (kind) effects.push({ kind, glyph: kind === "destructive" ? "!" : "↗", label: kind, why: word });
+        }
+        if (layers.color && style) segment.style = style;
+        if (segment.language === "bash" && /^'[^']*'$/.test(word)) {
+          // A single-quoted -c argument is literal. Show its inner statements without
+          // claiming that any of them executed or dropping the wrapper from the source.
+          segments.push({ text: "'", range: [lo, lo + 1], style: segment.style });
+          const inner = shellRows(word.slice(1, -1), prefs, false);
+          for (const row of inner) {
+            for (const token of row.segments) {
+              token.range[0] += lo + 1;
+              token.range[1] += lo + 1;
+              token.language = "bash";
+              segments.push(token);
+            }
+            effects.push(...row.effects);
+            if (row !== inner.at(-1)) flush(row.range[1] + lo + 1);
+          }
+          segments.push({ text: "'", range: [hi - 1, hi], style: segment.style });
+        } else segments.push(segment);
+        if (!raw && chain && hi < last) flush(hi);
+      }
+    }
+    flush(offset + line.length);
+    offset += line.length + 1;
+  }
+  return rows;
+}
+
+// The same command is redrawn on clock ticks and output updates. Only its status changes.
+const frames = new WeakMap<ToolBlock, {
+  command: string; preferences: typeof defaults; rows: Row[]; original: Row[];
+}>();
+
+export function shellInput(id: string, tool: ToolBlock, command: string, cwd: string | undefined, native: boolean): TspNode {
+  const shared = { key: "input", role: "omp.tool.bash.command", lang: "bash", preview: { lines: 6 } };
+  if (!native || command.length > 24000) {
+    return { id, k: "code", p: { ...shared, wrap: true, text: command } };
+  }
+  const prefs = preferences.get(tool) ?? defaults;
+  let frame = frames.get(tool);
+  if (!frame || frame.command !== command || frame.preferences !== prefs) {
+    const raw = prefs.view === "raw";
+    frame = {
+      command, preferences: prefs, rows: shellRows(command, prefs, raw),
+      original: !raw && prefs.split ? shellRows(command, prefs, true) : [],
+    };
+    frames.set(tool, frame);
+  }
+  return {
+    id, k: "shell",
+    p: {
+      ...shared, ...(cwd ? { cwd: shellText(cwd) } : {}),
+      presentation: {
+        preferences: prefs, rows: frame.rows, original: frame.original,
+        // Output belongs to the run box. There are no per-command records on ACP.
+        output: "", watches: [], executing: tool.status === "in_progress" && !tool.pendingApproval,
+        timeline: { length: 0, cursor: 0, elapsedNs: 0, durationNs: 0 },
+      },
+    },
+  };
+}
+
+export function shellCwd(project: string, cwd?: string): string | undefined {
+  if (!cwd) return;
+  const path = resolve(project, cwd);
+  const local = relative(project, path);
+  if (!local) return;
+  if (!isAbsolute(local) && !/^\.\.(?:[\\/]|$)/.test(local)) return local;
+  const home = homedir();
+  return path === home ? "~" : path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+}
+
+/** Only SGR colors/styles belong in an ANSI output node. Drop OSC links/clipboard, cursor controls and C1. */
+export function shellText(text: string, ansi = false): string {
+  const controls = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+  let clean = "";
+  let from = 0;
+  for (let match; (match = controls.exec(text));) {
+    const at = match.index;
+    const size = escapeLength(text, at);
+    if (size) {
+      controls.lastIndex = at + size;
+      if (ansi && size <= 64 && /^\x1b\[[\d;:]*m$/.test(text.slice(at, at + size))) continue;
+    }
+    clean += text.slice(from, at);
+    if (match[0] === "\r" && text[at + 1] !== "\n") clean += "\n";
+    from = controls.lastIndex;
+  }
+  return from ? clean + text.slice(from) : text;
+}
+
+export function shellOutput(tool: ToolBlock, exit: number | undefined, locale: Locale) {
+  const raw = record(tool.rawOutput);
+  const chunks: string[] = [];
+  for (const part of tool.content) {
+    if (part.type === "content" && part.content.type === "text" && part.content.text) chunks.push(part.content.text);
+  }
+  const stdout = raw?.stdout || raw?.output || (!tool.media?.length && tool.rawOutput);
+  let text = chunks.length ? chunks.join("\n") : typeof stdout === "string" ? stdout : "";
+  const header = /^Command exited with code (-?\d+)\.\r?\n\r?\nCommand output:\r?\n/.exec(text);
+  if (header && Number(header[1]) === exit) text = text.slice(header[0].length);
+  text = text.trimEnd();
+  const error = record(raw?.error)?.message ?? raw?.error;
+  for (const tail of [raw?.stderr, error, !text ? raw?.message : undefined]) {
+    if (typeof tail !== "string" || !tail.trim() || text.endsWith(tail.trimEnd())) continue;
+    text = text ? `${text}\n${tail.trimEnd()}` : tail.trimEnd();
+  }
+  text = shellText(text, true);
+  const truncated = text.length > 24000;
+  if (truncated) {
+    // Never cut a surrogate pair or leave a partial SGR at either edge of the omission.
+    const marker = `\n${t(locale, "transcript.truncated")}\n`;
+    const head = text.slice(0, 12000).replace(/(?:\x1b(?:\[[\d;:]*)?|[\ud800-\udbff])$/, "");
+    const reset = head.includes("\x1b") ? "\x1b[0m" : "";
+    let split = text.length - 12000 + marker.length + reset.length;
+    const before = text.slice(split - 64, split);
+    if (/\x1b(?:\[[\d;:]*)?$/.test(before)) split = text.indexOf("m", split) + 1;
+    text = head + reset + marker + text.slice(split).replace(/^[\udc00-\udfff]/, "");
+  }
+  return { text, truncated: truncated || raw?.truncated === true };
+}
