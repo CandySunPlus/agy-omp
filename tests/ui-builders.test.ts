@@ -293,6 +293,8 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
 
     const queue = dock.c?.[1];
     expect(queue?.p?.role).toBe("omp.queue");
+    expect(queue?.c?.[0]?.p?.actions).toEqual({ click: "edit-queued:0" });
+    expect(queue?.c?.[1]?.p?.actions).toEqual({ click: "edit-queued:1" });
     expect(queue?.c?.[0]?.c?.some((n) => n.p?.role === "omp.queue.count")).toBe(true);
     expect(queue?.c?.[1]?.c?.some((n) => n.p?.role === "omp.queue.edit")).toBe(true);
 
@@ -305,15 +307,85 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     const editor = line?.c?.find((n) => n.id === DRAFT_EDITOR_ID);
     expect(editor?.k).toBe("editor");
     expect(editor?.p?.ghost).toBe("ok ");
+    expect(editor?.p?.placeholder).toContain("Queue follow-up (Enter)");
+    expect(editor?.p?.placeholder).toContain("Steer now (Alt+Enter / Ctrl+Enter)");
 
     const bar = composer?.c?.find((n) => n.id === "dock.composer.bar");
     expect(bar?.p?.role).toBe("omp.composer.bar");
     const extras = bar?.c?.find((n) => n.id === "dock.composer.bar.extras");
     expect(extras?.k).toBe("status");
     expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.orch")?.p?.text).toBe("Carbon → Neon");
+    const deliverySeg = extras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery");
+    expect(deliverySeg?.p?.text).toBe("Queue");
+    expect(deliverySeg?.p?.tone).toBe("muted");
+    expect(deliverySeg?.p?.actions).toEqual({ click: "toggle-queued-messages" });
     expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.rate")?.p?.text).toBe("42.3 tok/s");
     // Draft is non-empty so send kbd is shown instead of Stop
-    expect(bar?.c?.some((n) => n.id === "dock.composer.bar.send")).toBe(true);
+    const sendKbd = bar?.c?.find((n) => n.id === "dock.composer.bar.send");
+    expect(sendKbd).toBeDefined();
+    expect(sendKbd?.p?.title).toContain("Queue");
+
+    // Busy + send-immediately mode flips delivery seg, placeholder, and send tooltip
+    const steerBusy = buildDockRegion({
+      draftText: "redirect",
+      cursor: 8,
+      decor: [],
+      busy: true,
+      connecting: false,
+      workingLabel: "Working",
+      turnStartedAt: 1000,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: null,
+      hasModeOption: false,
+      hasEffortOption: false,
+      usage: null,
+      tokensPerSec: 0,
+      settings: { ...SETTINGS, queuedMessages: "send-immediately" },
+      now: 2000,
+    });
+    const steerComposer = steerBusy.c?.find((n) => n.id === "dock.composer");
+    const steerEditor = steerComposer?.c?.find((n) => n.id === "dock.composer.line")?.c?.find((n) => n.id === DRAFT_EDITOR_ID);
+    expect(steerEditor?.p?.placeholder).toContain("Steer active turn (Enter)");
+    expect(steerEditor?.p?.placeholder).toContain("Queue after turn (Alt+Enter / Ctrl+Enter)");
+    const steerBar = steerComposer?.c?.find((n) => n.id === "dock.composer.bar");
+    const steerExtras = steerBar?.c?.find((n) => n.id === "dock.composer.bar.extras");
+    const steerDeliverySeg = steerExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery");
+    expect(steerDeliverySeg?.p?.text).toBe("Steer");
+    expect(steerDeliverySeg?.p?.tone).toBe("accent");
+    expect(steerDeliverySeg?.p?.actions).toEqual({ click: "toggle-queued-messages" });
+    expect(steerBar?.c?.find((n) => n.id === "dock.composer.bar.send")?.p?.title).toContain("Steer turn");
+
+    // Idle hides delivery seg
+    const idleDock = buildDockRegion({
+      draftText: "",
+      cursor: 0,
+      decor: [],
+      busy: false,
+      connecting: false,
+      workingLabel: "Working",
+      turnStartedAt: null,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: null,
+      hasModeOption: false,
+      hasEffortOption: false,
+      usage: null,
+      tokensPerSec: 0,
+      settings: SETTINGS,
+      now: 2000,
+    });
+    const idleExtras = idleDock.c
+      ?.find((n) => n.id === "dock.composer")
+      ?.c?.find((n) => n.id === "dock.composer.bar")
+      ?.c?.find((n) => n.id === "dock.composer.bar.extras");
+    expect(idleExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")).toBeUndefined();
 
     // Empty draft while busy switches trailing action to Stop
     const busyEmpty = buildDockRegion({

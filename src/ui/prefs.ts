@@ -4,6 +4,7 @@ import {
   getOrchestratorWorkerCandidates,
   matchOrchestratorPreset,
   ORCHESTRATOR_PRESETS,
+  type QueuedMessageMode,
 } from "../acp/agy-settings.ts";
 import {
   YOLO_MODE_ID,
@@ -360,7 +361,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
       {
         id: "ui:syncAgySettings",
         label: "Sync default model with agy settings.json",
-        hint: "Load saved model on startup and persist model switches",
+        hint: "Sync default model and queued message mode with ~/.gemini/antigravity-cli/settings.json",
         changed: !syncAgyOn,
         defaultLabel: "On",
         control: {
@@ -433,6 +434,8 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
   const currentModeVal =
     modeChoices.find((m) => m.value === ctx.modeId)?.value ?? modeChoices[0]!.value;
   const permStyle = ctx.settings.permissionStyle ?? "inline";
+  const queuedMode: QueuedMessageMode =
+    ctx.settings.queuedMessages === "send-immediately" ? "send-immediately" : "queue";
 
   sections.push({
     id: "execution",
@@ -467,6 +470,22 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
           value: currentModeVal,
           options: modeChoices,
           style: "menu",
+        },
+      },
+      {
+        id: "ui:queuedMessages",
+        label: "Queued messages",
+        hint: "How Enter submits while working (Alt+Enter / Ctrl+Enter flips; synced with agy settings.json)",
+        changed: queuedMode !== "queue",
+        defaultLabel: "Queue",
+        control: {
+          k: "choice",
+          value: queuedMode,
+          options: [
+            { value: "queue", label: "Queue", detail: "Send after current turn finishes" },
+            { value: "send-immediately", label: "Send immediately", detail: "Steer active turn at next step" },
+          ],
+          style: "segmented",
         },
       },
     ],
@@ -730,6 +749,21 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
     title: "Transcript & Editing",
     page: "shortcuts",
     rows: [
+      {
+        id: "key:alt-submit",
+        label: "Alternate submit while busy (Steer ↔ Queue)",
+        control: { k: "keys", keys: [["alt", "enter"], ["ctrl", "enter"]] },
+      },
+      {
+        id: "key:queue",
+        label: "Queue follow-up prompt (always queue)",
+        control: { k: "keys", keys: [["ctrl", "q"]] },
+      },
+      {
+        id: "key:dequeue",
+        label: "Edit last queued prompt",
+        control: { k: "keys", keys: [["alt", "up"], ["shift", "up"]] },
+      },
       {
         id: "key:tools",
         label: "Toggle all tool outputs",

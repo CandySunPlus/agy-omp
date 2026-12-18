@@ -1420,31 +1420,34 @@ function buildPastePreviewOverlay(data: PastePreviewData): TspNode {
 
 function buildHelpOverlay(acpCommands: AcpAvailableCommand[]): TspNode {
   const editingRows = [
-    hotkeyRow("0", [{ s: "key", t: "enter" }], "Send message"),
+    hotkeyRow(
+      "0",
+      [{ s: "key", t: "enter" }],
+      "Send prompt (Queue or Steer while busy per /config)",
+    ),
     hotkeyRow(
       "1",
-      [{ s: "key", t: "ctrl+enter" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+q" }],
-      "Send after the turn instead of interrupting it",
+      [{ s: "key", t: "alt+enter" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+enter" }],
+      "Alternate submit while busy (Steer ↔ Queue)",
     ),
     hotkeyRow(
       "2",
-      [
-        { s: "key", t: "shift+enter" },
-        { s: "dim", t: " " },
-        { s: "key", t: "alt+enter" },
-        { s: "dim", t: " " },
-        { s: "key", t: "ctrl+j" },
-      ],
-      "New line",
+      [{ s: "key", t: "ctrl+q" }],
+      "Queue follow-up prompt after turn",
     ),
     hotkeyRow(
       "3",
+      [{ s: "key", t: "shift+enter" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+j" }],
+      "New line",
+    ),
+    hotkeyRow(
+      "4",
       [{ s: "key", t: "up" }, { s: "dim", t: " " }, { s: "key", t: "down" }],
       "Move between lines / browse history",
     ),
-    hotkeyRow("4", [{ s: "key", t: "tab" }], "Accept the completion"),
+    hotkeyRow("5", [{ s: "key", t: "tab" }], "Accept the completion"),
     hotkeyRow(
-      "5",
+      "6",
       [
         { s: "key", t: "alt+left" },
         { s: "dim", t: " " },
@@ -1457,36 +1460,36 @@ function buildHelpOverlay(acpCommands: AcpAvailableCommand[]): TspNode {
       "Move by word",
     ),
     hotkeyRow(
-      "6",
+      "7",
       [{ s: "key", t: "ctrl+a" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+e" }],
       "Start / end of line",
     ),
     hotkeyRow(
-      "7",
+      "8",
       [{ s: "key", t: "ctrl+w" }, { s: "dim", t: " " }, { s: "key", t: "alt+backspace" }],
       "Delete word backwards",
     ),
-    hotkeyRow("8", [{ s: "key", t: "ctrl+u" }], "Delete to start of line"),
-    hotkeyRow("9", [{ s: "key", t: "alt+d" }], "Delete word forward"),
-    hotkeyRow("10", [{ s: "key", t: "ctrl+k" }], "Delete to end of line (or browse skills at end)"),
-    hotkeyRow("11", [{ s: "key", t: "ctrl+y" }], "Paste the last deleted text"),
+    hotkeyRow("9", [{ s: "key", t: "ctrl+u" }], "Delete to start of line"),
+    hotkeyRow("10", [{ s: "key", t: "alt+d" }], "Delete word forward"),
+    hotkeyRow("11", [{ s: "key", t: "ctrl+k" }], "Delete to end of line (or browse skills at end)"),
+    hotkeyRow("12", [{ s: "key", t: "ctrl+y" }], "Paste the last deleted text"),
     hotkeyRow(
-      "12",
+      "13",
       [{ s: "key", t: "ctrl+z" }, { s: "dim", t: " " }, { s: "key", t: "shift+ctrl+z" }],
       "Undo / redo",
     ),
     hotkeyRow(
-      "13",
+      "14",
       [{ s: "key", t: "ctrl+v" }, { s: "dim", t: " " }, { s: "key", t: "alt+v" }],
       "Paste image, file, or clipboard text",
     ),
     hotkeyRow(
-      "14",
+      "15",
       [{ s: "key", t: "ctrl+shift+v" }, { s: "dim", t: " " }, { s: "key", t: "alt+shift+v" }],
       "Paste raw text without collapsing",
     ),
     hotkeyRow(
-      "15",
+      "16",
       [{ s: "key", t: "backspace" }],
       "Remove last attached image (empty prompt)",
     ),
@@ -1514,7 +1517,11 @@ function buildHelpOverlay(acpCommands: AcpAvailableCommand[]): TspNode {
     ),
     hotkeyRow("7", [{ s: "key", t: "ctrl+o" }], "Show / hide every tool's output"),
     hotkeyRow("8", [{ s: "key", t: "ctrl+t" }], "Show / hide the to-do list"),
-    hotkeyRow("9", [{ s: "key", t: "alt+up" }], "Edit the last queued prompt"),
+    hotkeyRow(
+      "9",
+      [{ s: "key", t: "alt+up" }, { s: "dim", t: " " }, { s: "key", t: "shift+up" }],
+      "Edit the last queued prompt (or click any queued item)",
+    ),
     hotkeyRow("10", [{ s: "key", t: "alt+i" }], "Inspect Context & Session panel"),
     hotkeyRow("11", [{ s: "key", t: "alt+u" }], "Show Antigravity 5h & weekly quota usage"),
     hotkeyRow("12", [{ s: "key", t: "?" }], "Show these shortcuts (empty prompt)"),

@@ -1,0 +1,492 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AcpContentBlock, AcpPromptResult, AcpSessionUpdate } from "../src/acp/types.ts";
+import { AgyOmpApp } from "../src/app.ts";
+import type { AttachedImage } from "../src/editor/clipboard.ts";
+import type { EditorState } from "../src/editor/state.ts";
+import type { KeyEvent, TspEvent } from "../src/tsp/types.ts";
+import type { ToastData, TranscriptItem, UiSettings } from "../src/ui/transcript.ts";
+
+interface DeferredPrompt {
+  sessionId: string;
+  blocks: AcpContentBlock[];
+  resolve: (res: AcpPromptResult) => void;
+  reject: (err: Error) => void;
+}
+
+interface InternalApp {
+  sessionId: string | null;
+  connecting: boolean;
+  busy: boolean;
+  workingLabel: string;
+  items: TranscriptItem[];
+  queuedPrompts: Array<{ text: string; displayText?: string; images?: AttachedImage[] }>;
+  attachedImages: AttachedImage[];
+  pendingPermission: {
+    toolCallId: string;
+    options: Array<{ optionId: string; name: string; kind: "allow_once" | "reject_once" }>;
+    overlay: { toolCallId: string; title: string; options: [] };
+    resolve: (res: { outcome: "selected"; optionId: string } | { outcome: "cancelled" }) => void;
+  } | null;
+  toast: ToastData | null;
+  settings: UiSettings;
+  editor: EditorState;
+  acp: {
+    prompt: (sessionId: string, blocks: AcpContentBlock[]) => Promise<AcpPromptResult>;
+    cancel: (sessionId: string) => void;
+    closeSession: (sessionId: string) => Promise<void>;
+    newSession: (cwd: string, addDirs?: string[]) => Promise<Record<string, unknown>>;
+    loadSession: (sessionId: string, cwd: string) => Promise<Record<string, unknown>>;
+    setConfigOption: (sid: string, id: string, val: string | boolean) => Promise<Record<string, unknown>>;
+    setMode: (sid: string, modeId: string) => Promise<void>;
+    stop: () => void;
+  };
+  tsp: {
+    render: (regions: unknown) => void;
+    focus: (id: string | null) => void;
+    reveal: (id: string, to?: string) => void;
+    setProgramStatus: (status: string) => void;
+    setTitle: (title: string) => void;
+    copyToClipboard: (text: string) => void;
+    sendBlob: (mime: string, data: Uint8Array) => string;
+    sendStylesheet: (name: string, css: string | null) => void;
+    start: (opts: unknown) => void;
+    close: (keep?: boolean) => void;
+    hasKind: (kind: string) => boolean;
+    hasFeature: (feature: string) => boolean;
+    isHour12: () => boolean;
+  };
+  handleKey: (key: KeyEvent) => void;
+  handlePaste: (text: string) => void;
+  handleTspEvent: (ev: TspEvent) => void;
+  handleSessionUpdate: (sessionId: string, update: AcpSessionUpdate) => void;
+  applyPrefsChange: (itemId: string, value: unknown) => Promise<void>;
+  startNewSession: () => Promise<void>;
+  resumeSession: (sessionId: string) => Promise<void>;
+}
+
+const tempDirs: string[] = [];
+const origXdgConfig = process.env.XDG_CONFIG_HOME;
+
+function createHarness(initialSettings: Partial<UiSettings> = {}) {
+  const configDir = mkdtempSync(join(tmpdir(), "agy-omp-delivery-"));
+  tempDirs.push(configDir);
+  process.env.XDG_CONFIG_HOME = configDir;
+
+  const settingsDir = join(configDir, "agy-omp");
+  mkdirSync(settingsDir, { recursive: true });
+  const settingsPath = join(settingsDir, "settings.json");
+  writeFileSync(
+    settingsPath,
+    JSON.stringify({
+      syncAgySettings: false,
+      queuedMessages: "queue",
+      ...initialSettings,
+    }),
+    "utf8",
+  );
+
+  const app = new AgyOmpApp({ cwd: configDir, agent: "coder" });
+  const internal = app as unknown as InternalApp;
+
+  const promptCalls: DeferredPrompt[] = [];
+  const cancelledSessions: string[] = [];
+  const programStatuses: string[] = [];
+
+  internal.sessionId = "sess-1";
+  internal.connecting = false;
+
+  internal.tsp = {
+    render: () => {},
+    focus: () => {},
+    reveal: () => {},
+    setProgramStatus: (status: string) => {
+      programStatuses.push(status);
+    },
+    setTitle: () => {},
+    copyToClipboard: () => {},
+    sendBlob: () => "blob-1",
+    sendStylesheet: () => {},
+    start: () => {},
+    close: () => {},
+    hasKind: () => true,
+    hasFeature: () => true,
+    isHour12: () => false,
+  };
+
+  internal.acp = {
+    prompt: (sessionId, blocks) =>
+      new Promise<AcpPromptResult>((resolve, reject) => {
+        promptCalls.push({ sessionId, blocks, resolve, reject });
+      }),
+    cancel: (sessionId) => {
+      cancelledSessions.push(sessionId);
+    },
+    closeSession: async () => {},
+    newSession: async () => ({ sessionId: "sess-new", configOptions: [] }),
+    loadSession: async (sessionId) => ({ sessionId, configOptions: [] }),
+    setConfigOption: async () => ({}),
+    setMode: async () => {},
+    stop: () => {},
+  };
+
+  return { app, internal, promptCalls, cancelledSessions, programStatuses, settingsPath };
+}
+
+function keyEvt(
+  name: string,
+  mods: Partial<{ ctrl: boolean; alt: boolean; shift: boolean; meta: boolean; text: string }> = {},
+): KeyEvent {
+  return {
+    name,
+    ctrl: mods.ctrl ?? false,
+    alt: mods.alt ?? false,
+    shift: mods.shift ?? false,
+    meta: mods.meta ?? false,
+    ...(mods.text !== undefined ? { text: mods.text } : {}),
+  };
+}
+
+function promptTextOf(call: DeferredPrompt): string {
+  return call.blocks
+    .filter((b): b is { type: "text"; text: string } => b.type === "text")
+    .map((b) => b.text)
+    .join("\n");
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+afterEach(() => {
+  if (origXdgConfig === undefined) {
+    delete process.env.XDG_CONFIG_HOME;
+  } else {
+    process.env.XDG_CONFIG_HOME = origXdgConfig;
+  }
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("prompt delivery (queue vs mid-turn steer)", () => {
+  test("default queue mode holds Enter submissions while busy and drains FIFO on completion", async () => {
+    const { internal, promptCalls, programStatuses } = createHarness({ queuedMessages: "queue" });
+
+    internal.editor.setText("first task", 10);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    expect(internal.busy).toBe(true);
+    expect(promptCalls.length).toBe(1);
+    expect(promptTextOf(promptCalls[0]!)).toBe("first task");
+
+    internal.editor.setText("second task", 11);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    expect(promptCalls.length).toBe(1);
+    expect(internal.queuedPrompts.map((q) => q.text)).toEqual(["second task"]);
+
+    promptCalls[0]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+
+    expect(promptCalls.length).toBe(2);
+    expect(promptTextOf(promptCalls[1]!)).toBe("second task");
+    expect(internal.queuedPrompts).toEqual([]);
+    expect(internal.busy).toBe(true);
+
+    promptCalls[1]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+
+    expect(internal.busy).toBe(false);
+    expect(programStatuses).toEqual(["working", "done", "working", "done"]);
+  });
+
+  test("send-immediately mode steers active turn on Enter and handles both P1-first and P2-first completion", async () => {
+    // Case A: P1 resolves first (superseded with cancelled stopReason) while P2 finishes later
+    const h1 = createHarness({ queuedMessages: "send-immediately" });
+    h1.internal.editor.setText("initial run", 11);
+    h1.internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    h1.internal.handleSessionUpdate("sess-1", {
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text: "thinking..." },
+    });
+    h1.internal.handleSessionUpdate("sess-1", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "partial reply" },
+    });
+
+    h1.internal.editor.setText("steer now", 9);
+    h1.internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    expect(h1.promptCalls.length).toBe(2);
+    expect(h1.internal.busy).toBe(true);
+    expect(h1.internal.workingLabel).toBe("Steering…");
+
+    // Previous thought & reply blocks were closed cleanly before optimistic steer prompt
+    const thoughtItem = h1.internal.items.find((i) => i.kind === "thought");
+    const replyItem = h1.internal.items.find((i) => i.kind === "reply");
+    expect(thoughtItem?.kind === "thought" && thoughtItem.data.live).toBe(false);
+    expect(replyItem?.kind === "reply" && replyItem.live).toBe(false);
+
+    // Queue a third message via Ctrl+Q while both P1 & P2 are in flight
+    h1.internal.editor.setText("after steer", 11);
+    h1.internal.handleKey(keyEvt("q", { ctrl: true }));
+    await flushMicrotasks();
+    expect(h1.internal.queuedPrompts.map((q) => q.text)).toEqual(["after steer"]);
+
+    // P1 returns first (even with stopReason: "cancelled" from backend steering handoff)
+    h1.promptCalls[0]!.resolve({ stopReason: "cancelled" });
+    await flushMicrotasks();
+    expect(h1.internal.busy).toBe(true);
+    expect(h1.promptCalls.length).toBe(2); // queued prompt must NOT fire early
+    expect(replyItem?.kind === "reply" && replyItem.interrupted).toBeUndefined();
+
+    // P2 finishes -> turn ends and queued prompt starts
+    h1.promptCalls[1]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+    expect(h1.promptCalls.length).toBe(3);
+    expect(promptTextOf(h1.promptCalls[2]!)).toBe("after steer");
+
+    h1.promptCalls[2]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+    expect(h1.internal.busy).toBe(false);
+    // P1 + P2 steer shared a single "working" cycle before P3 started
+    expect(h1.programStatuses).toEqual(["working", "done", "working", "done"]);
+
+    // Case B: P2 resolves immediately after injection while P1 finishes later
+    const h2 = createHarness({ queuedMessages: "send-immediately" });
+    h2.internal.editor.setText("p1", 2);
+    h2.internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    h2.internal.editor.setText("p2", 2);
+    h2.internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    h2.internal.editor.setText("queued", 6);
+    h2.internal.handleKey(keyEvt("q", { ctrl: true }));
+    await flushMicrotasks();
+
+    h2.promptCalls[1]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+    expect(h2.internal.busy).toBe(true);
+    expect(h2.promptCalls.length).toBe(2);
+
+    h2.promptCalls[0]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+    expect(h2.promptCalls.length).toBe(3);
+    expect(promptTextOf(h2.promptCalls[2]!)).toBe("queued");
+  });
+
+  test("Alt+Enter and Ctrl+Enter flip the active queuedMessages mode per submission", async () => {
+    // Queue default -> Alt+Enter steers, Ctrl+Enter steers
+    const hQueue = createHarness({ queuedMessages: "queue" });
+    hQueue.internal.editor.setText("base", 4);
+    hQueue.internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    hQueue.internal.editor.setText("alt steer", 9);
+    hQueue.internal.handleKey(keyEvt("enter", { alt: true }));
+    await flushMicrotasks();
+    expect(hQueue.promptCalls.length).toBe(2);
+    expect(promptTextOf(hQueue.promptCalls[1]!)).toBe("alt steer");
+
+    hQueue.internal.editor.setText("ctrl steer", 10);
+    hQueue.internal.handleKey(keyEvt("enter", { ctrl: true }));
+    await flushMicrotasks();
+    expect(hQueue.promptCalls.length).toBe(3);
+    expect(promptTextOf(hQueue.promptCalls[2]!)).toBe("ctrl steer");
+
+    // Send-immediately default -> Alt+Enter & Ctrl+Enter queue instead of steering
+    const hSteer = createHarness({ queuedMessages: "send-immediately" });
+    hSteer.internal.editor.setText("base", 4);
+    hSteer.internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    hSteer.internal.editor.setText("alt queue", 9);
+    hSteer.internal.handleKey(keyEvt("enter", { alt: true }));
+    await flushMicrotasks();
+    expect(hSteer.promptCalls.length).toBe(1);
+    expect(hSteer.internal.queuedPrompts.map((q) => q.text)).toEqual(["alt queue"]);
+
+    hSteer.internal.editor.setText("ctrl queue", 10);
+    hSteer.internal.handleKey(keyEvt("enter", { ctrl: true }));
+    await flushMicrotasks();
+    expect(hSteer.promptCalls.length).toBe(1);
+    expect(hSteer.internal.queuedPrompts.map((q) => q.text)).toEqual(["alt queue", "ctrl queue"]);
+  });
+
+  test("pending permission guard queues steer attempts and rejection falls back to queue head", async () => {
+    const hPerm = createHarness({ queuedMessages: "send-immediately" });
+    hPerm.internal.editor.setText("run tool", 8);
+    hPerm.internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    hPerm.internal.pendingPermission = {
+      toolCallId: "tc-1",
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      overlay: { toolCallId: "tc-1", title: "Allow?", options: [] },
+      resolve: () => {},
+    };
+
+    hPerm.internal.handleTspEvent({ ev: "send", text: "steer while blocked" });
+    await flushMicrotasks();
+
+    expect(hPerm.promptCalls.length).toBe(1);
+    expect(hPerm.internal.queuedPrompts.map((q) => q.text)).toEqual(["steer while blocked"]);
+    expect(hPerm.internal.toast?.text).toContain("Waiting for permission");
+
+    // Steer rejection while P1 is still running unshifts onto queue head without dropping P1
+    const hRej = createHarness({ queuedMessages: "send-immediately" });
+    hRej.internal.editor.setText("base", 4);
+    hRej.internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    hRej.internal.editor.setText("later", 5);
+    hRej.internal.handleKey(keyEvt("q", { ctrl: true }));
+    await flushMicrotasks();
+
+    hRej.internal.editor.setText("steer rejected", 14);
+    hRej.internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    expect(hRej.promptCalls.length).toBe(2);
+    expect(hRej.internal.items.filter((i) => i.kind === "prompt").length).toBe(2);
+
+    hRej.promptCalls[1]!.reject(new Error("waiting for question answer"));
+    await flushMicrotasks();
+
+    expect(hRej.internal.busy).toBe(true);
+    expect(hRej.internal.items.filter((i) => i.kind === "prompt").length).toBe(1);
+    expect(hRej.internal.queuedPrompts.map((q) => q.text)).toEqual(["steer rejected", "later"]);
+    expect(hRej.internal.toast?.text).toContain("queued for after turn");
+
+    hRej.promptCalls[0]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+    expect(hRej.promptCalls.length).toBe(3);
+    expect(promptTextOf(hRej.promptCalls[2]!)).toBe("steer rejected");
+  });
+
+  test("allows lossless editing of any unsent queued prompt with images, large pastes, and draft preservation", async () => {
+    const { internal, promptCalls } = createHarness({ queuedMessages: "queue" });
+
+    internal.editor.setText("running", 7);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    // Queue #0 with a large collapsed paste + image
+    const bigPaste = Array.from({ length: 12 }, (_, i) => `line-${i + 1}`).join("\n");
+    internal.handlePaste(bigPaste);
+    const img: AttachedImage = {
+      id: "img1",
+      name: "shot.png",
+      mimeType: "image/png",
+      data: "AQID",
+      size: 3,
+      blobId: "b1",
+    };
+    internal.attachedImages.push(img);
+    internal.editor.insert(" check paste");
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    // Queue #1
+    internal.editor.setText("second queued", 13);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    expect(internal.queuedPrompts.length).toBe(2);
+
+    // Clicking queued item 0 pulls it out for editing while keeping item 1 queued
+    // and preserves any existing draft text in the composer
+    internal.editor.setText("draft tail", 10);
+    internal.handleTspEvent({ ev: "action", act: "edit-queued:0" });
+
+    expect(internal.queuedPrompts.map((q) => q.text)).toEqual(["second queued"]);
+    expect(internal.attachedImages.map((i) => i.id)).toEqual(["img1"]);
+    expect(internal.editor.text).toContain("[Paste #1, +12 lines]");
+    expect(internal.editor.text).toContain("draft tail");
+
+    // Alt+Up / Shift+Up dequeues the remaining queued item without losing its text
+    internal.editor.clear();
+    internal.attachedImages = [];
+    internal.handleKey(keyEvt("up", { shift: true }));
+    expect(internal.editor.text).toBe("second queued");
+    expect(internal.queuedPrompts.length).toBe(0);
+
+    // Re-queue #0 and verify resubmit after edit still expands the paste token
+    internal.editor.clear();
+    internal.handlePaste(bigPaste);
+    internal.editor.insert(" edited");
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    expect(internal.queuedPrompts.length).toBe(1);
+
+    internal.handleKey(keyEvt("up", { alt: true }));
+    expect(internal.queuedPrompts.length).toBe(0);
+    internal.editor.insert(" +more");
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    expect(internal.queuedPrompts[0]!.text).toContain("line-12");
+    expect(internal.queuedPrompts[0]!.text).toContain("edited +more");
+    expect(promptCalls.length).toBe(1);
+  });
+
+  test("Esc cancels active turn, restores queued prompts to editor, and does not auto-send them", async () => {
+    const { internal, promptCalls, cancelledSessions } = createHarness({ queuedMessages: "queue" });
+
+    internal.editor.setText("long turn", 9);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    internal.handleSessionUpdate("sess-1", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "working on it" },
+    });
+
+    internal.editor.setText("follow 1", 8);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    internal.editor.setText("follow 2", 8);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    internal.handleKey(keyEvt("escape"));
+    expect(cancelledSessions).toEqual(["sess-1"]);
+    expect(internal.queuedPrompts).toEqual([]);
+    expect(internal.editor.text).toBe("follow 1\n\nfollow 2");
+
+    promptCalls[0]!.resolve({ stopReason: "cancelled" });
+    await flushMicrotasks();
+
+    expect(internal.busy).toBe(false);
+    expect(promptCalls.length).toBe(1);
+    const reply = internal.items.find((i) => i.kind === "reply");
+    expect(reply?.kind === "reply" && reply.interrupted).toBe(true);
+  });
+
+  test("persists queuedMessages toggles via dock action & prefs and clears queue on /new or /resume", async () => {
+    const { internal, settingsPath } = createHarness({ queuedMessages: "queue" });
+
+    internal.handleTspEvent({ ev: "action", act: "toggle-queued-messages" });
+    expect(internal.settings.queuedMessages).toBe("send-immediately");
+    expect(JSON.parse(readFileSync(settingsPath, "utf8")).queuedMessages).toBe("send-immediately");
+
+    await internal.applyPrefsChange("ui:queuedMessages", "queue");
+    expect(internal.settings.queuedMessages).toBe("queue");
+    expect(JSON.parse(readFileSync(settingsPath, "utf8")).queuedMessages).toBe("queue");
+
+    internal.queuedPrompts.push({ text: "stale 1" });
+    await internal.startNewSession();
+    expect(internal.queuedPrompts).toEqual([]);
+
+    internal.queuedPrompts.push({ text: "stale 2" });
+    await internal.resumeSession("sess-old");
+    expect(internal.queuedPrompts).toEqual([]);
+  });
+});

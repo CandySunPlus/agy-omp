@@ -9,7 +9,9 @@ import {
   formatOrchestratorSummary,
   getOrchestratorWorkerCandidates,
   isOrchestratorModelId,
+  normalizeQueuedMessageMode,
   ORCHESTRATOR_PRESETS,
+  type QueuedMessageMode,
   readAgyCliSettings,
   readOrchestratorConfig,
   resolveAcpModelTarget,
@@ -248,7 +250,10 @@ interface QueuedPrompt {
   text: string;
   displayText?: string;
   images?: AttachedImage[];
+  pastedTexts?: PastedTextChip[];
 }
+
+type SubmitDeliveryIntent = "default" | "flip" | "queue" | "steer";
 
 const DEFAULT_SETTINGS: UiSettings = {
   diffMode: "auto",
@@ -257,6 +262,7 @@ const DEFAULT_SETTINGS: UiSettings = {
   showRate: true,
   showUsage: true,
   syncAgySettings: true,
+  queuedMessages: "queue",
   recentCommands: [],
   permissionStyle: "inline",
   showTodoHud: true,
@@ -327,7 +333,9 @@ export class AgyOmpApp {
   private toastSeq = 0;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
-  private busy = false;
+  private inFlightPrompts = new Set<number>();
+  private promptSeq = 0;
+  private turnCancelled = false;
   private workingLabel = "Working";
   private turnStartedAt: number | null = null;
   private streamChars = 0;
@@ -339,6 +347,10 @@ export class AgyOmpApp {
   private imageSeq = 0;
   private pasteSeq = 0;
   private pendingPermission: PendingPermission | null = null;
+
+  private get busy(): boolean {
+    return this.inFlightPrompts.size > 0;
+  }
 
   // UI overlays & completion
   private overlay: ActiveOverlay = { type: "none" };
@@ -363,6 +375,14 @@ export class AgyOmpApp {
     this.commands = new CommandRegistry(this.settings.recentCommands ?? []);
     const agyCliSettings = readAgyCliSettings();
     this.savedAgyModel = typeof agyCliSettings.model === "string" ? agyCliSettings.model : undefined;
+    if (this.settings.syncAgySettings !== false) {
+      const agyQueued = normalizeQueuedMessageMode(agyCliSettings.queuedMessages);
+      if (agyQueued) {
+        this.settings.queuedMessages = agyQueued;
+      }
+    }
+    this.settings.queuedMessages =
+      normalizeQueuedMessageMode(this.settings.queuedMessages) ?? "queue";
     this.orchestratorConfig = readOrchestratorConfig();
 
     this.tsp = new TspClient(
@@ -396,7 +416,9 @@ export class AgyOmpApp {
       onExit: (code) => {
         if (!this.disposed) {
           this.connecting = false;
-          this.busy = false;
+          this.inFlightPrompts.clear();
+          this.turnCancelled = false;
+          this.queuedPrompts = [];
           this.connectionError = `Antigravity ACP process exited (code ${code ?? "unknown"}).`;
           this.addNotice("error", "Antigravity disconnected", this.connectionError);
           this.emitProgramStatus("done");
@@ -1619,19 +1641,100 @@ export class AgyOmpApp {
     }
   }
 
-  private async submitDraft(): Promise<void> {
+  private getQueuedMessageMode(): QueuedMessageMode {
+    return this.settings.queuedMessages === "send-immediately" ? "send-immediately" : "queue";
+  }
+
+  private setQueuedMessageMode(mode: QueuedMessageMode, notify = false): void {
+    this.settings.queuedMessages = mode;
+    saveSettings(this.settings);
+    if (this.settings.syncAgySettings !== false) {
+      updateAgyCliSettings({ queuedMessages: mode });
+    }
+    if (notify) {
+      this.showToast(
+        "info",
+        mode === "send-immediately"
+          ? "Mid-turn mode: Send immediately (Steer)"
+          : "Mid-turn mode: Queue after turn",
+      );
+    }
+    this.scheduleRender();
+  }
+
+  private resolveBusyDelivery(intent: SubmitDeliveryIntent): QueuedMessageMode {
+    if (intent === "queue") return "queue";
+    if (intent === "steer") return "send-immediately";
+    const current = this.getQueuedMessageMode();
+    if (intent === "flip") {
+      return current === "queue" ? "send-immediately" : "queue";
+    }
+    return current;
+  }
+
+  private restoreQueuedEntriesToEditor(entries: QueuedPrompt[]): number {
+    if (entries.length === 0) return 0;
+
+    const restoredTexts = entries
+      .map((e) => (e.displayText ?? e.text).trim())
+      .filter((t) => t.length > 0);
+    const restoredBlock = restoredTexts.join("\n\n");
+
+    if (restoredBlock) {
+      if (this.editor.text.trim().length > 0) {
+        this.editor.setText(`${restoredBlock}\n\n${this.editor.text}`, restoredBlock.length);
+      } else {
+        this.editor.setText(restoredBlock, restoredBlock.length);
+      }
+    }
+
+    for (const entry of entries) {
+      if (entry.images && entry.images.length > 0) {
+        for (const img of entry.images) {
+          if (!this.attachedImages.some((existing) => existing.id === img.id)) {
+            this.attachedImages.push(img);
+          }
+        }
+      }
+      if (entry.pastedTexts && entry.pastedTexts.length > 0) {
+        for (const pt of entry.pastedTexts) {
+          if (!this.pastedTexts.some((existing) => existing.token === pt.token)) {
+            this.pastedTexts.push(pt);
+          }
+        }
+      }
+    }
+
+    this.completionDismissedAtText = null;
+    this.completionSelectedId = null;
+    return entries.length;
+  }
+
+  private dequeueMessageAt(index: number): boolean {
+    if (index < 0 || index >= this.queuedPrompts.length) return false;
+    const [entry] = this.queuedPrompts.splice(index, 1);
+    if (!entry) return false;
+    this.restoreQueuedEntriesToEditor([entry]);
+    this.showToast("info", "Restored queued message to editor");
+    this.syncFocus();
+    this.scheduleRender();
+    return true;
+  }
+
+  private async submitDraft(intent: SubmitDeliveryIntent = "default"): Promise<void> {
     const raw = this.editor.text.trim();
     const images = [...this.attachedImages];
     if (!raw && images.length === 0) return;
 
-    const expanded = expandPasteTokens(raw, this.pastedTexts);
+    const pastedTexts = pruneUnusedPastes(raw, [...this.pastedTexts]);
+    const expanded = expandPasteTokens(raw, pastedTexts);
     if (raw) this.editor.recordHistory(raw);
     this.editor.clear();
     this.attachedImages = [];
     this.pastedTexts = [];
     this.completionDismissedAtText = null;
     this.completionSelectedId = null;
-    await this.submitPromptText(expanded, images, raw || undefined);
+    await this.submitPromptText(expanded, images, raw || undefined, intent, pastedTexts);
   }
 
   private recordCommandUsage(cmdName: string): void {
@@ -1644,6 +1747,8 @@ export class AgyOmpApp {
     raw: string,
     images: AttachedImage[] = [],
     displayPrompt?: string,
+    intent: SubmitDeliveryIntent = "default",
+    pastedTexts: PastedTextChip[] = [],
   ): Promise<void> {
     if (raw.startsWith("/")) {
       const space = raw.search(/\s/);
@@ -1671,16 +1776,32 @@ export class AgyOmpApp {
 
     const shownPrompt = displayPrompt ?? raw;
     if (this.busy) {
-      this.queuedPrompts.push({
-        text: resolved.text,
-        ...(shownPrompt !== resolved.text ? { displayText: shownPrompt } : {}),
-        ...(images.length > 0 ? { images } : {}),
+      const delivery = this.resolveBusyDelivery(intent);
+      if (delivery === "queue" || this.pendingPermission !== null) {
+        this.queuedPrompts.push({
+          text: resolved.text,
+          ...(shownPrompt !== resolved.text ? { displayText: shownPrompt } : {}),
+          ...(images.length > 0 ? { images } : {}),
+          ...(pastedTexts.length > 0 ? { pastedTexts } : {}),
+        });
+        if (delivery === "send-immediately" && this.pendingPermission !== null) {
+          this.showToast("info", "Waiting for permission · queued for after turn");
+        }
+        this.scheduleRender();
+        return;
+      }
+
+      await this.executeTurn(resolved.text, shownPrompt, images, {
+        isSteer: true,
+        pastedTexts,
       });
-      this.scheduleRender();
       return;
     }
 
-    await this.executeTurn(resolved.text, shownPrompt, images);
+    await this.executeTurn(resolved.text, shownPrompt, images, {
+      isSteer: false,
+      pastedTexts,
+    });
   }
 
   private async tryRunBuiltinCommand(cmd: string, arg: string): Promise<boolean> {
@@ -1851,29 +1972,46 @@ export class AgyOmpApp {
     promptText: string,
     displayPrompt?: string,
     images: AttachedImage[] = [],
+    opts?: { isSteer?: boolean; pastedTexts?: PastedTextChip[] },
   ): Promise<void> {
     if (!this.sessionId) return;
     this.sessionHasTurns = true;
     this.syncPaneRecoveryState();
 
+    const isSteer = Boolean(opts?.isSteer && this.inFlightPrompts.size > 0);
+    const promptId = ++this.promptSeq;
+    const promptItemId = this.nextId("e");
+
+    if (isSteer) {
+      this.finishOpenThoughts();
+      this.finishOpenText();
+      this.activePlanItem = null;
+      this.lastAssistantText = "";
+      this.workingLabel = "Steering…";
+    } else {
+      this.activeThoughtItem = null;
+      this.activeTextItem = null;
+      this.activePlanItem = null;
+      this.lastAssistantText = "";
+      this.turnCancelled = false;
+      this.workingLabel = "Working";
+      this.turnStartedAt = Date.now();
+      this.streamChars = 0;
+      this.streamStartedAt = null;
+      this.tokensPerSec = 0;
+    }
+
     this.items.push({
-      id: this.nextId("e"),
+      id: promptItemId,
       kind: "prompt",
       at: Date.now(),
       text: displayPrompt ?? promptText,
       ...(images.length > 0 ? { images } : {}),
     });
-    this.activeThoughtItem = null;
-    this.activeTextItem = null;
-    this.activePlanItem = null;
-    this.lastAssistantText = "";
-    this.busy = true;
-    this.workingLabel = "Working";
-    this.turnStartedAt = Date.now();
-    this.streamChars = 0;
-    this.streamStartedAt = null;
-    this.tokensPerSec = 0;
-    this.emitProgramStatus("working");
+    this.inFlightPrompts.add(promptId);
+    if (!isSteer) {
+      this.emitProgramStatus("working");
+    }
     this.scheduleRender();
 
     const blocks: AcpContentBlock[] = images.map((img) => ({
@@ -1887,42 +2025,79 @@ export class AgyOmpApp {
 
     try {
       const res = await this.acp.prompt(this.sessionId, blocks);
-      this.finishOpenThoughts();
-      const finishedText = this.activeTextItem as Extract<TranscriptItem, { kind: "reply" }> | null;
-      if (finishedText) {
-        finishedText.live = false;
-        if (this.turnStartedAt !== null) {
-          finishedText.durationMs = Math.max(0, Date.now() - this.turnStartedAt);
+      const isLastInFlight =
+        this.inFlightPrompts.size === 1 && this.inFlightPrompts.has(promptId);
+      if (isLastInFlight) {
+        this.finishOpenThoughts();
+        const finishedText = this.activeTextItem as Extract<TranscriptItem, { kind: "reply" }> | null;
+        if (finishedText) {
+          finishedText.live = false;
+          if (this.turnStartedAt !== null) {
+            finishedText.durationMs = Math.max(0, Date.now() - this.turnStartedAt);
+          }
+          if (res.stopReason === "cancelled" && this.turnCancelled) {
+            finishedText.interrupted = true;
+          }
         }
-        if (res.stopReason === "cancelled") {
-          finishedText.interrupted = true;
+        const finishedPlan = this.activePlanItem as Extract<TranscriptItem, { kind: "plan" }> | null;
+        if (finishedPlan) {
+          finishedPlan.status = "done";
         }
-      }
-      const finishedPlan = this.activePlanItem as Extract<TranscriptItem, { kind: "plan" }> | null;
-      if (finishedPlan) {
-        finishedPlan.status = "done";
       }
     } catch (err) {
-      this.finishOpenThoughts();
-      this.finishOpenText();
-      this.addNotice(
-        "error",
-        "Prompt failed",
-        err instanceof Error ? err.message : String(err),
-      );
+      const otherStillRunning = this.inFlightPrompts.size > 1;
+      if (isSteer && otherStillRunning) {
+        const idx = this.items.findIndex((it) => it.id === promptItemId);
+        if (idx !== -1) {
+          this.items.splice(idx, 1);
+        }
+        this.queuedPrompts.unshift({
+          text: promptText,
+          ...(displayPrompt && displayPrompt !== promptText ? { displayText: displayPrompt } : {}),
+          ...(images.length > 0 ? { images } : {}),
+          ...(opts?.pastedTexts?.length ? { pastedTexts: opts.pastedTexts } : {}),
+        });
+        if (this.workingLabel === "Steering…") {
+          this.workingLabel = "Working";
+        }
+        this.showToast(
+          "warning",
+          "Couldn't steer active turn · queued for after turn",
+          err instanceof Error ? err.message : String(err),
+        );
+      } else {
+        this.finishOpenThoughts();
+        this.finishOpenText();
+        this.addNotice(
+          "error",
+          "Prompt failed",
+          err instanceof Error ? err.message : String(err),
+        );
+      }
     } finally {
-      this.busy = false;
-      this.turnStartedAt = null;
-      this.tokensPerSec = 0;
-      this.activeThoughtItem = null;
-      this.activeTextItem = null;
-      this.activePlanItem = null;
-      this.emitProgramStatus("done");
-      this.scheduleRender();
+      this.inFlightPrompts.delete(promptId);
+      if (this.inFlightPrompts.size === 0) {
+        const wasCancelled = this.turnCancelled;
+        this.turnCancelled = false;
+        this.turnStartedAt = null;
+        this.tokensPerSec = 0;
+        this.activeThoughtItem = null;
+        this.activeTextItem = null;
+        this.activePlanItem = null;
+        this.emitProgramStatus("done");
+        this.scheduleRender();
 
-      const next = this.queuedPrompts.shift();
-      if (next && !this.disposed) {
-        void this.executeTurn(next.text, next.displayText ?? next.text, next.images ?? []);
+        if (!wasCancelled && !this.disposed) {
+          const next = this.queuedPrompts.shift();
+          if (next) {
+            void this.executeTurn(next.text, next.displayText ?? next.text, next.images ?? [], {
+              isSteer: false,
+              pastedTexts: next.pastedTexts,
+            });
+          }
+        }
+      } else {
+        this.scheduleRender();
       }
     }
   }
@@ -1933,7 +2108,18 @@ export class AgyOmpApp {
       return;
     }
     if (this.busy && this.sessionId) {
+      this.turnCancelled = true;
       this.workingLabel = "Stopping…";
+      if (this.queuedPrompts.length > 0) {
+        const withdrawn = this.queuedPrompts.splice(0);
+        const count = this.restoreQueuedEntriesToEditor(withdrawn);
+        if (count > 0) {
+          this.showToast(
+            "info",
+            `Restored ${count} queued message${count > 1 ? "s" : ""} to editor`,
+          );
+        }
+      }
       this.acp.cancel(this.sessionId);
       this.scheduleRender();
     }
@@ -1958,6 +2144,7 @@ export class AgyOmpApp {
         await this.selectMode(targetMode, false).catch(() => {});
       }
       this.items = [];
+      this.queuedPrompts = [];
       this.activeThoughtItem = null;
       this.activeTextItem = null;
       this.activePlanItem = null;
@@ -2031,6 +2218,7 @@ export class AgyOmpApp {
 
     this.overlay = { type: "none" };
     this.items = [];
+    this.queuedPrompts = [];
     this.activeThoughtItem = null;
     this.activeTextItem = null;
     this.activePlanItem = null;
@@ -2689,6 +2877,10 @@ export class AgyOmpApp {
       this.settings.syncAgySettings = value === null ? true : Boolean(value);
     } else if (itemId === "ui:permissionStyle") {
       this.settings.permissionStyle = value === "modal" ? "modal" : "inline";
+    } else if (itemId === "ui:queuedMessages") {
+      const mode: QueuedMessageMode = value === "send-immediately" ? "send-immediately" : "queue";
+      this.setQueuedMessageMode(mode, false);
+      return;
     } else if (itemId === "ui:diffMode") {
       this.settings.diffMode =
         value === "unified" || value === "split" ? value : "auto";
@@ -3482,17 +3674,11 @@ export class AgyOmpApp {
       this.scheduleRender();
       return;
     }
-    if (key.alt && key.name === "up") {
-      const lastQueued = this.queuedPrompts.pop();
-      if (lastQueued !== undefined) {
-        const txt = lastQueued.displayText ?? lastQueued.text;
-        this.editor.setText(txt, txt.length);
-        if (lastQueued.images && lastQueued.images.length > 0) {
-          this.attachedImages.push(...lastQueued.images);
-        }
-        this.completionDismissedAtText = null;
-        this.scheduleRender();
-      }
+    if (
+      (key.alt && key.name === "up") ||
+      (key.shift && key.name === "up" && this.editor.text.length === 0 && this.queuedPrompts.length > 0)
+    ) {
+      this.dequeueMessageAt(this.queuedPrompts.length - 1);
       return;
     }
     if (key.text === "?" && !key.ctrl && !key.alt && !key.meta && this.editor.text.length === 0) {
@@ -3504,27 +3690,25 @@ export class AgyOmpApp {
 
     // 6. Composer Editor keys
     if (key.name === "enter") {
-      if (key.shift || key.alt) {
+      if (key.shift) {
         this.editor.insert("\n");
         this.completionDismissedAtText = null;
         this.scheduleRender();
+      } else if (key.alt || key.ctrl) {
+        void this.submitDraft("flip");
       } else {
-        void this.submitDraft();
+        void this.submitDraft("default");
       }
       return;
     }
-    if (key.ctrl && (key.name === "j" || key.name === "enter")) {
-      if (key.name === "j") {
-        this.editor.insert("\n");
-        this.completionDismissedAtText = null;
-        this.scheduleRender();
-      } else {
-        void this.submitDraft();
-      }
+    if (key.ctrl && key.name === "j") {
+      this.editor.insert("\n");
+      this.completionDismissedAtText = null;
+      this.scheduleRender();
       return;
     }
     if (key.ctrl && key.name === "q") {
-      void this.submitDraft();
+      void this.submitDraft("queue");
       return;
     }
 
@@ -4415,6 +4599,14 @@ export class AgyOmpApp {
         return;
       }
 
+      if (typeof ev.act === "string" && ev.act.startsWith("edit-queued:")) {
+        const idx = Number.parseInt(ev.act.slice("edit-queued:".length), 10);
+        if (Number.isInteger(idx)) {
+          this.dequeueMessageAt(idx);
+        }
+        return;
+      }
+
       switch (ev.act) {
         case "open-model":
           this.openModelPicker();
@@ -4458,25 +4650,20 @@ export class AgyOmpApp {
           this.scheduleRender();
           break;
         case "submit-draft":
-          void this.submitDraft();
+          void this.submitDraft("default");
+          break;
+        case "toggle-queued-messages":
+          this.setQueuedMessageMode(
+            this.getQueuedMessageMode() === "queue" ? "send-immediately" : "queue",
+            true,
+          );
           break;
         case "cancel-turn":
           this.cancelTurn();
           break;
-        case "edit-last-queued": {
-          const lastQueued = this.queuedPrompts.pop();
-          if (lastQueued !== undefined) {
-            const txt = lastQueued.displayText ?? lastQueued.text;
-            this.editor.setText(txt, txt.length);
-            if (lastQueued.images && lastQueued.images.length > 0) {
-              this.attachedImages.push(...lastQueued.images);
-            }
-            this.completionDismissedAtText = null;
-            this.syncFocus();
-            this.scheduleRender();
-          }
+        case "edit-last-queued":
+          this.dequeueMessageAt(this.queuedPrompts.length - 1);
           break;
-        }
       }
     }
   }

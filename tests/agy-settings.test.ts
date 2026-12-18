@@ -9,7 +9,9 @@ import {
   formatShortModelName,
   getOrchestratorWorkerCandidates,
   isOrchestratorModelId,
+  normalizeQueuedMessageMode,
   readOrchestratorConfig,
+  readQueuedMessageMode,
   resolveAcpModelTarget,
   updateAgyCliSettings,
 } from "../src/acp/agy-settings.ts";
@@ -230,5 +232,29 @@ describe("agy-settings & Orchestrator config sync", () => {
       effortConfigId: "thought_level",
       thoughtLevel: "high",
     });
+  });
+
+  test("normalizes, reads, and atomically updates queuedMessages while preserving unrelated keys", () => {
+    expect(normalizeQueuedMessageMode("queue")).toBe("queue");
+    expect(normalizeQueuedMessageMode("SEND-IMMEDIATELY")).toBe("send-immediately");
+    expect(normalizeQueuedMessageMode("other")).toBeUndefined();
+    expect(normalizeQueuedMessageMode(undefined)).toBeUndefined();
+
+    const file = makeTempSettings({
+      altScreenMode: "never",
+      model: "Orchestrator (Neon)",
+      trustedWorkspaces: ["/workspace/project"],
+    });
+    expect(readQueuedMessageMode(file)).toBeUndefined();
+
+    const res = updateAgyCliSettings({ queuedMessages: "send-immediately" }, file);
+    expect(res.ok).toBe(true);
+    expect(readQueuedMessageMode(file)).toBe("send-immediately");
+
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    expect(saved.altScreenMode).toBe("never");
+    expect(saved.model).toBe("Orchestrator (Neon)");
+    expect(saved.trustedWorkspaces).toEqual(["/workspace/project"]);
+    expect(saved.queuedMessages).toBe("send-immediately");
   });
 });

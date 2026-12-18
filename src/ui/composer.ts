@@ -45,6 +45,8 @@ export const DRAFT_EDITOR_ID = "dock.composer.line.input";
  */
 export function buildDockRegion(ctx: ComposerContext): TspNode {
   const dockChildren: TspNode[] = [];
+  const queuedMode =
+    ctx.settings.queuedMessages === "send-immediately" ? "send-immediately" : "queue";
 
   // 1. Active working status row (`dock.hud` -> `omp.working`)
   if (ctx.busy && ctx.turnStartedAt !== null) {
@@ -219,7 +221,8 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           gap: "sm",
           key: `q${idx}`,
           role: "omp.queue.item",
-          title: "Queued",
+          title: "Click to edit queued message",
+          actions: { click: `edit-queued:${idx}` },
         },
         c: rowChildren,
       };
@@ -382,6 +385,12 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     ...(chipNodes.length > 0 ? { c: chipNodes } : {}),
   });
 
+  const editorPlaceholder = ctx.busy
+    ? queuedMode === "send-immediately"
+      ? "Steer active turn (Enter) · Queue after turn (Alt+Enter / Ctrl+Enter)"
+      : "Queue follow-up (Enter) · Steer now (Alt+Enter / Ctrl+Enter)"
+    : "Ask Antigravity — / commands · @ files · Ctrl+V image";
+
   // Editor input row
   composerChildren.push({
     id: "dock.composer.line",
@@ -403,7 +412,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           cursor: ctx.cursor,
           ...(ctx.decor.length > 0 ? { decor: ctx.decor } : {}),
           ...(ctx.ghost ? { ghost: ctx.ghost } : {}),
-          placeholder: "Ask Antigravity — / commands · @ files · Ctrl+V image",
+          placeholder: editorPlaceholder,
           sendable: !ctx.connecting && !ctx.hasPendingPermission && !ctx.hasModalOverlay,
           readonly: ctx.connecting,
           maxLines: 18,
@@ -534,6 +543,23 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       });
     }
   }
+  if (ctx.busy) {
+    extraSegs.push({
+      id: "dock.composer.bar.extras.delivery",
+      k: "seg",
+      p: {
+        side: "right",
+        text: queuedMode === "send-immediately" ? "Steer" : "Queue",
+        tone: queuedMode === "send-immediately" ? "accent" : "muted",
+        priority: 15,
+        title:
+          queuedMode === "send-immediately"
+            ? "Enter steers active turn · Alt+Enter / Ctrl+Enter queues · click to switch"
+            : "Enter queues after turn · Alt+Enter / Ctrl+Enter steers · click to switch",
+        actions: { click: "toggle-queued-messages" },
+      },
+    });
+  }
   const showRate = ctx.settings.showRate && ctx.busy && ctx.tokensPerSec > 0;
   if (showRate && !ctx.supportsRateKind) {
     extraSegs.push({
@@ -594,6 +620,11 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       },
     });
   } else {
+    const sendTitle = ctx.busy
+      ? queuedMode === "send-immediately"
+        ? "Steer turn  ⏎  (Queue  ⌥⏎ / ⌃⏎)"
+        : "Queue  ⏎  (Steer  ⌥⏎ / ⌃⏎)"
+      : "Send  ⏎";
     barChildren.push({
       id: "dock.composer.bar.send",
       k: "kbd",
@@ -601,7 +632,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         keys: ["enter"],
         key: "send",
         role: "omp.composer.send",
-        title: "Send  ⏎",
+        title: sendTitle,
         actions: { click: "submit-draft" },
       },
     });

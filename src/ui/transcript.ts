@@ -1,4 +1,5 @@
 import { isAbsolute, resolve } from "node:path";
+import type { QueuedMessageMode } from "../acp/agy-settings.ts";
 import type {
   AcpPermissionOption,
   AcpPlanEntry,
@@ -85,6 +86,7 @@ export interface UiSettings {
   showRate: boolean;
   showUsage: boolean;
   syncAgySettings?: boolean;
+  queuedMessages?: QueuedMessageMode;
   recentCommands?: string[];
   permissionStyle?: "inline" | "modal";
   showTodoHud?: boolean;

@@ -4,6 +4,8 @@ import { dirname, join } from "node:path";
 import type { AcpConfigOption, AcpLegacyModel } from "./types.ts";
 import { flattenConfigOptions } from "./types.ts";
 
+export type QueuedMessageMode = "queue" | "send-immediately";
+
 export interface AgyOrchestratorConfig {
   planner: string;
   executor: string;
@@ -11,11 +13,19 @@ export interface AgyOrchestratorConfig {
 
 export interface AgyCliSettings {
   model?: string;
+  queuedMessages?: QueuedMessageMode;
   orchestrator?: {
     planner?: string | { model?: string; effort?: string };
     executor?: string | { model?: string; effort?: string };
   };
   [key: string]: unknown;
+}
+
+export function normalizeQueuedMessageMode(raw: unknown): QueuedMessageMode | undefined {
+  if (typeof raw !== "string") return undefined;
+  const norm = raw.trim().toLowerCase();
+  if (norm === "queue" || norm === "send-immediately") return norm;
+  return undefined;
 }
 
 export interface OrchestratorPreset {
@@ -149,6 +159,13 @@ export function readOrchestratorConfig(
   };
 }
 
+export function readQueuedMessageMode(
+  filePath = DEFAULT_AGY_SETTINGS_PATH,
+): QueuedMessageMode | undefined {
+  const settings = readAgyCliSettings(filePath);
+  return normalizeQueuedMessageMode(settings.queuedMessages);
+}
+
 /**
  * Atomically updates selected keys in `~/.gemini/antigravity-cli/settings.json`
  * while preserving all unrelated fields (permissions, trustedWorkspaces, etc.).
@@ -156,6 +173,7 @@ export function readOrchestratorConfig(
 export function updateAgyCliSettings(
   patch: {
     model?: string;
+    queuedMessages?: QueuedMessageMode;
     orchestrator?: Partial<AgyOrchestratorConfig>;
   },
   filePath = DEFAULT_AGY_SETTINGS_PATH,
@@ -165,6 +183,10 @@ export function updateAgyCliSettings(
 
   if (patch.model !== undefined) {
     next.model = patch.model;
+  }
+
+  if (patch.queuedMessages !== undefined) {
+    next.queuedMessages = patch.queuedMessages;
   }
 
   if (patch.orchestrator) {
