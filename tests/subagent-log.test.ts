@@ -53,7 +53,10 @@ describe("SubagentLog", () => {
     writeFileSync(path, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
     expect(await log.refresh(view)).toBe(true);
     expect(view).toEqual({
-      ...original, model: planner.model, inputTokens: 4721, outputTokens: 482,
+      ...original, model: planner.model, inputTokens: 4721, outputTokens: 482, requests: 2,
+      events: view.activities.map((text, index) => ({
+        kind: "tool", tool: text.split(" ")[0], text, at: Date.parse(index ? "2026-12-18T14:00:54Z" : planner.created_at),
+      })),
       startedAt: Date.parse("2026-12-18T14:00:45Z"), endedAt: Date.parse("2026-12-18T14:00:58Z"),
       toolCount: 8,
       timeline: [
@@ -67,6 +70,39 @@ describe("SubagentLog", () => {
       ],
     });
     expect(await log.refresh(view)).toBe(false);
+  });
+
+  test("pairs only indexed tool completions and keeps sparse or private records out of the event stream", async () => {
+    const { path, view, log } = fixture();
+    const records = [
+      { ...planner, created_at: undefined, content: "private answer" },
+      { ...planner, step_index: 4, thinking: "private reasoning", tool_calls: [
+        { name: "run_command", args: { CommandLine: "private command", Path: "private.txt" } },
+        null,
+        { name: "send_message", args: { Message: "private message" } },
+      ] },
+      { type: "GENERIC", status: "DONE", step_index: 6, created_at: "2026-12-18T14:00:53Z", content: "private output" },
+    ];
+    writeFileSync(path, records.map(record => JSON.stringify(record)).join("\n") + "\n");
+    await log.refresh(view);
+    const at = Date.parse(planner.created_at);
+    expect(view.requests).toBe(2);
+    expect(view.events).toEqual([
+      { kind: "tool", tool: "run_command", text: "run_command", at, state: "run" },
+      { kind: "tool", tool: "send_message", text: "send_message", at, state: "run" },
+    ]);
+    const previous = view.events;
+    appendFileSync(path, JSON.stringify({
+      type: "GENERIC", status: "FAILED", step_index: 7, created_at: "2026-12-18T14:00:52Z", content: "private error",
+    }) + "\n");
+    expect(await log.refresh(view)).toBe(true);
+    expect(previous?.[1]?.state).toBe("run");
+    expect(view.events?.[1]).toMatchObject({ state: "failed", endedAt: at + 1000 });
+    expect(JSON.stringify(view)).not.toContain("private");
+    writeFileSync(path, "");
+    await log.refresh(view);
+    expect(view.events).toEqual([]);
+    expect(view.requests).toBe(0);
   });
 
   test("waits for complete records across missing files and split UTF-8 writes", async () => {
@@ -120,7 +156,11 @@ describe("SubagentLog", () => {
       model: "bad\nmodel", tool_calls: [null, { name: "echo private" }, { name: 5 }],
     };
     writeFileSync(path, `null\n{bad}\n${JSON.stringify(malformed)}\n${" ".repeat(3 * 1024 * 1024)}`);
-    expect(await log.refresh(view)).toBe(false);
+    expect(await log.refresh(view)).toBe(true);
+    expect(view.requests).toBe(1);
+    expect(view.toolCount ?? 0).toBe(0);
+    expect(view.inputTokens).toBe(0);
+    expect(view.model).toBeUndefined();
     appendFileSync(path, JSON.stringify(planner) + "\n");
     expect(await log.refresh(view)).toBe(false);
     const rows = Array.from({ length: 100 }, (_, i) => JSON.stringify({

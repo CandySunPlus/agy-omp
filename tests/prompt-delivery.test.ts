@@ -19,7 +19,9 @@ interface DeferredPrompt {
 }
 
 interface InternalApp {
-  buildRegions: () => { main: TspNode; dock: TspNode };
+  buildRegions: () => { main: TspNode; dock: TspNode; layer: TspNode };
+  tryRunBuiltinCommand: (command: string, arg: string) => Promise<boolean>;
+  submitDraft: () => Promise<void>;
   sessionId: string | null;
   connecting: boolean;
   busy: boolean;
@@ -367,6 +369,129 @@ describe("turn feedback", () => {
       { kind: "media", data: { blob: "blob-1" } },
       { kind: "reply", live: false, text: "after", turn: { reason: "end_turn" } },
     ]);
+  });
+});
+
+function delegated() {
+  const harness = createHarness();
+  const { internal } = harness;
+  Object.assign(internal.acp, {
+    getInitializeResult: () => ({ agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } } }),
+  });
+  internal.handleSessionUpdate("sess-1", {
+    sessionUpdate: "tool_call", name: "invoke_subagent", status: "completed",
+    toolCallId: "worker", rawInput: { Role: "Reader", Prompt: "Inspect" },
+  });
+  const owner = internal.items.find(item => item.kind === "tool")!;
+  const agent = owner.data.subagent!;
+  Object.assign(agent, {
+    state: "reported", conversationId: "child", result: "First report", startedAt: 200, endedAt: 900,
+    events: [{ kind: "tool", at: 205, endedAt: 835, tool: "read_file", text: "read_file a", state: "failed" }],
+  });
+  internal.buildRegions();
+  const action = (act: string, value?: string) => internal.handleTspEvent({ ev: "action", act, value });
+  return { ...harness, agent, action };
+}
+
+describe("fleet session isolation", () => {
+  test("addresses a verified worker, not the main conversation, ignoring replay and private chunks", async () => {
+    const { internal, promptCalls, action } = delegated();
+    const closed: string[] = [];
+    internal.acp.closeSession = async id => { closed.push(id); };
+    internal.acp.loadSession = async sessionId => {
+      internal.handleSessionUpdate(sessionId, {
+        sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Stale replay" },
+      });
+      return { sessionId };
+    };
+    action("agent.steer", "worker");
+    internal.editor.setText("please explain");
+    const turn = internal.submitDraft();
+    await flushMicrotasks();
+    expect(promptCalls.map(p => [p.sessionId, promptTextOf(p)])).toEqual([["child", "please explain"]]);
+    internal.handleSessionUpdate("child", { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Private" } });
+    internal.handleSessionUpdate("child", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "New answer" } });
+    promptCalls[0]!.resolve({ stopReason: "end_turn" });
+    await turn;
+    expect(internal.sessionId).toBe("sess-1");
+    expect(closed).toEqual(["child"]);
+    expect(internal.items.slice(-2)).toMatchObject([
+      { kind: "sent", text: "please explain" },
+      { kind: "receipt", agent: { state: "reported", result: "New answer" } },
+    ]);
+    expect(JSON.stringify(internal.buildRegions())).not.toMatch(/Stale replay|Private/);
+    expect(internal.busy).toBe(false);
+  });
+
+  test("only the active addressed turn can be stopped, even when the main delivery mode is steer", async () => {
+    const { internal, cancelledSessions, promptCalls, action } = delegated();
+    internal.settings.queuedMessages = "send-immediately";
+    action("agent.steer=worker");
+    internal.editor.setText("follow up");
+    const turn = internal.submitDraft();
+    await flushMicrotasks();
+    action("tray.stop", "someone-else");
+    expect(cancelledSessions).toEqual([]);
+    action("tray.stop=worker");
+    expect(cancelledSessions).toEqual(["child"]);
+    promptCalls[0]!.resolve({ stopReason: "cancelled" });
+    await turn;
+    expect(internal.items.at(-1)).toMatchObject({ kind: "receipt", agent: { state: "stopped" } });
+    internal.editor.setText("parent");
+    internal.handleKey(keyEvt("enter"));
+    action("tray.stop=worker");
+    expect(cancelledSessions).toEqual(["child"]);
+    expect(promptCalls[1]?.sessionId).toBe("sess-1");
+    promptCalls[1]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+  });
+
+  test("stale addresses and cancellation during load preserve the draft without falling back to parent", async () => {
+    const { internal, agent, cancelledSessions, promptCalls, action } = delegated();
+    action("agent.steer=worker");
+    internal.editor.setText("not for parent");
+    agent.state = "running";
+    await internal.submitDraft();
+    expect(internal.editor.text).toBe("not for parent");
+    agent.state = "idle";
+    const loading = Promise.withResolvers<{ sessionId: string }>();
+    internal.acp.loadSession = () => loading.promise;
+    const turn = internal.submitDraft();
+    await flushMicrotasks();
+    internal.handleKey(keyEvt("escape"));
+    loading.resolve({ sessionId: "child" });
+    await turn;
+    expect(promptCalls).toHaveLength(0);
+    expect(cancelledSessions).toEqual([]);
+    expect(internal.editor.text).toBe("not for parent");
+    expect(internal.items.some(i => i.kind === "sent")).toBe(false);
+  });
+
+  test("Tern action values, Esc, feature loss, and history switching preserve the current draft", async () => {
+    const { internal, action } = delegated();
+    internal.editor.setText("keep me");
+    action("tray.peek", "worker");
+    expect(internal.buildRegions().dock.c?.find(n => n.p?.role === "omp.tray")?.p?.peek).toBe("worker");
+    action("tray.open=worker");
+    expect(internal.buildRegions().layer.c?.[0]?.id).toBe("layer.agents.child");
+    action("fleet.thread", "worker");
+    expect(internal.buildRegions().main.c?.find(n => n.k === "agent")?.p?.open).toBe(true);
+    internal.handleKey(keyEvt("escape"));
+    expect(internal.buildRegions().main.c?.find(n => n.k === "agent")?.p?.open).toBeUndefined();
+    await internal.tryRunBuiltinCommand("hub", "");
+    const tape = internal.buildRegions().layer.c?.[0]?.c?.[0];
+    expect(tape?.p).toMatchObject({ role: "omp.tape", start: 200 });
+    expect(tape?.c?.[0]?.c?.[0]?.p).toMatchObject({ state: "err", t0: 205, t1: 835, target: { kind: "agent", value: "worker" } });
+    internal.tsp.hasFeature = f => f !== "tray";
+    internal.handleTspEvent({ ev: "features", features: [] });
+    expect(internal.buildRegions().layer.c?.[0]?.p?.tab).toBe("activity");
+    internal.handleKey(keyEvt("escape"));
+    internal.handleKey(keyEvt("s", { ctrl: true }));
+    expect(internal.buildRegions().layer.c?.[0]?.p?.tab).toBe("agents");
+    expect(internal.editor.text).toBe("keep me");
+    await internal.tryRunBuiltinCommand("clear", "");
+    expect(internal.buildRegions().layer.c).toEqual([]);
+    expect(JSON.stringify(internal.buildRegions())).not.toContain("First report");
   });
 });
 

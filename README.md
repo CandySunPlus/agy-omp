@@ -153,7 +153,9 @@ After 20 seconds without progress, a waiting line shows whether a tool is still 
 
 Hover or long-press a message to copy, edit or retry. Copy an individual response or include progress from the same turn. `/copy` takes the latest answer. Image reads can open a gallery outside folded activity, and compaction summaries expand separately.
 
-When agy delegates work, expand the agent list above the composer for running and past tasks. Expand a task card (`Ctrl+O` for all) for the assignment, tool timeline, model, token counts and replies. This also works on resume. Details come from read-only local agy records for the current session; without them the card shows the delegation only. A returned message is not proof that the task succeeded.
+When agy delegates work, open a tray card or the agents pill for details. `Ctrl+S` focuses the tray when available; `/agents` opens the agent list and Activity. Expand a task (`Ctrl+O` for all) for its assignment, nested agents, tools, model, token counts and reports. Known agent links jump to their thread. The history comes from read-only local agy records for this session, including after resume. Missing records leave only the delegation. A report does not imply success.
+
+When the main turn ends, choose **Follow up** on a linked, idle child. Check the recipient above the draft before sending; `Esc` clears the address. While that prompt runs, Stop cancels only that child prompt. This does not interrupt workers owned by an active parent turn. Direct answers that are not sent back to the parent may not be available after resume.
 
 ## Slash Commands & Shortcuts (`agy-omp`)
 
@@ -172,6 +174,8 @@ When agy delegates work, expand the agent list above the composer for running an
 | `/sessions` (`/resume`) / `/fork` | Browse & resume previous sessions (with folder scope toggle), or fork current conversation |
 | `/new` / `/copy` / `/clear` | Start a new session / Copy last answer (OSC 52) / Clear visible transcript |
 | `/config` (`/settings`) | Open unified settings & ACP config picker (`Ctrl+O` toggles all tool outputs) |
+| `/agents` · `Ctrl+S` | Agent Hub or tray focus. `Tab` switches Agents / Activity; `/` searches; `Enter` opens the selected history. |
+| `/hub` | Open the work tape on tray hosts, or Activity on older hosts. |
 | `Ctrl+T` | Expand or collapse the live task checklist. When agy reports steps, progress also appears above the composer and is restored on resume. |
 | `/config` → Display & Chat → Startup scene | Choose Particle Tide (default), Orbital Dawn, Warp Gate, or Neon Terrain for the next launch. Press `Enter`, Space, or `Esc` to skip |
 | `/update` | Check for updates (`/update` or `/update check`) or install the latest release + Tern plugin (`/update apply`) |

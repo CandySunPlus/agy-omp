@@ -7,7 +7,9 @@ import type { EditorDecor } from "../editor/state.ts";
 import { type Locale, localeFromSettings, t } from "../i18n/index.ts";
 import type { TspNode, TspPropNode } from "../tsp/types.ts";
 import type { DiffHunk } from "./diff-util.ts";
+import { type FleetState, fleetStatus } from "./fleet.ts";
 import type { UiSettings } from "./transcript.ts";
+import { buildPills, buildTray } from "./tray.ts";
 
 export const APPROVE_ARM_MS = 500;
 
@@ -161,7 +163,8 @@ export interface ComposerContext {
   secretPaste?: SecretPastePromptData | null;
   planEntries?: AcpPlanEntry[];
   subagents?: readonly SubagentView[];
-  supportsAgentHistory?: boolean;
+  fleet?: FleetState;
+  supportsTray?: boolean;
   settings: UiSettings;
   locale?: Locale;
   now: number;
@@ -179,6 +182,10 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
   const dockChildren: TspNode[] = [];
   const queuedMode =
     ctx.settings.queuedMessages === "send-immediately" ? "send-immediately" : "queue";
+
+  const agents = ctx.subagents;
+  const tray = ctx.supportsTray && agents?.length ? buildTray(agents, ctx, locale) : undefined;
+  if (!ctx.supportsTray && agents?.length) dockChildren.push(buildPills(agents, locale));
 
   // Keep the status and todo in the same native activity row across turns.
   const activity: TspNode[] = [];
@@ -283,6 +290,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     });
   }
 
+  if (!activity.length && tray?.caption) activity.push(tray.caption);
   if (ctx.settings.showTodoHud !== false && ctx.planEntries?.length) {
     if (!activity.length) {
       activity.push({ id: "dock.todo.fill", k: "spacer", p: { grow: 1, key: "fill" } });
@@ -305,7 +313,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       },
     });
   }
-  if (activity.length) {
+  if (activity.length || tray) {
     dockChildren.push({
       id: "dock.activity",
       k: "row",
@@ -407,9 +415,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     });
   }
 
-  if (ctx.subagents?.length) {
-    dockChildren.push(buildSubagentHud(ctx.subagents, locale, ctx.now, ctx.supportsAgentHistory !== false));
-  }
+  if (tray) dockChildren.push(tray.node);
 
   // 3. Composer card (`dock.composer`, role = "omp.editor", composerPart = "composer")
   const composerChildren: TspNode[] = [];
@@ -437,6 +443,41 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           size: formatCompact(size),
         }),
       },
+    });
+  }
+
+  const recipient = ctx.fleet?.sending ?? ctx.fleet?.to;
+  const addressed = recipient && agents?.find(agent => agent.id === recipient);
+  if (addressed) {
+    const sending = ctx.fleet?.sending === addressed.id;
+    const title = t(locale, sending ? "tray.sending" : "tray.address", { name: addressed.role });
+    const control = buildActionButton({
+      id: "dock.composer.to.clear", key: "clear",
+      label: t(locale, sending ? "common.stop" : "tray.main"),
+      act: sending ? `tray.stop=${addressed.id}` : "agent.unaddress",
+      keys: sending ? undefined : ["escape"],
+      variant: sending ? "danger" : "quiet",
+      title: sending ? title : t(locale, "tray.clear"),
+      supportsButtonKind: ctx.supportsButtonKind,
+    });
+    if (control.k === "button") control.p!.size = "sm";
+    const children: TspNode[] = [{
+      id: "dock.composer.to.name", k: "text",
+      p: { key: "name", role: "omp.composer.to.name", text: addressed.role, wrap: "none" },
+    }];
+    const doing = sending ? t(locale, "subagent.running") : addressed.result || addressed.activities.at(-1);
+    if (doing) children.push({
+      id: "dock.composer.to.doing", k: "text",
+      p: { key: "doing", role: "omp.composer.to.doing", text: doing.slice(0, 240).replace(/\s+/g, " "), wrap: "none", truncate: "end" },
+    });
+    children.push(control);
+    composerChildren.push({
+      id: "dock.composer.to", k: "row",
+      p: {
+        key: "to", role: "omp.composer.to", ref: addressed.id, status: sending ? "running" : fleetStatus(addressed),
+        align: "center", gap: "xs", title,
+      },
+      c: children,
     });
   }
 
@@ -716,6 +757,18 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
 
   // Flexible extras status strip (Orchestrator pair + live token rate)
   const extraSegs: TspNode[] = [];
+  if (tray) {
+    extraSegs.push(
+      {
+        id: "dock.composer.bar.extras.agents", k: "seg",
+        p: { icon: "users", text: t(locale, "tray.hub"), title: "/agents  Ctrl+S", actions: { click: "agents.open" } },
+      },
+      {
+        id: "dock.composer.bar.extras.tape", k: "seg",
+        p: { text: t(locale, "tray.tape"), title: "/hub", actions: { click: "fleet.tape" } },
+      },
+    );
+  }
   if (ctx.isOrchestrator && ctx.orchestratorSummary) {
     extraSegs.push({
       id: "dock.composer.bar.extras.orch",
@@ -896,79 +949,6 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     k: "col",
     p: { transition: "layout" },
     c: dockChildren,
-  };
-}
-
-function buildSubagentHud(agents: readonly SubagentView[], locale: Locale, now: number, expandable: boolean): TspNode {
-  const live: TspNode[] = [];
-  const history: TspNode[] = [];
-  let latest = "";
-  let runningCount = 0;
-  for (let i = agents.length - 1; i >= 0; i--) {
-    const agent = agents[i]!;
-    const id = `dock.subagents.${agent.id}`;
-    const running = agent.state === "running";
-    const activity = agent.activities.at(-1);
-    if (running) {
-      runningCount++;
-      if (!latest) latest = activity ? `${agent.role}: ${activity}` : agent.role;
-    }
-    if (!expandable) continue;
-    const end = running ? now : agent.endedAt;
-    const info: string[] = [];
-    if (agent.model) info.push(agent.model);
-    if (end !== undefined && agent.startedAt !== undefined) {
-      info.push(formatDuration(Math.max(0, end - agent.startedAt)));
-    }
-    if (agent.inputTokens || agent.outputTokens) {
-      info.push(t(locale, "subagent.tokens", { input: agent.inputTokens, output: agent.outputTokens }));
-    }
-    const details: string[] = [];
-    // Keep full reports in the transcript; this view is a plain-text index.
-    if (agent.prompt) {
-      const brief = agent.prompt.slice(0, 240).replace(/\s+/g, " ");
-      details.push(`${t(locale, "subagent.assignment")}: ${brief}${agent.prompt.length > 240 ? "…" : ""}`);
-    }
-    if (agent.activities.length) {
-      details.push(t(locale, "subagent.calls", { count: agent.toolCount ?? agent.activities.length }));
-      details.push(agent.timeline ?? agent.activities.join("\n"));
-    }
-    if (agent.result) {
-      details.push(`${t(locale, "subagent.result")}: ${agent.result.slice(0, 480)}${agent.result.length > 480 ? "…" : ""}`);
-    }
-    const head = [
-      { s: running ? "accent" : "muted", t: `#${i + 1} ${agent.role} · ${t(locale, `subagent.${agent.state}`)}` },
-      ...(running && activity ? [{ t: ` · ${activity}` }] : []),
-      ...(info.length ? [{ s: "muted", t: ` · ${info.join(" · ")}` }] : []),
-    ];
-    (running ? live : history).push({
-      id,
-      k: "section",
-      p: { key: agent.id, head, collapsible: !!details.length, collapsed: !!details.length },
-      c: details.length ? [{
-        id: `${id}.details`, k: "text", p: { key: "details", wrap: "word", text: details.join("\n") },
-      }] : [],
-    });
-  }
-  const head = [
-    { s: "accent", t: t(locale, "subagent.hud", { count: runningCount }) },
-    { s: "muted", t: ` · ${t(locale, "subagent.total", { count: agents.length })}` },
-    ...(latest ? [{ t: ` · ${latest}` }] : []),
-  ];
-  if (!expandable) {
-    return {
-      id: "dock.subagents", k: "text",
-      p: { key: "subagents", role: "omp.hud.subagents", chatPart: "hud", spans: head },
-    };
-  }
-  return {
-    id: "dock.subagents",
-    k: "section",
-    p: { key: "subagents", role: "omp.hud.subagents", chatPart: "hud", head, collapsible: true, collapsed: true },
-    c: [{
-      id: "dock.subagents.list", k: "scroll", p: { key: "list", max: { h: "10lines" } },
-      c: live.concat(history),
-    }],
   };
 }
 

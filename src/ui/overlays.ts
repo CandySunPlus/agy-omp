@@ -5,6 +5,10 @@ import {
   selectActiveQuotaGroup,
 } from "../acp/agy-usage.ts";
 import type { McpInventorySnapshot } from "../acp/project-mcp.ts";
+import type { SubagentView } from "../acp/subagents.ts";
+import { type AgentHubState, buildAgentHub } from "./agent-hub.ts";
+import type { FleetState } from "./fleet.ts";
+import { buildTape } from "./tape.ts";
 import type { AcpAvailableCommand, AcpPermissionOption, AcpUsageUpdate } from "../acp/types.ts";
 import { type AttachedImage, formatImageMeta, type PastedTextChip } from "../editor/clipboard.ts";
 import { fuzzyMatch } from "../editor/files.ts";
@@ -306,6 +310,8 @@ export type ActiveOverlay =
   | { type: "image-preview"; data: ImagePreviewData }
   | { type: "session-info"; data: SessionInfoData }
   | { type: "plan-review"; state: PlanReviewState }
+  | { type: "agents"; state: AgentHubState }
+  | { type: "tape" }
   | { type: "log-viewer"; state: LogViewerState; entries: readonly LogEntry[] }
   | { type: "mcp-viewer"; state: McpViewerState; snapshot: McpInventorySnapshot }
   | { type: "git-app"; state: GitAppState }
@@ -313,6 +319,9 @@ export type ActiveOverlay =
 
 export interface LayerContext {
   overlay: ActiveOverlay;
+  subagents?: readonly SubagentView[];
+  fleet?: FleetState;
+  now?: number;
   completion: CompletionPopupState | null;
   permission: PermissionOverlayData | null;
   acpCommands?: AcpAvailableCommand[];
@@ -417,6 +426,10 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
         locale,
       }),
     );
+  } else if (ctx.overlay.type === "agents") {
+    children.push(buildAgentHub(ctx.overlay.state, ctx.subagents ?? [], locale, ctx.now ?? Date.now(), ctx.fleet));
+  } else if (ctx.overlay.type === "tape") {
+    children.push(buildTape(ctx.subagents ?? [], locale, ctx.now ?? Date.now()));
   } else if (ctx.overlay.type === "log-viewer") {
     children.push(buildLogViewerOverlay(ctx.overlay.state, ctx.overlay.entries, locale));
   } else if (ctx.overlay.type === "mcp-viewer") {
@@ -2006,6 +2019,7 @@ function buildHelpOverlay(
       [{ s: "key", t: "alt+s" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+k" }],
       t(locale, "help.ctrl.skills"),
     ),
+    hotkeyRow("agents", [{ s: "key", t: "ctrl+s" }], t(locale, "cmd.agents.detail")),
     hotkeyRow("7", [{ s: "key", t: "ctrl+o" }], t(locale, "help.ctrl.tools")),
     hotkeyRow("8", [{ s: "key", t: "ctrl+t" }], t(locale, "help.ctrl.todo")),
     hotkeyRow(
@@ -2035,6 +2049,8 @@ function buildHelpOverlay(
     cmdRow("6", "/context", t(locale, "help.cmd.context")),
     cmdRow("7", "/session", t(locale, "help.cmd.session")),
     cmdRow("8", "/plan-review", t(locale, "help.cmd.planReview")),
+    cmdRow("agents", "/agents", t(locale, "cmd.agents.detail")),
+    cmdRow("hub", "/hub", t(locale, "cmd.hub.detail")),
     cmdRow("9", "/logs", t(locale, "help.cmd.logs")),
     cmdRow("10", "/git", t(locale, "help.cmd.git")),
     cmdRow("11", "/config", t(locale, "help.cmd.config")),

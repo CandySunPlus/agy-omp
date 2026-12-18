@@ -83,6 +83,88 @@ test("parallel siblings with the same role and spawn index retain independent ac
   expect(replay.all.map(view => view.state)).toEqual(["reported", "stopped"]);
 });
 
+test("follows only verified descendants, preserves their public reports and stops their live subtree", async () => {
+  const { base, put } = fixture();
+  const leaf = "12345678-4444-4444-4444-123456789012";
+  const nested = "12345678-5555-5555-5555-123456789012";
+  const folder = (id: string) => join(base, "brain", id, ".system_generated");
+  using db = new Database(join(base, "conversation_summaries.db"));
+  function reference(owner: string, child: string) {
+    db.run("INSERT INTO conversation_summaries VALUES (?, ?, 'CASCADE_RUN_STATUS_RUNNING', 0, 1, '')", [child, owner]);
+    put(join(folder(owner), "subagents", `${child}.json`), {
+      conversationId: child, subagentDescriptor: { role: "Reader", typeName: "research", prompt: "private prompt" },
+    });
+  }
+  reference(a, nested);
+  reference(nested, leaf);
+  reference(leaf, parent); // A cycle, not an agent.
+  put(join(folder(a), "subagents", `${b}.json`), { conversationId: b }); // Wrong parent in the index.
+  put(join(folder(nested), "subagents", `${leaf}.json`), { conversationId: b }); // Incomplete descriptor.
+  put(join(folder(leaf), "logs", "transcript.jsonl"), JSON.stringify({
+    type: "PLANNER_RESPONSE", input_tokens: 412, tool_calls: [{ name: "send_message", args: { Message: "private text" } }],
+  }) + "\n");
+  const report = {
+    sender: leaf, recipient: nested, timestamp: "2026-12-18T14:01:01Z", content: "First report",
+    sourceMetadata: { tool: { toolCall: { name: "send_message" } } },
+  };
+  put(join(folder(nested), "messages", "b.json"), report);
+  put(join(folder(nested), "messages", "a.json"), { ...report, timestamp: "2026-12-18T14:01:02Z", content: "Second report" });
+  put(join(folder(nested), "messages", "c.json"), { ...report, content: "private reply", hideFromUser: true });
+  const tracker = new SubagentTracker(parent, base);
+  const top = tracker.track({ ...call, rawInput: { ...call.rawInput, TypeName: "Supervisor" } });
+  await tracker.refresh();
+  expect(top).toMatchObject({ typeName: "Supervisor", conversationId: a });
+  expect(tracker.all.map(view => view.conversationId)).toEqual([a, nested]);
+  put(join(folder(nested), "subagents", `${leaf}.json`), { conversationId: leaf });
+  await Promise.all([tracker.refresh(), tracker.refresh()]);
+  expect(tracker.all.map(view => view.conversationId)).toEqual([a, nested, leaf]);
+  const [, middle, child] = tracker.all;
+  expect(middle).toMatchObject({ parentId: top.id, typeName: "research", role: "Reader" });
+  expect(child).toMatchObject({ parentId: middle.id, state: "running", requests: 1, inputTokens: 412, result: "Second report" });
+  expect(child.events).toEqual([
+    { kind: "result", at: Date.parse(report.timestamp), text: report.content },
+    { kind: "result", at: Date.parse(report.timestamp) + 1000, text: "Second report" },
+  ]);
+  expect(JSON.stringify(tracker.all)).not.toContain("private");
+  db.run("UPDATE conversation_summaries SET parent_conversation_id=? WHERE conversation_id=?", [b, nested]);
+  put(join(folder(leaf), "logs", "transcript.jsonl"), '{"type":"PLANNER_RESPONSE","input_tokens":999}\n');
+  await tracker.refresh();
+  expect(middle.conversationId).toBeUndefined();
+  expect(child.conversationId).toBeUndefined();
+  expect(child.inputTokens).toBe(412);
+  db.run("UPDATE conversation_summaries SET parent_conversation_id=?, killed=1 WHERE conversation_id=?", [a, nested]);
+  await tracker.refresh();
+  expect(tracker.all.map(view => view.state)).toEqual(["running", "stopped", "stopped"]);
+  expect(child.result).toBe("Second report");
+});
+
+test("switching from idle to running and back retains prior reports without double counting the log", async () => {
+  const { base, root, put } = fixture();
+  using db = new Database(join(base, "conversation_summaries.db"));
+  const tracker = new SubagentTracker(parent, base);
+  const view = tracker.track(call);
+  const report = { sender: a, recipient: parent, timestamp: "2026-12-18T14:00:54Z", content: "Initial",
+    sourceMetadata: { tool: { toolCall: { name: "send_message" } } } };
+  put(join(root, "messages", "one.json"), report);
+  db.run("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE', not_fully_idle=0 WHERE conversation_id=?", [a]);
+  await tracker.refresh();
+  expect(view.state).toBe("reported");
+  const at = Date.parse(report.timestamp) + 1000;
+  tracker.recordAnswer(view, "  Initial\n", at);
+  tracker.recordAnswer(view, "\u202eFull answer", at);
+  expect(view.result).toBe("Initial");
+  expect(view.events?.at(-1)).toEqual({ kind: "message", at, text: "Full answer" });
+  db.run("UPDATE conversation_summaries SET not_fully_idle=1 WHERE conversation_id=?", [a]);
+  await tracker.refresh();
+  expect(view.state).toBe("running");
+  expect(view.endedAt).toBeUndefined();
+  put(join(root, "messages", "two.json"), { ...report, timestamp: "2026-12-18T14:01:58Z", content: "Updated" });
+  db.run("UPDATE conversation_summaries SET not_fully_idle=0 WHERE conversation_id=?", [a]);
+  await tracker.refresh();
+  expect(view).toMatchObject({ state: "reported", requests: 1, inputTokens: 6, result: "Updated" });
+  expect(view.events?.map(event => event.text)).toEqual(["read_file 6.txt", "Initial", "Full answer", "Updated"]);
+});
+
 test("interruption preserves history without reviving stopped children on later delegations", async () => {
   const { base } = fixture();
   const tracker = new SubagentTracker(parent, base);

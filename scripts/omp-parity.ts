@@ -343,11 +343,11 @@ export function extractTspAssetsFromSource(source: string, filePath = ""): TspAs
     if (m[1]) composerParts.add(m[1]);
   }
 
-  // 5. TSP features (`features: [...]` and `hasFeature("...")`)
+  // 5. TSP features: hello lists, client.hasFeature and OMP's shell.host?.feature.
   for (const m of source.matchAll(/\bfeatures\s*:\s*\[([^\]]+)\]/g)) {
     if (m[1]) extractQuotedLowerTokens(m[1], features);
   }
-  for (const m of source.matchAll(/\bhasFeature\(\s*["']([a-z][a-z0-9_-]*)["']\s*\)/g)) {
+  for (const m of source.matchAll(/\b(?:hasFeature|host\??\.feature)\(\s*["']([a-z][a-z0-9_-]*)["']\s*\)/g)) {
     if (m[1]) features.add(m[1]);
   }
 

@@ -83,6 +83,7 @@ describe("extractTspAssetsFromSource", () => {
       const jsxEl = <box chatPart="reply" composerPart='bar' role="omp.jsx.box" />;
       const inlineNode = { k: "badge", p: { text: "hi" } };
       const ok = client.hasKind("json") && client.hasFeature("styles");
+      const tray = shell.host?.feature("tray") && flags.feature("not-tsp");
       const TEXT_KINDS = new Set(["text", "md", "shimmer"]);
       const openOpts = { features: ["edit", "undo", "send"] };
     `;
@@ -110,7 +111,7 @@ describe("extractTspAssetsFromSource", () => {
     expect(bag.kinds).not.toContain("Model");
     expect(bag.chatParts).toEqual(["prompt", "reply"]);
     expect(bag.composerParts).toEqual(["bar", "composer"]);
-    expect(bag.features).toEqual(["edit", "send", "styles", "undo"]);
+    expect(bag.features).toEqual(["edit", "send", "styles", "tray", "undo"]);
   });
 
   test("extracts union/interface kinds from wire schema files", () => {
@@ -250,6 +251,7 @@ describe("scanDirectoryAssets on real agy-omp workspace", () => {
       "send",
       "settle",
       "styles",
+      "tray",
       "undo",
     ]);
   });

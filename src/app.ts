@@ -53,7 +53,8 @@ import {
   writePaneRecoveryState,
 } from "./acp/pane-state.ts";
 import { readAgySteps } from "./acp/agy-steps.ts";
-import { SubagentTracker } from "./acp/subagents.ts";
+import { SubagentTracker, type SubagentView } from "./acp/subagents.ts";
+import { ChildTurn } from "./acp/followup.ts";
 import { AcpClient } from "./acp/client.ts";
 import type {
   AcpAvailableCommand,
@@ -132,6 +133,9 @@ import {
   normalizeEffortLevel,
 } from "./ui/composer.ts";
 import { buildDiffHunks } from "./ui/diff-util.ts";
+import { agentHubEvent, agentHubFocus, agentHubKey, createAgentHub } from "./ui/agent-hub.ts";
+import { createFleet, fleetAddressable, fleetLive } from "./ui/fleet.ts";
+import { FleetHistory } from "./ui/fleet-history.ts";
 import {
   type ActiveOverlay,
   buildLayerRegion,
@@ -583,6 +587,9 @@ export class AgyOmpApp {
   private activePlanItem: Extract<TranscriptItem, { kind: "plan" }> | null = null;
   private toolsByCallId = new Map<string, ToolBlock>();
   private subagents?: SubagentTracker;
+  private fleet = createFleet();
+  private fleetHistory = new FleetHistory();
+  private childTurn?: ChildTurn;
   private loadingSessionId?: string;
   private pendingSteps = new Map<string, AcpToolCallData>();
   private latestPlanEntries: AcpPlanEntry[] = [];
@@ -621,7 +628,7 @@ export class AgyOmpApp {
   private runtimeHostLocale: string | null = null;
 
   private get busy(): boolean {
-    return this.inFlightPrompts.size > 0;
+    return this.inFlightPrompts.size > 0 || !!this.childTurn;
   }
 
   private get workingLabel(): string {
@@ -1181,6 +1188,7 @@ export class AgyOmpApp {
   }
 
   private getDesiredFocusTarget(): string | null {
+    if (this.overlay.type === "agents") return agentHubFocus(this.overlay.state);
     if (this.overlay.type === "log-viewer") {
       return LOG_VIEWER_PICKER_ID;
     }
@@ -1217,10 +1225,20 @@ export class AgyOmpApp {
   private stopSubagents(interrupted = false): void {
     if (interrupted) {
       this.subagents?.interrupt();
+      this.updateFleet();
       return;
     }
     this.subagents?.dispose();
     this.subagents = undefined;
+    this.fleet = createFleet();
+    this.fleetHistory = new FleetHistory();
+    if (this.overlay.type === "agents" || this.overlay.type === "tape") this.overlay = { type: "none" };
+  }
+
+  private updateFleet(): void {
+    if (!this.subagents) return;
+    this.fleetHistory.update(this.items, this.subagents.all, () => this.nextId("receipt"));
+    this.scheduleRender();
   }
 
   private applySessionState(res: AcpNewSessionResult): void {
@@ -1705,10 +1723,22 @@ export class AgyOmpApp {
 
   private handleSessionUpdate(sessionId: string, update: AcpSessionUpdate): void {
     const now = Date.now();
+    const child = this.childTurn;
+    if (child && sessionId === child.sessionId) {
+      child.observe(update);
+      // Only mirror tools the user was asked to approve here. Everything else,
+      // including load-time replay, belongs to the child, not the parent's turn.
+      if (update.sessionUpdate === "tool_call_update" && child.toolIds.has(update.toolCallId)) {
+        this.upsertToolCall({ ...update, toolCallId: `${child.agent.id}:${update.toolCallId}` }, now);
+        this.scheduleRender();
+      }
+      return;
+    }
     // Replay arrives before applySessionState. Never advance an active turn
     // with late content (including pending update_steps) from another session.
     const expected = this.loadingSessionId ?? this.sessionId;
     if (expected && expected !== sessionId && (this.busy || this.loadingSessionId ||
+      this.subagents?.all.some(agent => agent.conversationId === sessionId) ||
       update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update" ||
       update.sessionUpdate === "plan" || update.sessionUpdate.endsWith("_chunk"))) return;
     this.request?.observe(update, now);
@@ -1862,8 +1892,12 @@ export class AgyOmpApp {
         }
         const tool = this.upsertToolCall(update, now);
         if (tool.name === "invoke_subagent" || tool.title === "Run invoke_subagent") {
-          this.subagents ??= new SubagentTracker(sessionId, undefined, () => this.scheduleRender());
-          if (this.subagents.parent === sessionId) tool.subagent = this.subagents.track(update);
+          this.subagents ??= new SubagentTracker(sessionId, undefined, () => this.updateFleet());
+          if (this.subagents.parent === sessionId) {
+            if (!this.busy) this.fleetHistory.replaying(update.toolCallId);
+            tool.subagent = this.subagents.track(update);
+            if (!fleetLive(tool.subagent)) this.updateFleet();
+          }
         }
         break;
       }
@@ -2093,6 +2127,20 @@ export class AgyOmpApp {
     params: AcpRequestPermissionParams,
   ): Promise<{ outcome: "selected"; optionId: string } | { outcome: "cancelled" }> {
     const now = Date.now();
+    const child = this.childTurn;
+    if (child) {
+      if (params.sessionId !== child.sessionId) return Promise.resolve({ outcome: "cancelled" });
+      child.toolIds.add(params.toolCall.toolCallId);
+      params = {
+        ...params,
+        toolCall: {
+          ...params.toolCall,
+          toolCallId: `${child.agent.id}:${params.toolCall.toolCallId}`,
+          title: `${child.agent.role} · ${params.toolCall.title ?? params.toolCall.name ?? ""}`,
+        },
+      };
+    }
+    if (this.overlay.type === "agents" || this.overlay.type === "tape") this.overlay = { type: "none" };
     this.logger.info("perm", `Permission requested: ${params.toolCall.title}`, {
       toolCallId: params.toolCall.toolCallId,
     });
@@ -2562,12 +2610,23 @@ export class AgyOmpApp {
 
     const pastedTexts = pruneUnusedPastes(raw, [...this.pastedTexts]);
     const expanded = expandPasteTokens(raw, pastedTexts);
+    const to = this.fleet.to;
+    const target = to ? this.subagents?.all.find(a => a.id === to) : undefined;
+    if (to && (!target || !fleetAddressable(this.fleet, target) || this.busy || !this.sessionId ||
+      this.sessionId !== this.subagents?.parent || target.conversationId === this.sessionId)) {
+      this.showToast("warning", this.t("fleet.unavailable"));
+      return;
+    }
     if (raw) this.editor.recordHistory(raw);
     this.editor.clear();
     this.attachedImages = [];
     this.pastedTexts = [];
     this.completionDismissedAtText = null;
     this.completionSelectedId = null;
+    if (target?.conversationId) {
+      await this.followUp(target, target.conversationId, expanded, raw, images, pastedTexts);
+      return;
+    }
     await this.submitPromptText(expanded, images, raw || undefined, intent, pastedTexts);
   }
 
@@ -2611,7 +2670,7 @@ export class AgyOmpApp {
     const shownPrompt = displayPrompt ?? raw;
     if (this.busy) {
       const delivery = this.resolveBusyDelivery(intent);
-      if (delivery === "queue" || this.pendingPermission !== null) {
+      if (delivery === "queue" || this.pendingPermission !== null || this.childTurn) {
         this.queuedPrompts.push({
           text: resolved.text,
           ...(shownPrompt !== resolved.text ? { displayText: shownPrompt } : {}),
@@ -2795,6 +2854,10 @@ export class AgyOmpApp {
       }
 
       case "clear":
+        if (this.childTurn) {
+          this.showToast("warning", this.t("turn.sessionBusy"));
+          return true;
+        }
         this.items = [];
         this.activeThoughtItem = null;
         this.activeTextItem = null;
@@ -2821,6 +2884,14 @@ export class AgyOmpApp {
       case "plan-review":
       case "review-plan":
         this.openPlanReview(arg);
+        return true;
+
+      case "agents":
+        this.openAgents();
+        return true;
+
+      case "hub":
+        this.openTape();
         return true;
 
       case "logs":
@@ -3075,18 +3146,73 @@ export class AgyOmpApp {
         this.scheduleRender();
         void this.refreshQuota(false, QUOTA_TURN_MIN_INTERVAL_MS);
 
-        if (!wasCancelled && !this.disposed) {
-          const next = this.queuedPrompts.shift();
-          if (next) {
-            void this.executeTurn(next.text, next.displayText ?? next.text, next.images ?? [], {
-              isSteer: false,
-              pastedTexts: next.pastedTexts,
-            });
-          }
-        }
+        if (!wasCancelled) this.drainQueue();
       } else {
         this.scheduleRender();
       }
+    }
+  }
+
+  private drainQueue(): void {
+    if (this.disposed || this.connectionError) return;
+    const next = this.queuedPrompts.shift();
+    if (next) {
+      void this.executeTurn(next.text, next.displayText ?? next.text, next.images ?? [], {
+        isSteer: false, pastedTexts: next.pastedTexts,
+      });
+    }
+  }
+
+  private async followUp(
+    agent: SubagentView, sessionId: string, text: string, shown: string, images: AttachedImage[], pastedTexts: PastedTextChip[],
+  ): Promise<void> {
+    const turn = new ChildTurn(agent, sessionId, this.acp);
+    this.childTurn = turn;
+    this.fleet.to = undefined;
+    this.fleet.sending = agent.id;
+    this.workingState = { kind: "raw", text: this.t("fleet.followup", { name: agent.role }) };
+    this.emitProgramStatus("working");
+    this.scheduleRender();
+    const blocks: AcpContentBlock[] = images.map(img => ({ type: "image", mimeType: img.mimeType, data: img.data }));
+    if (text) blocks.push({ type: "text", text });
+    let started = false;
+    try {
+      // A picker can stay open after agy reassigns, stops or drops a child.
+      await this.subagents!.refresh();
+      if (agent.conversationId !== sessionId || (agent.state !== "reported" && agent.state !== "idle")) {
+        this.showToast("warning", this.t("fleet.unavailable"));
+        return;
+      }
+      const answer = await turn.run(this.opts.cwd, blocks, () => {
+        started = true;
+        this.items.push({
+          kind: "sent", id: this.nextId("sent"), at: Date.now(), agent,
+          text: [shown, ...images.map(img => img.name)].filter(Boolean).join("\n"),
+        });
+        this.subagents?.wake();
+        this.scheduleRender();
+      });
+      if (started) {
+        if (answer.result) this.subagents?.recordAnswer(agent, answer.result, answer.endedAt!);
+        this.items.push({ kind: "receipt", id: this.nextId("receipt"), at: answer.endedAt!, agent: answer });
+      } else {
+        this.showToast("info", this.t("fleet.cancelled", { name: agent.role }));
+      }
+    } catch (err) {
+      this.addNotice("error", this.t("fleet.sendFailed", { name: agent.role }), String(err));
+    } finally {
+      if (!started) {
+        const freshDraft = !this.editor.text && !this.attachedImages.length;
+        this.restoreQueuedEntriesToEditor([{ text, displayText: shown, images, pastedTexts }]);
+        if (freshDraft) this.fleet.to = agent.id;
+      }
+      this.childTurn = undefined;
+      this.fleet.sending = undefined;
+      this.turnCancelled = false;
+      this.subagents?.wake();
+      this.emitProgramStatus("done");
+      this.syncFocus();
+      this.drainQueue();
     }
   }
 
@@ -3110,7 +3236,8 @@ export class AgyOmpApp {
           );
         }
       }
-      this.acp.cancel(this.sessionId);
+      if (this.childTurn) this.childTurn.cancel();
+      else this.acp.cancel(this.sessionId);
       this.scheduleRender();
     }
   }
@@ -4216,6 +4343,107 @@ export class AgyOmpApp {
     void this.submitPromptText(prompt);
   }
 
+  private openAgents(id?: string, activity = false): void {
+    const state = createAgentHub(this.subagents?.all ?? [], id);
+    if (activity) state.tab = "activity";
+    this.fleet.peek = undefined;
+    this.overlay = { type: "agents", state };
+    this.syncFocus();
+  }
+
+  private openTape(): void {
+    if (!this.tsp.hasFeature("tray") || !this.subagents?.all.length) {
+      this.openAgents(undefined, true);
+      return;
+    }
+    this.fleet.peek = undefined;
+    this.overlay = { type: "tape" };
+    this.syncFocus();
+  }
+
+  private handleFleetAction(action: string, value?: unknown): void {
+    // Tern sends both `act=value` and separate `act`, `value` fields.
+    const split = action.indexOf("=");
+    const name = split < 0 ? action : action.slice(0, split);
+    const ref = split >= 0 ? action.slice(split + 1) : typeof value === "string" ? value : "";
+    const agents = this.subagents?.all ?? [];
+    const fleet = this.fleet;
+    switch (name) {
+      case "agents.open":
+        this.openAgents();
+        return;
+      case "fleet.tape":
+        if (ref !== "off") return this.openTape();
+        if (this.overlay.type !== "tape") return;
+        break;
+      case "close":
+        if (this.overlay.type !== "agents") return;
+        break;
+      case "agent.unaddress":
+        fleet.to = undefined;
+        break;
+      case "tray.dismiss_all":
+        for (const a of agents) if (!fleetLive(a) && fleet.sending !== a.id) fleet.dismissed.add(a.id);
+        fleet.peek = undefined;
+        this.scheduleRender();
+        return;
+      case "tray.peek":
+        if (ref && ref !== "done" && !agents.some(a => a.id === ref)) return;
+        fleet.peek = ref || undefined;
+        if (ref && agents.some(a => a.id === ref && !fleetLive(a))) fleet.seen.add(ref);
+        this.scheduleRender();
+        return;
+      case "tray.stop":
+        // Never cancel a parent turn on behalf of a worker we do not own.
+        if (this.childTurn?.agent.id === ref) this.cancelTurn();
+        return;
+      default: {
+        const agent = agents.find(a => a.id === ref);
+        if (!agent) return;
+        switch (name) {
+          case "agent.fold":
+            if (fleet.thread !== ref) return;
+            fleet.thread = undefined;
+            break;
+          case "tray.open":
+            fleet.seen.add(ref);
+            return this.openAgents(ref);
+          case "tray.thread":
+          case "fleet.thread":
+          case "fleet.open":
+            fleet.seen.add(ref);
+            fleet.thread = ref;
+            fleet.reveal++;
+            break;
+          case "tray.dismiss":
+            if (fleetLive(agent) || fleet.sending === ref) return;
+            fleet.dismissed.add(ref);
+            if (fleet.peek === ref) fleet.peek = undefined;
+            this.scheduleRender();
+            return;
+          case "fleet.copy":
+            if (agent.result) {
+              this.tsp.copyToClipboard(agent.result);
+              this.showToast("success", this.t("toast.copiedMessage"));
+            }
+            return;
+          case "agent.steer":
+            if (!fleetAddressable(fleet, agent) || this.busy) return;
+            if (this.editor.text || this.attachedImages.length || this.pastedTexts.length) {
+              this.showToast("warning", this.t("turn.draftBusy"));
+              return;
+            }
+            fleet.to = ref;
+            break;
+          default: return;
+        }
+      }
+    }
+    fleet.peek = undefined;
+    this.overlay = { type: "none" };
+    this.syncFocus();
+  }
+
   private openLogViewer(): void {
     const entries = [...this.logger.getEntries()];
     this.overlay = {
@@ -4776,7 +5004,7 @@ export class AgyOmpApp {
   // ---- Completion Popup (`/cmd`, `/skill:`, `--flag`, and `@file`) ----
 
   private getActiveCompletion(): CompletionPopupState | null {
-    if (this.overlay.type !== "none" || this.pendingPermission) return null;
+    if (this.overlay.type !== "none" || this.pendingPermission || this.fleet.to) return null;
     if (this.completionDismissedAtText === this.editor.text) return null;
 
     const trigger = this.editor.getCompletionTrigger();
@@ -5055,6 +5283,10 @@ export class AgyOmpApp {
 
   private handlePaste(text: string): void {
     if (this.pendingSecretPaste) return;
+    if (this.overlay.type === "agents") {
+      this.handleKey({ name: "paste", text: text.replace(/[\r\n]+/g, " "), ctrl: false, alt: false, shift: false, meta: false });
+      return;
+    }
     if (this.overlay.type === "picker") {
       this.overlay.state.query += text.replace(/[\r\n]+/g, " ");
       this.scheduleRender();
@@ -5099,6 +5331,19 @@ export class AgyOmpApp {
       return;
     }
 
+    if (this.overlay.type === "agents" && !this.pendingPermission && !this.pendingSecretPaste) {
+      const selection = this.overlay.state;
+      if (selection.editing && (key.ctrl || key.alt) && key.name === "v") {
+        void readClipboardText().then(text => {
+          if (text && this.overlay.type === "agents" && this.overlay.state === selection) this.handlePaste(text);
+        });
+        return;
+      }
+      const action = agentHubKey(selection, this.subagents?.all ?? [], key);
+      if (action) this.handleFleetAction(action);
+      else this.scheduleRender();
+      return;
+    }
     // Ctrl+C: cancel secret paste / permission / overlay / turn / clear draft / exit on double Ctrl+C
     if (key.ctrl && key.name === "c") {
       if (this.pendingSecretPaste) {
@@ -5235,6 +5480,11 @@ export class AgyOmpApp {
     // 1b5. Interactive Plan Review overlay keys
     if (this.overlay.type === "plan-review") {
       this.handlePlanReviewKey(this.overlay.state, key);
+      return;
+    }
+
+    if (this.overlay.type === "tape") {
+      if (key.name === "escape") this.handleFleetAction("fleet.tape=off");
       return;
     }
 
@@ -5428,6 +5678,22 @@ export class AgyOmpApp {
     }
 
     // 5. Global Tern ACP shortcuts
+    if (key.ctrl && key.name === "s") {
+      if (this.tsp.hasFeature("tray") && this.subagents?.all.length) {
+        this.fleet.focus++;
+        this.scheduleRender();
+      } else {
+        this.openAgents();
+      }
+      return;
+    }
+    if (key.name === "escape" && (this.fleet.to || this.fleet.peek || this.fleet.thread)) {
+      if (this.fleet.to) this.fleet.to = undefined;
+      else if (this.fleet.peek) this.fleet.peek = undefined;
+      else this.fleet.thread = undefined;
+      this.syncFocus();
+      return;
+    }
     if (key.name === "f5" && this.busy && !key.alt && !key.ctrl && !key.meta && !key.shift) {
       this.restartRequest();
       return;
@@ -6134,6 +6400,10 @@ export class AgyOmpApp {
     }
 
     if (ev.ev === "features" || ev.ev === "theme" || ev.ev === "motion") {
+      if (ev.ev === "features" && !this.tsp.hasFeature("tray")) {
+        this.fleet.peek = undefined;
+        if (this.overlay.type === "tape") this.openAgents(undefined, true);
+      }
       this.scheduleRender();
       return;
     }
@@ -6368,6 +6638,19 @@ export class AgyOmpApp {
     // 4b2. Plan Review events (`doc` edits/comments, TOC, menu, actions)
     if (this.overlay.type === "plan-review") {
       if (this.handlePlanReviewEvent(this.overlay.state, ev)) {
+        return;
+      }
+    }
+
+    if (!this.pendingPermission && !this.pendingSecretPaste) {
+      if (ev.ev === "action" && ev.act && /^(?:agents\.open|tray\.|agent\.|fleet\.)/.test(ev.act)) {
+        this.handleFleetAction(ev.act, ev.value);
+        return;
+      }
+      if (this.overlay.type === "agents") {
+        const action = agentHubEvent(this.overlay.state, this.subagents?.all ?? [], ev);
+        if (action) this.handleFleetAction(action);
+        else this.scheduleRender();
         return;
       }
     }
@@ -7960,6 +8243,8 @@ export class AgyOmpApp {
       switch (item.kind) {
         case "prompt":
         case "turn":
+        case "sent":
+        case "receipt":
         case "media":
         case "notice":
         case "agent-notice":
@@ -8108,6 +8393,11 @@ export class AgyOmpApp {
       };
     }
 
+    const subagents = this.subagents?.all;
+    const caps = subagents?.length ? this.acp.getInitializeResult?.()?.agentCapabilities : undefined;
+    this.fleet.canTape = !!subagents?.length && this.tsp.hasFeature("tray");
+    this.fleet.canAddress = !this.busy && !this.connecting && !this.connectionError &&
+      !!caps?.loadSession && !!caps.sessionCapabilities?.close;
     const main = buildMainRegion({
       agentName: this.agentName,
       agentVersion: this.agentVersion,
@@ -8134,6 +8424,8 @@ export class AgyOmpApp {
       supportsMdKind: this.tsp.hasKind("md"),
       supportsSectionKind: this.tsp.hasKind("section"),
       supportsAgentKind: this.tsp.hasKind("agent"),
+      fleet: this.fleet,
+      subagents,
       autoGraph: process.env.AGY_OMP_AUTO_GRAPH !== "0",
       supportsWebKind: this.tspHelloReceived && this.tsp.hasKind("web") && process.env.AGY_OMP_WEB !== "0",
       supportsStatsKind: this.tsp.hasKind("stats"),
@@ -8193,8 +8485,9 @@ export class AgyOmpApp {
           }
         : null,
       planEntries: this.latestPlanEntries,
-      subagents: this.subagents?.all,
-      supportsAgentHistory: this.tsp.hasKind("section") && this.tsp.hasKind("scroll"),
+      subagents,
+      fleet: this.fleet,
+      supportsTray: this.fleet.canTape,
       settings: this.settings,
       locale,
       now,
@@ -8207,6 +8500,9 @@ export class AgyOmpApp {
 
     const layer = buildLayerRegion({
       overlay: this.overlay,
+      subagents,
+      fleet: this.fleet,
+      now,
       completion: comp,
       permission: modalPermission,
       acpCommands: this.availableCommands,
