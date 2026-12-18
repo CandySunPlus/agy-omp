@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { buildToolNode, type ToolBlock } from "../src/ui/transcript.ts";
 
 function render(name: string, overrides: Partial<ToolBlock>, native = true) {
@@ -30,11 +32,11 @@ test("grouped search previews link interleaved hits to their actual file and lin
     rawOutput: "a.ts:7:target\nb.ts:2:target\na.ts:20:another target",
   });
   expect(node.p).toMatchObject({ target: "target", meta: ["Matches: 3"] });
-  expect(node.c?.[0]?.p?.spans).toContainEqual({ t: "20", href: "/project/src/a.ts#L20" });
-  expect(node.c?.[1]?.p?.spans).toContainEqual({ t: "2", href: "/project/src/b.ts#L2" });
+  expect(node.c?.[0]?.p?.spans).toContainEqual({ t: "20", href: `${resolve("/project/src/a.ts")}#L20` });
+  expect(node.c?.[1]?.p?.spans).toContainEqual({ t: "2", href: `${resolve("/project/src/b.ts")}#L2` });
   const files = render("find_by_name", { rawInput: { Pattern: "*.ts" }, rawOutput: ["src/a.ts", "src/b.ts"] });
   expect(files.p?.target).toBe("*.ts");
-  expect(files.c?.[0]?.c?.[0]?.p?.spans).toContainEqual({ t: "b.ts", href: "/project/src/b.ts" });
+  expect(files.c?.[0]?.c?.[0]?.p?.spans).toContainEqual({ t: "b.ts", href: resolve("/project/src/b.ts") });
   const failed = render("grep", { status: "failed", rawOutput: "a.ts:7:permission denied" });
   expect(failed.c?.[0]?.p?.text).toBe("a.ts:7:permission denied");
 });
@@ -83,7 +85,7 @@ test("failed reads keep the actual target and summarize duplicate ACP output onc
     rawOutput: text, content: [{ type: "content", content: { type: "text", text } }],
   });
   expect(node.p).toMatchObject({
-    status: "error", frame: "inline", tone: "error", target: "a #1.ts:10-15", href: "file:///project/a%20%231.ts",
+    status: "error", frame: "inline", tone: "error", target: "a #1.ts:10-15", href: pathToFileURL(resolve("/project/a #1.ts")).href,
     intent: expect.stringContaining("a #1.ts:10-15 · file does not exist"), meta: [text], collapsible: false,
   });
   expect(node.c).toBeUndefined();
@@ -131,5 +133,5 @@ test("multiple edits keep per-file links alongside the total diff", () => {
     { type: "diff", path: "b.ts", oldText: "c\n", newText: "d\n" },
   ] });
   expect(node.p?.meta).toEqual(["Files: 2", "+2 −2"]);
-  expect(node.c?.[2]?.p?.spans).toContainEqual({ t: "b.ts", href: "file:///project/b.ts", s: "path" });
+  expect(node.c?.[2]?.p?.spans).toContainEqual({ t: "b.ts", href: pathToFileURL(resolve("/project/b.ts")).href, s: "path" });
 });

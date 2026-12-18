@@ -1606,8 +1606,7 @@ export function toRelativePath(rawPath: string, cwd: string): string {
 }
 
 export function buildFileHref(rawPath: string, cwd: string): string {
-  const abs = isAbsolute(rawPath) ? rawPath : resolve(cwd, rawPath);
-  return `file://${abs}`;
+  return pathToFileURL(resolve(cwd, rawPath)).href;
 }
 
 function mapToolPresentation(

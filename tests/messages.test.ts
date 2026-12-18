@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { AcpSessionUpdate } from "../src/acp/types.ts";
 import { AgyOmpApp } from "../src/app.ts";
 import type { AttachedImage, PastedTextChip } from "../src/editor/clipboard.ts";
@@ -56,7 +58,7 @@ test("sent prompt keeps a recoverable paste and an image, without losing the cur
   expect(prompt.c?.find(node => node.p?.role === "omp.user.badges")?.c?.[0]?.p?.text).toBe("Steered");
   expect(prompt.c?.find((node) => node.k === "md")?.p?.marks).toEqual(expect.arrayContaining([
     expect.objectContaining({ t: paste.token, expansion: paste.content }),
-    expect.objectContaining({ t: "@src/foo.ts", href: "file:///workspace/src/foo.ts" }),
+    expect.objectContaining({ t: "@src/foo.ts", href: pathToFileURL(resolve("/workspace/src/foo.ts")).href }),
     expect.objectContaining({ t: "/skill:review", s: "accent" }),
   ]));
   app.handleTspEvent({ ev: "action", act: "copy-message=p", id: prompt.id });

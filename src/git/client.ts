@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { buildDiffHunks } from "../ui/diff-util.ts";
 import { mediaFormat } from "../ui/media.ts";
-import { reviewPath } from "../ui/review-path.ts";
+import { canonicalPath, reviewPath } from "../ui/review-path.ts";
 import { guessLangFromPath } from "../ui/transcript.ts";
 
 export type GitFileKind =
@@ -549,9 +549,10 @@ export function getGitSnapshot(cwd: string): GitSnapshot {
   }
 
   // Fill rough line counts for untracked text files (within a safe size limit)
+  const safeRoot = (() => { try { return canonicalPath(root); } catch { return root; } })();
   for (const f of parsed.unstaged) {
     if (f.kind !== "untracked" || mediaFormat(f.path)) continue;
-    const abs = reviewPath(cwd, resolve(root, f.path));
+    const abs = reviewPath(cwd, resolve(safeRoot, f.path));
     if (!abs) continue;
     try {
       const st = statSync(abs);
@@ -649,8 +650,9 @@ export function getGitFileDiff(
     path: file.path, area: file.area, lang, isBinary: Boolean(file.binary),
     additions: file.additions, deletions: file.deletions, unifiedText: "", hunks: [], patchHeaderLines: [],
   };
-  if (!reviewPath(cwd, resolve(repoRoot, file.path)) ||
-      (file.origPath && !reviewPath(cwd, resolve(repoRoot, oldPath)))) {
+  const safeRoot = (() => { try { return canonicalPath(repoRoot); } catch { return repoRoot; } })();
+  if (!reviewPath(cwd, resolve(safeRoot, file.path)) ||
+      (file.origPath && !reviewPath(cwd, resolve(safeRoot, oldPath)))) {
     return { ...empty, previewBlocked: true };
   }
   let media: GitFileDiff["media"];

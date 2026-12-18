@@ -51,7 +51,9 @@ describe("MCP add", () => {
     enter();
     expect(enter()).toBe("save");
     expect(saveMcpDraft(wizard.draft, snapshot)).toBeUndefined();
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+    }
     expect(inventory("always").acpServers).toEqual([]);
     expect(inventory().servers[0]?.status).toBe("disabled");
     const result = toggleMcpServerDisabled({ cwd: root, homeDir: root, scope: "project", sourcePath: file, serverName: draft.name, disable: false });

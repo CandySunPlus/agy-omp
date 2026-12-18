@@ -57,12 +57,13 @@ function pageUrl(src: string, cwd: string): string | undefined {
   try {
     if (/^https?:\/\/[^/]/i.test(src)) return new URL(src).href;
     if (!isAbsolute(cwd) || (/^[a-z][\w+.-]*:/i.test(src) && !/^file:\/\//i.test(src))) return;
-    const url = new URL(src, pathToFileURL(cwd + sep));
-    if (url.protocol !== "file:" || url.host || url.pathname.startsWith("//")) return;
+    const base = cwd.endsWith(sep) ? cwd : cwd + sep;
+    const url = new URL(src, pathToFileURL(base));
+    if (url.protocol !== "file:" || url.host || url.pathname.startsWith("//") || /%2f|%5c/i.test(url.pathname)) return;
     const file = fileURLToPath(url);
     const path = relative(cwd, file);
     if (!path || path === ".." || isAbsolute(path) || path.startsWith(`..${sep}`)) return;
-    if (!/\.html?$/i.test(file) || /[\\\x00-\x1f\x7f]/.test(file)) return;
+    if (!/\.html?$/i.test(file) || /[\x00-\x1f\x7f]/.test(file) || (sep === "/" && file.includes("\\"))) return;
     return url.href;
   } catch {
     // Malformed addresses and encoded path separators stay literal Markdown.

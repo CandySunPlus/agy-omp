@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { lexMarkdown } from "../src/omp/markdown/lexer.ts";
 import { holdPartialEmbed, renderEmbed } from "../src/ui/reply-embeds.ts";
 
+const project = resolve("/work/project");
+
 function render(source: string, supportsWebKind = true) {
-  return renderEmbed(lexMarkdown(source)[0]!, "answer.frame", { cwd: "/work/project", supportsWebKind });
+  return renderEmbed(lexMarkdown(source)[0]!, "answer.frame", { cwd: project, supportsWebKind });
 }
 
 test("a standalone page uses the native web caption or an actionable link", () => {
@@ -18,19 +21,21 @@ test("a standalone page uses the native web caption or an actionable link", () =
 });
 
 test("local previews keep URL semantics relative to the reply workspace", () => {
-  const url = "file:///work/project/site/a%20b.html?theme=light#top";
-  for (const src of ["./site/a b.html?theme=light#top", "/work/project/site/a%20b.html?theme=light#top", url]) {
+  const url = `${pathToFileURL(resolve(project, "site", "a b.html")).href}?theme=light#top`;
+  const sources = ["./site/a b.html?theme=light#top", url];
+  if (process.platform !== "win32") sources.push("/work/project/site/a%20b.html?theme=light#top");
+  for (const src of sources) {
     expect(render(`<iframe src="${src}"></iframe>`)?.p?.url).toBe(url);
   }
   expect(render('<iframe src="index.htm" />', false)?.p?.spans).toEqual([
-    { t: "index.htm", href: "file:///work/project/index.htm" },
+    { t: "index.htm", href: pathToFileURL(resolve(project, "index.htm")).href },
   ]);
 });
 
 test("untrusted addresses produce neither a live page nor a clickable fallback", () => {
   for (const src of [
     "javascript:alert(1)", "data:text/html,hello", "ftp://example.org/a.html", "https://", "//other/a.html",
-    "\\\\other\\a.html", "file://host/work/project/a.html", "file:///work/project-other/a.html", "/etc/passwd",
+    "\\\\other\\a.html", "file://host/work/project/a.html", pathToFileURL(resolve(`${project}-other`, "a.html")).href, "/etc/passwd",
     "file:////work/project/a.html", "../a.html", "%2e%2e/a.html", "..%2fa.html", "..%5ca.html", "config.json?name=a.html", "a%00.html",
   ]) {
     const source = `<iframe src="${src}"></iframe>`;

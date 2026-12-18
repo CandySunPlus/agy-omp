@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AcpContentBlock, AcpToolCallContent } from "../acp/types.ts";
@@ -6,6 +6,7 @@ import { getImageDimensions, sniffImageMime } from "../editor/clipboard.ts";
 import { type Locale, t } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
 import { extractToolExitCode } from "./activity.ts";
+import { canonicalPath } from "./review-path.ts";
 import { isWebTool, mcpCall, readHeader, readLocation, record } from "./tool-input.ts";
 import type { ToolBlock, TranscriptContext, TranscriptItem } from "./transcript.ts";
 
@@ -96,21 +97,34 @@ export function mediaFormat(path: string, mime?: string): string | undefined {
   return types;
 }
 
+function unsafePathChars(path: string, allowWinDrive = false): boolean {
+  if (path.startsWith("//") || path.startsWith("\\\\")) return true;
+  const rest = allowWinDrive && sep === "\\" && /^[a-zA-Z]:[\\/]/.test(path) ? path.slice(2) : path;
+  return /[%:?#\x00-\x1f\x7f]/.test(rest) || (sep === "/" && rest.includes("\\"));
+}
+
 // Resolve before handing a path to Tern. The host loads the file itself, not
 // this process. Reject ambiguous URI syntax both before and after decoding.
 function workspaceFile(source: string, cwd: string, mime?: string, uri = false): string | undefined {
-  if (!isAbsolute(cwd) || source.startsWith("//") || /[\\?#\x00-\x1f\x7f]|%2f/i.test(source)) return;
+  if (!isAbsolute(cwd) || source.startsWith("//") || source.startsWith("\\\\")) return;
+  if (uri) {
+    if (/[\\?#\x00-\x1f\x7f]|%2f|%5c/i.test(source)) return;
+    if (/^[a-z][\w+.-]*:/i.test(source) && !/^file:\/\/\/(?!\/)/i.test(source)) return;
+  } else if (/[?#\x00-\x1f\x7f]/.test(source) || (sep === "/" && source.includes("\\"))) {
+    return;
+  }
   try {
-    const file = /^file:\/\/\/(?!\/)/i.test(source) ? fileURLToPath(source)
-      : uri ? decodeURIComponent(source) : source;
-    if (/[%\\:?#\x00-\x1f\x7f]/.test(file) || file.startsWith("//")) return;
+    const fileUri = uri && /^file:\/\/\/(?!\/)/i.test(source);
+    const file = fileUri ? fileURLToPath(source) : uri ? decodeURIComponent(source) : source;
+    if (unsafePathChars(file, !uri || fileUri)) return;
     const type = mediaFormat(file, mime);
     if (!type) return;
+    const realCwd = canonicalPath(cwd);
     const absolute = resolve(cwd, file);
-    if (outside(relative(cwd, absolute))) return;
-    const target = realpathSync(absolute);
-    const path = relative(realpathSync(cwd), target);
-    if (outside(path) || /[%\\:?#\x00-\x1f\x7f]/.test(path) || mediaFormat(path, mime) !== type) return;
+    if (outside(relative(cwd, absolute)) && outside(relative(realCwd, absolute))) return;
+    const target = canonicalPath(absolute);
+    const path = relative(realCwd, target);
+    if (!path || outside(path) || unsafePathChars(path) || mediaFormat(path, mime) !== type) return;
     const stat = statSync(target);
     if (!stat.isFile()) return;
     if (type.startsWith("image/") && stat.size > (type === "image/svg+xml" ? SVG_LIMIT : BLOB_LIMIT)) return;

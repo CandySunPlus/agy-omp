@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { buildActivity } from "../src/ui/activity.ts";
 import { buildToolNode, type ToolBlock, type TranscriptItem } from "../src/ui/transcript.ts";
 
@@ -76,7 +78,7 @@ describe("exploration activity", () => {
     });
     const items = [read("a", "mod.ts", 10), read("b", "mod.ts", 10)];
     const pair = buildActivity(items, 0, "en", render)!;
-    expect(pair.node.p).toMatchObject({ target: "mod.ts:10-11", href: "file:///project/mod.ts", meta: ["2 reads"] });
+    expect(pair.node.p).toMatchObject({ target: "mod.ts:10-11", href: pathToFileURL(resolve("/project/mod.ts")).href, meta: ["2 reads"] });
     expect(pair.node.c?.map(n => n.id)).toEqual(["main.tool:a", "main.tool:b"]);
     expect(pair.node.c?.[0]?.c?.[0]?.p).toMatchObject({ text: "  const n = 3;\nreturn n;", start: 10, lang: "typescript" });
 

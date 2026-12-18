@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { captureMedia, mediaText, updateToolMedia } from "../src/ui/media.ts";
 import { buildMainRegion, type ToolBlock, type TranscriptItem } from "../src/ui/transcript.ts";
 
@@ -56,7 +57,8 @@ test("binary read notices resolve only completed, in-project images, even throug
   try {
     const cwd = join(root, "repo");
     mkdirSync(cwd);
-    const file = join(cwd, 'a" b.png');
+    const fileName = process.platform === "win32" ? "a[1] b.png" : 'a" b.png';
+    const file = join(cwd, fileName);
     writeFileSync(file, Buffer.from(png, "base64"));
     writeFileSync(join(root, "private.png"), Buffer.from(png, "base64"));
     symlinkSync(join(root, "private.png"), join(cwd, "escape.png"));
@@ -68,7 +70,7 @@ test("binary read notices resolve only completed, in-project images, even throug
     tool.status = "completed";
     updateToolMedia(tool, undefined, cwd, host);
     const nodes = render([{ kind: "tool", id: "1", data: tool, at: 1 }], cwd);
-    expect(nodes[1]?.c?.[0]?.c?.[0]?.p?.text).toContain('src="./a%22%20b.png"');
+    expect(nodes[1]?.c?.[0]?.c?.[0]?.p?.text).toContain(`src="./${encodeURIComponent(fileName)}"`);
     for (const path of ["../private.png", "escape.png", "https://site/image.png"]) {
       tool.locations = [{ path }];
       updateToolMedia(tool, undefined, cwd, host);
@@ -132,7 +134,7 @@ test("local resources require a matching format and a canonical path, including 
     }
     writeFileSync(join(root, "private.pdf"), "");
     symlinkSync(join(root, "private.pdf"), join(cwd, "escape.pdf"));
-    const uri = `file://${cwd}/doc%201.pdf`;
+    const uri = pathToFileURL(join(cwd, "doc 1.pdf")).href;
     const resource = { type: "resource", resource: { uri, mimeType: "application/pdf" } } as const;
     const tool = read("doc");
     tool.status = "in_progress";

@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { replyFigures, writtenFigure } from "../src/ui/reply-figures.ts";
 import type { TranscriptItem } from "../src/ui/transcript.ts";
 
-const context = { cwd: "/workspace", supportsWebKind: true, supportsStatsKind: true, supportsTreeKind: true };
+const workspace = resolve("/workspace");
+const context = { cwd: workspace, supportsWebKind: true, supportsStatsKind: true, supportsTreeKind: true };
 const table = "| Quarter | Revenue |\n| --- | --- |\n| Q1 | 10 |\n| Q2 | 20 |\n| Q3 | 30 |\n| Q4 | 40 |";
 
 test("incremental charts match a fresh render as tables and later prose arrive", () => {
@@ -45,13 +47,14 @@ test("mixed figures preserve order, links, complete native Markdown and capabili
   expect(nodes[0]?.p?.text).toContain("[ref]: https://example.org");
   expect(nodes[0]?.p?.text).toContain("| Q4 | 40 |");
   expect(nodes[2]?.p?.items).toMatchObject([{ label: "tests", value: "42" }]);
-  expect(nodes[3]?.c?.[0]?.p).toMatchObject({ cwd: "/workspace", text: '<img src="pic.png" width="50%">' });
-  expect(nodes[4]?.p?.url).toBe("file:///workspace/demo.html");
+  const demoUrl = pathToFileURL(resolve(workspace, "demo.html")).href;
+  expect(nodes[3]?.c?.[0]?.p).toMatchObject({ cwd: workspace, text: '<img src="pic.png" width="50%">' });
+  expect(nodes[4]?.p?.url).toBe(demoUrl);
   expect(nodes[5]?.p?.text).toContain("[End][ref]");
   expect(new Set(nodes.map(n => n.id)).size).toBe(nodes.length);
   const fallback = replyFigures(item, { cwd: context.cwd, autoGraph: false });
   expect(fallback.some(n => n.k === "stats" || n.k === "web" || String(n.p?.text).startsWith("```svg"))).toBe(false);
-  expect(fallback.find(n => n.k === "text")?.p?.spans).toEqual([{ t: "demo", href: "file:///workspace/demo.html" }]);
+  expect(fallback.find(n => n.k === "text")?.p?.spans).toEqual([{ t: "demo", href: demoUrl }]);
 });
 
 test("SVG, Mermaid and example code remain literal Markdown; incomplete embed tags are held outside fences", () => {
