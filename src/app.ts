@@ -462,12 +462,6 @@ const DEFAULT_SETTINGS: UiSettings = {
 };
 
 export const AGY_OMP_SURFACE_CSS = `
-.sf-card[data-role='omp.welcome'] {
-  animation: agy-welcome-in 0.36s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-.sf-card[data-role='omp.welcome'] [data-role='omp.welcome.logo'] {
-  filter: drop-shadow(0 0 10px rgb(96 165 250 / 22%));
-}
 .sf-card[data-role='omp.welcome'] [data-role='omp.welcome.wordmark'] {
   letter-spacing: -0.02em;
 }
@@ -493,21 +487,6 @@ export const AGY_OMP_SURFACE_CSS = `
 }
 .sf-prefs .pf .pf-seg {
   isolation: isolate;
-}
-@keyframes agy-welcome-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .sf-card[data-role='omp.welcome'] {
-    animation: none !important;
-  }
 }
 `.trim();
 
