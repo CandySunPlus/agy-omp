@@ -131,7 +131,7 @@ describe("OMP-aligned MCP viewer overlay", () => {
     expect(String(codeChild?.p?.text)).toContain("••••••");
     expect(node.c?.some((c) => c.k === "notice")).toBe(true);
 
-    // Ensure zero invented omp.* roles so parity:check stays clean
+    // Ensure zero invented omp.* roles
     expect(collectRoles(node)).toEqual([]);
   });
 });
