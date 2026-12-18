@@ -183,13 +183,13 @@
     <div class="header">
       <p class="header-eyebrow">Flowchart · agy-omp v1.0.4</p>
       <h1>用户请求提交到 TSP 上屏主流程</h1>
-      <p class="subtitle">描述输入进入 <code>submitPromptText()</code> 后的完整决策链：零 Token 本地命令拦截、忙碌态队列/引导控制、权限审批（含 YOLO 自动放行）以及流式增量渲染闭环。</p>
+      <p class="subtitle">描述输入经 <code>submitComposer()</code> 与 <code>submitPromptText()</code> 后的完整决策链：本地面板与独立支线分流、忙碌态队列/引导、权限与 <code>agy_ask</code> 表单交互，以及流式增量渲染闭环。</p>
     </div>
 
     <div class="diagram-container">
       <svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="agy-omp-flow-title agy-omp-flow-desc">
         <title id="agy-omp-flow-title">agy-omp 核心交互流程图</title>
-        <desc id="agy-omp-flow-desc">展示从用户输入触发、内置命令分流、队列与引导调度、ACP 权限审批到 TSP 增量渲染上屏的完整决策流程。</desc>
+        <desc id="agy-omp-flow-desc">展示从用户输入触发、本地命令与独立支线分流、队列与引导调度、权限审批与 agy_ask 表单交互到 TSP 增量渲染上屏的完整决策流程。</desc>
         <defs>
           <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
             <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
@@ -266,7 +266,7 @@
 
         <rect x="680" y="440" width="52" height="16" rx="2" fill="#f5f5f5"/>
         <text x="706" y="452" fill="#4f5d75" font-size="12" font-weight="500"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">已放行</text>
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">已回应</text>
 
         <!-- Merge point -->
         <circle cx="216" cy="320" r="4" fill="#2d3142"/>
@@ -276,22 +276,22 @@
         <rect x="120" y="40" width="192" height="48" rx="20" fill="#f5f5f5"/>
         <rect x="120" y="40" width="192" height="48" rx="20" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
         <text x="216" y="60" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">用户输入或快捷键</text>
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">用户输入或快捷触发</text>
         <text x="216" y="76" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle">Enter · /cmd · @file</text>
 
-        <!-- 2. Diamond 1: Builtin command? -->
+        <!-- 2. Diamond 1: Builtin command or side turn? -->
         <polygon points="216,112 312,148 216,184 120,148" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
         <text x="216" y="152" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">内置斜杠命令？</text>
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">本地命令或支线？</text>
 
-        <!-- 3. End Oval: Local Execution / Overlay -->
+        <!-- 3. End Oval: Local Execution / Overlay / Side Turn -->
         <rect x="416" y="124" width="192" height="48" rx="20" fill="#f5f5f5"/>
         <rect x="416" y="124" width="192" height="48" rx="20" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
         <text x="512" y="144" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">本地执行 / 弹窗</text>
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">本地面板 / 独立支线</text>
         <text x="512" y="160" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">0 tokens · local</text>
+              text-anchor="middle">overlays · /btw · /tan</text>
 
         <!-- 4. Diamond 2: Busy? -->
         <polygon points="216,216 312,252 216,288 120,252" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
@@ -304,28 +304,28 @@
         <text x="512" y="248" fill="#2d3142" font-size="12" font-weight="600"
               font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">入队或即时引导</text>
         <text x="512" y="264" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">Queue / Steer</text>
+              text-anchor="middle">Queue · Steer</text>
 
         <!-- 6. Step Rect: Skill Expand & ACP Prompt -->
         <rect x="120" y="348" width="192" height="48" rx="6" fill="#f5f5f5"/>
         <rect x="120" y="348" width="192" height="48" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
         <text x="216" y="368" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">技能展开并发送 ACP</text>
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">展开并发送 ACP 请求</text>
         <text x="216" y="384" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">session/prompt</text>
+              text-anchor="middle">prompt · skill · child</text>
 
-        <!-- 7. Diamond 3: Permission needed? -->
+        <!-- 7. Diamond 3: Permission or Ask form? -->
         <polygon points="512,336 608,372 512,408 416,372" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
         <text x="512" y="376" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">需要权限审批？</text>
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">触发审批或提问？</text>
 
-        <!-- 8. Step Rect: YOLO Auto-Approve / Overlay -->
+        <!-- 8. Step Rect: Permission / Ask Form -->
         <rect x="712" y="348" width="208" height="48" rx="6" fill="#f5f5f5"/>
         <rect x="712" y="348" width="208" height="48" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
         <text x="816" y="368" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">YOLO 自动放行 / 审批</text>
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">权限审批 / Ask 表单</text>
         <text x="816" y="384" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">auto-approve · overlay</text>
+              text-anchor="middle">YOLO · overlay · agy_ask</text>
 
         <!-- 9. End Oval: Streaming Render & TSP Diff (Coral #1) -->
         <rect x="412" y="440" width="200" height="48" rx="20" fill="#f5f5f5"/>
@@ -333,7 +333,7 @@
         <text x="512" y="460" fill="#2d3142" font-size="12" font-weight="600"
               font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">流式渲染与 TSP Diff</text>
         <text x="512" y="476" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">session/update -> screen</text>
+              text-anchor="middle">update · tasks · diff</text>
 
         <!-- Legend strip -->
         <line x1="40" y1="524" x2="920" y2="524" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
@@ -371,29 +371,29 @@
         <p class="eyebrow">MAIN LOOP</p>
         <div class="card-header">
           <span class="card-dot coral"></span>
-          <h3>流式渲染闭环</h3>
+          <h3>流式渲染与任务闭环</h3>
         </div>
-        <p>收到 <code>session/update</code> 事件后，经 <code>ui/transcript</code> 与 <code>omp/</code>（Markdown 与自动图表）构建节点树，再由 <code>tsp/differ</code> 计算最小增量帧并通过 APC 序列刷新终端界面。</p>
+        <p>收到 <code>session/update</code> 后，经 <code>ui/transcript</code>、<code>ui/task-batch</code>（并行子代理任务卡）、<code>ui/media</code> 与 <code>omp/</code>（Markdown 与自动图表）构建节点树，结合 30 秒本地进度与 20 秒卡顿监控，由 <code>tsp/differ</code> 计算增量帧刷新终端，并在轮次结束写入 <code>usage.sqlite</code>。</p>
       </div>
 
       <div class="card">
         <div class="card-header">
           <span class="card-dot ink"></span>
-          <h3>零 Token 本地拦截与队列控制</h3>
+          <h3>本地分流、支线与队列控制</h3>
         </div>
         <ul>
-          <li><code>/orch</code>、<code>/mcp</code>、<code>/usage</code>、<code>/yolo</code> 等内置命令直接本地处理并打开弹窗</li>
-          <li>非内置命令展开本地 <code>SKILL.md</code> 与剪贴板附件后下发</li>
-          <li>忙碌状态下按设置或快捷键执行 <code>Queue</code> 入队或 <code>Steer</code> 即时引导</li>
+          <li><code>/review</code>、<code>/plan-review</code>、<code>/sessions</code>、<code>/agents</code>、<code>/jobs</code>、<code>/mcp</code>、<code>/usage</code> 等零 Token 本地执行并打开原生面板</li>
+          <li><code>/btw</code> 与 <code>/tan</code> 在隔离支线 ACP 会话运行（无工具权限，不阻塞主轮次）；空闲时可向子代理发起 <code>ChildTurn</code> 追问</li>
+          <li>主轮次忙碌时按设置执行 <code>Queue</code> 入队或 <code>Steer</code> 引导（权限审批或子代理追问期间强制入队）</li>
         </ul>
       </div>
 
       <div class="card">
         <div class="card-header">
           <span class="card-dot muted"></span>
-          <h3>权限审批与 YOLO 分支</h3>
+          <h3>权限审批与 agy_ask 交互</h3>
         </div>
-        <p>当上游触发 <code>session/request_permission</code> 时，若开启虚拟 YOLO 或 <code>--dangerously-skip-permissions</code> 则自动选择放行选项，否则展示内联或浮层审批等待确认。</p>
+        <p>触发 <code>session/request_permission</code> 时，若开启 YOLO（且未被关闭的终端沙盒抑制）则自动放行，否则弹出审批浮层；收到本机 <code>agy_ask</code> HTTP 表单调用时，渲染原生选择题或逐卡确认界面并回传结构化结果。</p>
       </div>
     </div>
 

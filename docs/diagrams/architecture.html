@@ -183,13 +183,13 @@
     <div class="header">
       <p class="header-eyebrow">Architecture · agy-omp v1.0.4</p>
       <h1>agy-omp 系统架构与运行边界</h1>
-      <p class="subtitle">面向 Google Antigravity 的双形态运行时架构：透明 ACP 代理（<code>agy-acp-omp</code>）与独立 TSP 富终端客户端（<code>agy-omp</code>）共用协议配置内核，并在本地持久化设置与断线恢复状态。</p>
+      <p class="subtitle">面向 Google Antigravity 的双形态运行时架构：透明 ACP 代理（<code>agy-acp-omp</code>）与独立 TSP 富终端客户端（<code>agy-omp</code>）共用协议内核；独立客户端内置本机 <code>agy_ask</code> HTTP MCP 回调，并在本地持久化配置、分支与用量历史。</p>
     </div>
 
     <div class="diagram-container">
       <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="agy-omp-architecture-title agy-omp-architecture-desc">
         <title id="agy-omp-architecture-title">agy-omp 系统架构图</title>
-        <desc id="agy-omp-architecture-desc">展示 Tern 宿主环境、agy-omp 双运行形态与共享内核、Google Antigravity 后端及本地配置恢复状态之间的进程与协议边界。</desc>
+        <desc id="agy-omp-architecture-desc">展示 Tern 宿主环境、agy-omp 双运行形态与共享内核、Google Antigravity 后端（含 agy_ask 本机回环 HTTP MCP 回调）及本地配置、SQLite 状态与会话恢复存储之间的进程与协议边界。</desc>
         <defs>
           <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
             <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
@@ -246,11 +246,15 @@
         <line x1="800" y1="296" x2="800" y2="488" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
 
         <!-- 10. Luau Plugin -> Standalone TSP Client -->
-        <path d="M 232,512 H 460 Q 468,512 468,504 V 384"
+        <path d="M 232,512 H 424 Q 432,512 432,504 V 384"
               fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
 
         <!-- 11. Local State & Config -> Luau Plugin -->
         <line x1="696" y1="536" x2="232" y2="536" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+
+        <!-- 12. Google Antigravity -> Standalone TSP Client (agy_ask loopback HTTP MCP, bridges over Connector 9) -->
+        <path d="M 1132,296 V 432 Q 1132,440 1124,440 H 808 a 8,8 0 0,0 -16,0 H 512 Q 504,440 504,432 V 384"
+              fill="none" stroke="#2e5aa8" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow-link)"/>
 
         <!-- Arrow Labels (opaque paper masks, 6-10px gap from stroke) -->
         <rect x="260" y="140" width="72" height="12" rx="2" fill="#f5f5f5"/>
@@ -273,9 +277,9 @@
         <text x="688" y="161" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle" letter-spacing="0.06em">ORCH / YOLO</text>
 
-        <rect x="616" y="356" width="84" height="12" rx="2" fill="#f5f5f5"/>
+        <rect x="612" y="356" width="92" height="12" rx="2" fill="#f5f5f5"/>
         <text x="658" y="365" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle" letter-spacing="0.06em">ACP / SKILLS</text>
+              text-anchor="middle" letter-spacing="0.06em">ACP / SESSIONS</text>
 
         <rect x="920" y="228" width="88" height="12" rx="2" fill="#f5f5f5"/>
         <text x="964" y="237" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
@@ -285,17 +289,21 @@
         <text x="964" y="289" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle" letter-spacing="0.06em">UPDATES</text>
 
-        <rect x="808" y="432" width="84" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="850" y="441" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle" letter-spacing="0.06em">SYNC / WRITE</text>
+        <rect x="808" y="344" width="92" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="854" y="353" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+              text-anchor="middle" letter-spacing="0.06em">SYNC / SQLITE</text>
 
-        <rect x="300" y="492" width="100" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="350" y="501" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+        <rect x="280" y="492" width="100" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="330" y="501" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle" letter-spacing="0.06em">SPAWN / RESUME</text>
 
         <rect x="464" y="544" width="88" height="12" rx="2" fill="#f5f5f5"/>
         <text x="508" y="553" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle" letter-spacing="0.06em">PANES/*.JSON</text>
+
+        <rect x="920" y="420" width="88" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="964" y="429" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+              text-anchor="middle" letter-spacing="0.06em">AGY_ASK HTTP</text>
 
         <!-- Nodes (opaque mask rect first, then styled rect) -->
         <!-- 1. Tern Native ACP UI (Input) -->
@@ -318,7 +326,7 @@
         <text x="140" y="352" fill="#2d3142" font-size="12" font-weight="600"
               font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">Tern 终端（PTY）</text>
         <text x="140" y="370" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">TSP APC · Kitty key</text>
+              text-anchor="middle">TSP · Kitty · OSC</text>
 
         <!-- 3. Luau Launcher & Recovery Plugin (External) -->
         <rect x="48" y="488" width="184" height="72" rx="6" fill="#f5f5f5"/>
@@ -351,7 +359,7 @@
         <text x="468" y="352" fill="#2d3142" font-size="12" font-weight="600"
               font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">独立 TSP 客户端</text>
         <text x="468" y="370" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">agy-omp · app + ui + tsp</text>
+              text-anchor="middle">agy-omp · app · ui · tsp</text>
 
         <!-- 6. Shared Protocol & Config Core (Backend) -->
         <rect x="696" y="224" width="208" height="72" rx="6" fill="#f5f5f5"/>
@@ -362,7 +370,7 @@
         <text x="800" y="264" fill="#2d3142" font-size="12" font-weight="600"
               font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">共享协议与配置内核</text>
         <text x="800" y="282" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">src/acp/* · commands/*</text>
+              text-anchor="middle">acp/* · commands/* · ask</text>
 
         <!-- 7. Google Antigravity (External) -->
         <rect x="1024" y="224" width="216" height="72" rx="6" fill="#f5f5f5"/>
@@ -382,9 +390,9 @@
         <text x="716" y="505" fill="#4f5d75" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               font-weight="500" text-anchor="middle" letter-spacing="0.08em">FS</text>
         <text x="800" y="528" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">本地配置与恢复状态</text>
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">本地状态与历史存储</text>
         <text x="800" y="546" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">settings · mcp · panes/</text>
+              text-anchor="middle">settings · sqlite · brain</text>
 
         <!-- Legend strip (outside diagram area, horizontal bottom strip) -->
         <line x1="40" y1="624" x2="1240" y2="624" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
@@ -421,7 +429,7 @@
 
         <line x1="1008" y1="666" x2="1036" y2="666" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
         <text x="1044" y="670" fill="#4f5d75" font-size="12"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif">返回 / 异步恢复</text>
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif">返回 / 回调 / 恢复</text>
       </svg>
     </div>
 
@@ -432,27 +440,27 @@
           <span class="card-dot coral"></span>
           <h3>双形态共享内核</h3>
         </div>
-        <p><code>agy-omp</code>（独立 TSP 富终端界面）与 <code>agy-acp-omp</code>（原生 ACP 透明代理）共用 <code>src/acp/*</code> 与 <code>commands/*</code>，统一同步 Orchestrator、YOLO 模式与项目级 MCP 配置。</p>
+        <p><code>agy-omp</code>（独立 TSP 富终端客户端，含子代理任务卡、<code>/btw</code> <code>/tan</code> 支线、<code>/review</code> 审阅与原生媒体预览）与 <code>agy-acp-omp</code>（原生 ACP 透明代理）共用 <code>src/acp/*</code> 与 <code>commands/*</code>，统一同步 Orchestrator、执行模式（含 YOLO 与终端沙盒）及项目级 MCP 配置。</p>
       </div>
 
       <div class="card">
         <div class="card-header">
           <span class="card-dot ink"></span>
-          <h3>协议边界与传输</h3>
+          <h3>协议边界与本机回调</h3>
         </div>
         <ul>
-          <li>上游统一以 JSON-RPC stdio 驱动 <code>agy acp --process-per-session</code></li>
-          <li>代理模式向上透传并增强可用命令、配置下拉框与权限审批</li>
-          <li>独立模式通过 Tern TSP APC 序列推送增量树 Diff，支持原生 IME 与 Kitty 按键</li>
+          <li>上游统一以 JSON-RPC stdio 驱动 <code>agy acp --process-per-session</code>（含独立支线与子代理追问会话）</li>
+          <li>独立模式内置本机回环 HTTP MCP 服务 <code>agy_ask</code>（<code>127.0.0.1</code> 随机路径），接收模型发起的选择题与表单回调</li>
+          <li>前端通过 Tern TSP APC 增量树 Diff 与 OSC 状态序列渲染原生界面、IME 与 Kitty 按键</li>
         </ul>
       </div>
 
       <div class="card">
         <div class="card-header">
           <span class="card-dot muted"></span>
-          <h3>会话恢复与范围说明</h3>
+          <h3>本地存储与会话恢复</h3>
         </div>
-        <p><code>host.luau</code> 与 <code>window.luau</code> 读取本地 <code>panes/*.json</code> 实现重启自动恢复；<code>i18n</code>、<code>diagnostics</code>、<code>updater</code> 等横切模块归入模块依赖图与源码说明。</p>
+        <p><code>host.luau</code> 与 <code>window.luau</code> 读取 <code>panes/*.json</code> 实现重启自动恢复；独立模式结合 <code>forks.sqlite</code>、<code>usage.sqlite</code> 与只读 <code>brain/*/transcript.jsonl</code> 支撑分支图、活动热力图与子代理历史回放。</p>
       </div>
     </div>
 
