@@ -26,7 +26,7 @@ import { buildActivity, extractToolExitCode, toolCancelled, toolDenied, toolFail
 import { formatDiffStat, getToolDiff } from "./diff-util.ts";
 import { isWebTool, type McpCall, mcpCall, type ReadLocation, readLocation, record } from "./tool-input.ts";
 import { argumentSummary, jsonResult, outputValue, readExcerpt, searchResults, toolErrorText, webResults } from "./tool-results.ts";
-import { replyFigures } from "./reply-figures.ts";
+import { replyFigures, writtenFigure } from "./reply-figures.ts";
 import { shellCwd, shellInput, shellOutput, shellText } from "./shell.ts";
 import type { FleetState } from "./fleet.ts";
 import { appendThread, buildFleetReceipt, buildFleetSent, type FleetIndex, fleetIndex, markFleetReferences } from "./fleet-thread.ts";
@@ -263,6 +263,7 @@ export function buildMainRegion(ctx: TranscriptContext): TspNode {
       k: "toast",
       p: {
         key: `toast-${ctx.toast.id}`,
+        role: "omp.toast.status",
         text: ctx.toast.text,
         ...(ctx.toast.sub ? { sub: ctx.toast.sub.slice(0, 120) } : {}),
         tone: ctx.toast.tone,
@@ -432,6 +433,7 @@ function buildWelcomeCard(ctx: TranscriptContext, locale: Locale): TspNode {
       k: "text",
       p: {
         key: "err",
+        role: "omp.errorBanner",
         tone: "error",
         text: ctx.connectionError,
         wrap: "word",
@@ -562,9 +564,10 @@ function buildPromptNode(
 
   if (item.isSteer) {
     children.push({
-      id: `${baseId}.steered`,
-      k: "badge",
-      p: { key: "steered", text: t(locale, "transcript.prompt.steered"), tone: "accent" },
+      id: `${baseId}.badges`, k: "row",
+      p: { key: "badges", role: "omp.user.badges", gap: "xs", justify: "end" },
+      c: [{ id: `${baseId}.steered`, k: "badge",
+        p: { key: "steered", text: t(locale, "transcript.prompt.steered"), tone: "accent" } }],
     });
   }
 
@@ -954,6 +957,23 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: F
     }
   }
 
+  if (!failed && tspStatus === "done" && !tool.pendingApproval && !tool.media?.length && ctx.supportsMdKind !== false) {
+    if (hasDiff) {
+      for (const part of tool.content) {
+        if (part.type !== "diff") continue;
+        const figure = writtenFigure(`${baseId}.figure.${bodyChildren.length}`, part.path, part.newText);
+        if (figure) bodyChildren.push(figure);
+      }
+    } else if (mapped.ompName === "write") {
+      const input = record(tool.rawInput);
+      const path = input?.TargetFile ?? input?.Path ?? input?.path ?? tool.locations[0]?.path;
+      const text = input?.CodeContent ?? input?.Content ?? input?.content;
+      if (typeof path === "string" && typeof text === "string") {
+        const figure = writtenFigure(`${baseId}.figure`, path, text);
+        if (figure) bodyChildren.push(figure);
+      }
+    }
+  }
   const hasResult = bodyChildren.length > 0;
   if (!hasResult && canPreview && (mapped.mcp || mapped.ompName === "tool")) {
     bodyChildren.push({
@@ -1359,20 +1379,8 @@ function buildTextReplyNode(
   if (promptId && !item.live) {
     actions.push({ id: `retry-turn=${promptId}`, label: t(locale, "transcript.reply.retry"), icon: "refresh" });
   }
-  if (!item.live) {
-    children.push({
-      id: `${baseId}.tools`,
-      k: "row",
-      p: { key: "tools", role: "omp.reply.tools", gap: "xs", align: "center" },
-      c: actions.map(({ id, label, icon }) => ({
-        id: `${baseId}.tools.${icon}`,
-        k: "icon",
-        p: { key: icon, name: icon, title: label, aria: label, actions: { click: id } },
-      })),
-    });
-  }
   if (!item.live && item.durationMs !== undefined) {
-    children.push(buildTurnFooter(`${baseId}.usage`, item.durationMs, item.turn, ctx, locale));
+    children.push(buildTurnFooter(`${baseId}.usage`, item.durationMs, item.turn, ctx, locale, item.id));
   }
 
   return {
@@ -1383,7 +1391,7 @@ function buildTextReplyNode(
       role: "omp.assistant",
       chatPart: "reply",
       at: item.at,
-      actions: { hold: actions },
+      actions: { menu: actions, hold: actions },
       ...(item.interrupted ? { interrupted: true } : {}),
     },
     c: children,
@@ -1423,6 +1431,7 @@ function buildAgentNoticeNode(
           k: "text",
           p: {
             spans: [{ t: item.title, s: tone }],
+            ...(item.compaction ? { role: "omp.compaction.caption" } : {}),
             key: "title",
             truncate: "end",
           },

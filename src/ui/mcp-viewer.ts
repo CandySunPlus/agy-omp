@@ -9,12 +9,14 @@ import {
 import { type Locale, t } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
 import { findSubstringHits } from "./log-viewer.ts";
+import type { McpAddWizard } from "./mcp-add-wizard.ts";
 
 export const MCP_VIEWER_PICKER_ID = "layer.mcp";
 
 export type McpScopeFilter = "all" | McpScope;
 
 export interface McpViewerState {
+  wizard?: McpAddWizard;
   query: string;
   scopeFilter: McpScopeFilter;
   selectedId: string | null;
@@ -315,6 +317,11 @@ export function buildMcpViewerOverlay(
       primary: true,
     });
   }
+  actions.push({
+    id: "mcp-add",
+    label: t(locale, "mcp.add.title"),
+    keys: ["ctrl", "a"],
+  });
   actions.push({
     id: "mcp-reload",
     label: t(locale, "mcp.action.reload"),

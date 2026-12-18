@@ -258,7 +258,7 @@ export function buildWaitingNode(trace: TurnTrace, ctx: TranscriptContext, local
   const tool = trace.runningTool();
   const label = tool ? t(locale, "turn.tool", { tool }) : t(locale, trace.events ? "turn.quiet" : "turn.initial");
   const head: TspNode = {
-    id: `${id}.head`, k: "row", p: { key: "head", gap: "xs", align: "center" }, c: [
+    id: `${id}.head`, k: "row", p: { key: "head", role: "omp.marker.request", gap: "xs", align: "center" }, c: [
       { id: `${id}.spin`, k: "spinner", p: { key: "spin", role: "omp.assistant.request.spin", style: "orbit", tone } },
       { id: `${id}.label`, k: "text", p: { key: "label", text: label, tone } },
       { id: `${id}.age`, k: "elapsed", p: { key: "age", age: gap, format: "short" } },
@@ -279,7 +279,7 @@ export function buildWaitingNode(trace: TurnTrace, ctx: TranscriptContext, local
   };
 }
 
-export function buildTurnFooter(id: string, durationMs: number, turn: TurnSummary | undefined, ctx: TranscriptContext, locale: Locale): TspNode {
+export function buildTurnFooter(id: string, durationMs: number, turn: TurnSummary | undefined, ctx: TranscriptContext, locale: Locale, answerId?: string): TspNode {
   const parts = [formatDuration(durationMs)];
   const details: string[] = [];
   if (turn) {
@@ -297,15 +297,23 @@ export function buildTurnFooter(id: string, durationMs: number, turn: TurnSummar
   }
   const text = parts.join(" · ");
   const title = details.join("\n");
-  const usage: TspNode = ctx.supportsSectionKind && title ? {
-    id, k: "section", p: { key: "usage", role: "omp.turn.usage", head: text, collapsible: true, collapsed: true },
+  const summary: TspNode = ctx.supportsSectionKind && title ? {
+    id: `${id}.summary`, k: "section", p: { key: "summary", head: text, collapsible: true, collapsed: true },
     c: [{ id: `${id}.detail`, k: "text", p: { key: "detail", text: title, tone: "muted" } }],
-  } : {
-    id, k: "row", p: { key: "usage", role: "omp.turn.usage", gap: "xs", align: "center", title },
-    c: [
-      { id: `${id}.icon`, k: "icon", p: { name: "clock", key: "icon" } },
-      { id: `${id}.text`, k: "text", p: { text, key: "text" } },
-    ],
+  } : { id: `${id}.text`, k: "text", p: { text, key: "text" } };
+  const line: TspNode[] = [];
+  if (answerId) {
+    const label = t(locale, "transcript.reply.copy");
+    line.push({
+      id: `${id}.copy`, k: "icon", p: {
+        key: "copy", name: "copy", role: "omp.turn.copy", title: label, aria: label,
+        actions: { click: `copy-answer=${answerId}` },
+      },
+    }, { id: `${id}.dot`, k: "text", p: { key: "dot", text: "·" } });
+  }
+  line.push(summary);
+  const usage: TspNode = {
+    id, k: "row", p: { key: "usage", role: "omp.turn.usage", gap: "xs", align: "center", title }, c: line,
   };
   if (!turn || turn.reason === "end_turn") return usage;
   const reason = t(locale, `turn.${turn.reason}`);

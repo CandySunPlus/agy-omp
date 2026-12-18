@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
-import { applyShellAction } from "../src/ui/shell.ts";
+import { applyShellAction, shellApprovalNotes } from "../src/ui/shell.ts";
 import { buildToolNode, type ToolBlock, type TranscriptContext } from "../src/ui/transcript.ts";
+
+test("approval highlights literal command effects without treating quoted arguments as commands", () => {
+  expect(shellApprovalNotes("echo 'rm -rf'; curl https://example.org > out", { Cwd: "/project" }, "en"))
+    .toEqual(["cwd: /project", "curl · Network access", "> · Output redirection"]);
+});
 
 const context: TranscriptContext = {
   agentName: "agy", agentVersion: "1.6", cwd: "/project", modelLabel: "model", modeLabel: "mode",

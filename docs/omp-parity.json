@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-18T15:14:33.545Z",
+  "updatedAt": "2026-12-18T15:45:03.929Z",
   "upstreams": {
     "omp": {
       "repo": "https://github.com/can1357/oh-my-pi.git",
@@ -110,6 +110,14 @@
         "src/ui/transcript.ts",
         "src/ui/turn.ts",
         "src/ui/activity.ts",
+        "src/ui/agent-hub.ts",
+        "src/ui/fleet.ts",
+        "src/ui/fleet-history.ts",
+        "src/ui/fleet-thread.ts",
+        "src/ui/tray.ts",
+        "src/ui/tape.ts",
+        "src/acp/subagents.ts",
+        "src/acp/subagent-log.ts",
         "src/ui/media.ts",
         "src/ui/shell.ts",
         "src/ui/tool-input.ts",
@@ -126,7 +134,11 @@
     {
       "area": "Composer dock, HUD, queue, todo HUD & host chips",
       "local": [
-        "src/ui/composer.ts"
+        "src/ui/composer.ts",
+        "src/ui/side-turns.ts",
+        "src/acp/side-turns.ts",
+        "src/ui/jobs.ts",
+        "src/acp/jobs.ts"
       ],
       "omp": [
         "packages/coding-agent/src/modes/interactive",
@@ -138,7 +150,24 @@
     {
       "area": "Overlays, pickers, autocomplete, usage/context & hotkeys",
       "local": [
-        "src/ui/overlays.ts"
+        "src/ui/overlays.ts",
+        "src/ui/session-browser.ts",
+        "src/acp/session-history.ts",
+        "src/ui/usage-dashboard.ts",
+        "src/usage-history.ts",
+        "src/ui/session-info.ts",
+        "src/ui/git-app.ts",
+        "src/ui/git-media.ts",
+        "src/ui/git-review.ts",
+        "src/ui/review-input.ts",
+        "src/ui/review-path.ts",
+        "src/ui/plan-review.ts",
+        "src/ui/mcp-add-wizard.ts",
+        "src/acp/mcp-add.ts",
+        "src/ui/ask.ts",
+        "src/ui/ask-state.ts",
+        "src/acp/ask.ts",
+        "src/acp/ask-form.ts"
       ],
       "omp": [
         "packages/coding-agent/src/modes/interactive",
@@ -233,6 +262,16 @@
         "src/ui/tool-results.ts"
       ],
       "reason": "Use canonical workspace files for media. ACP supplies whole-command results, not pi-shell execution journals or per-statement stdout. Show source views without replay, statement outcomes or invented timings."
+    },
+    {
+      "id": "acp-workflows",
+      "scope": [
+        "src/acp/jobs.ts",
+        "src/acp/side-turns.ts",
+        "src/acp/ask.ts",
+        "src/usage-history.ts"
+      ],
+      "reason": "Side conversations use separate ACP workers. The host observes reported job state without independent process control. Interactive questions require an opt-out local HTTP MCP endpoint. Usage history covers observed turns, not a provider-wide historical ledger."
     },
     {
       "id": "acp-backend-mapping",

@@ -124,7 +124,7 @@ describe("OMP-aligned MCP viewer overlay", () => {
     expect(items[2]?.dot).toBe("success"); // active
 
     const actionIds = (node.p?.actions as Array<{ id: string }>).map((a) => a.id);
-    expect(actionIds).toEqual(["mcp-toggle", "mcp-reload", "mcp-trust", "mcp-close"]);
+    expect(actionIds).toEqual(["mcp-toggle", "mcp-add", "mcp-reload", "mcp-trust", "mcp-close"]);
 
     const codeChild = node.c?.find((c) => c.k === "code");
     expect(codeChild?.p?.lang).toBe("json");

@@ -9,6 +9,8 @@ import { type Locale, t } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
 import { buildActionButton } from "./composer.ts";
 import { formatDiffStat } from "./diff-util.ts";
+import { gitMediaBody } from "./git-media.ts";
+import { buildGitReview, type GitReview } from "./git-review.ts";
 
 export const GIT_APP_OVERLAY_ID = "layer.git";
 export const GIT_VIEW_TABS_ID = "layer.git.viewTabs";
@@ -26,6 +28,7 @@ export type GitSidebarStyle = "path" | "tree";
 export type GitFocusArea = "sidebar" | "diff" | "summary" | "description";
 
 export interface GitAppState {
+  review?: GitReview;
   snapshot: GitSnapshot;
   selectedKey: string | null;
   currentDiff: GitFileDiff | null;
@@ -49,6 +52,7 @@ export interface GitAppState {
 }
 
 export interface GitAppCapabilities {
+  supportsMediaKind?: boolean;
   supportsTabsKind?: boolean;
   supportsButtonKind?: boolean;
   supportsButtonsKind?: boolean;
@@ -426,6 +430,7 @@ function buildDiffBody(
               { id: "h4", cells: { keys: [{ s: "key", t: "w" }], action: [{ t: "Toggle line wrap" }] } },
               { id: "h5", cells: { keys: [{ s: "key", t: "r" }], action: [{ t: "Refresh repository status & diff" }] } },
               { id: "h6", cells: { keys: [{ s: "key", t: "q / esc" }], action: [{ t: "Close Git view" }] } },
+              { id: "h7", cells: { keys: [{ s: "key", t: "v" }], action: [{ t: t(locale, "git.review.title") }] } },
             ],
           },
         },
@@ -456,6 +461,11 @@ function buildDiffBody(
         spans: [{ s: "muted", t: t(locale, "git.emptyDiff") }],
       },
     };
+  }
+
+  if (diff.isBinary || diff.previewBlocked || state.viewMode === "split" || !diff.hunks.length) {
+    const media = gitMediaBody(diff, locale, caps.supportsMediaKind);
+    if (media) return media;
   }
 
   if (diff.isBinary) {
@@ -601,6 +611,7 @@ export function buildGitAppOverlay(
   caps: GitAppCapabilities = {},
 ): TspNode {
   const locale = caps.locale ?? "en";
+  if (state.review?.active) return buildGitReview(state, state.review, locale, caps);
   const snap = state.snapshot;
   const selectedFile = findSelectedGitFile(state);
   const diff = state.currentDiff;
@@ -656,6 +667,11 @@ export function buildGitAppOverlay(
       };
 
   const toolButtons: TspNode[] = [];
+  if (selectedFile || state.review?.notes.length) toolButtons.push(buildActionButton({
+    id: "layer.git.bar.review", key: "review", label: t(locale, "git.review.title"),
+    act: "git-review", variant: "quiet", title: `${t(locale, "git.review.title")}  v`,
+    supportsButtonKind: caps.supportsButtonKind,
+  }));
   if (diff && diff.hunks.length > 0) {
     toolButtons.push({
       id: `${GIT_APP_OVERLAY_ID}.bar.hunkNav`,

@@ -1,6 +1,8 @@
 import { type Locale, t } from "../i18n/index.ts";
 import type { TspDocComment, TspEvent, TspMenuItem, TspNode } from "../tsp/types.ts";
 import { buildActionButton, wrapButtonsGroup } from "./composer.ts";
+import type { EditorState } from "../editor/state.ts";
+import { buildPlanSave } from "./plan-save.ts";
 
 export const PLAN_REVIEW_OVERLAY_ID = "layer.planReview";
 export const PLAN_DOC_ID = "layer.planReview.doc";
@@ -16,6 +18,11 @@ export interface PlanHeading {
 }
 
 export interface PlanReviewState {
+  savePath?: EditorState;
+  savedText?: string;
+  models?: { id: string; label: string }[];
+  modelIndex?: number;
+  switching?: boolean;
   title: string;
   sourceLabel: string;
   filePath?: string;
@@ -192,12 +199,12 @@ export function formatPlanReviewPrompt(
   state: PlanReviewState,
   mode: "approve" | "approve-edits" | "refine",
 ): string {
-  const isEdited = state.text !== state.initialText;
-  if (mode === "approve" && !isEdited && state.comments.length === 0) {
+  const isEdited = state.text !== state.initialText || !!state.filePath;
+  if (mode === "approve" && !isEdited) {
     return "Approved the plan. Proceed with implementing it step by step.";
   }
 
-  if (mode === "approve-edits" || (mode === "approve" && isEdited && state.comments.length === 0)) {
+  if (mode === "approve-edits" || mode === "approve") {
     return [
       "I updated the plan with the edits below. Please proceed with implementing this revised version:",
       "",
@@ -232,6 +239,7 @@ export function buildPlanReviewOverlay(
   caps: PlanReviewCapabilities = {},
 ): TspNode {
   const locale = caps.locale ?? "en";
+  if (state.savePath) return buildPlanSave(state.savePath, locale, state.statusMessage, caps.supportsButtonKind);
   const headings = parsePlanHeadings(state.text);
   const counts = countCommentsPerHeading(headings, state.comments, state.text);
   const baseLevel = headings.length > 0 ? Math.min(...headings.map((h) => h.level)) : 1;
@@ -330,17 +338,7 @@ export function buildPlanReviewOverlay(
       detail: t(locale, "planReview.menuCopyDetail"),
       icon: "copy",
     },
-    ...(state.filePath
-      ? [
-          {
-            id: "plan-save",
-            label: t(locale, "planReview.menuSave"),
-            detail: t(locale, "planReview.menuSaveDetail"),
-            icon: "file",
-            disabled: !isEdited,
-          } satisfies TspMenuItem,
-        ]
-      : []),
+    { id: "plan-save", label: t(locale, "planReview.menuSave"), detail: t(locale, "planReview.menuSaveDetail"), icon: "file" },
   ];
 
   const approveControls: TspNode[] = [];
@@ -409,20 +407,30 @@ export function buildPlanReviewOverlay(
     }
   }
 
-  const extraButtons: TspNode[] = [];
-  if (state.filePath && isEdited) {
-    extraButtons.push(
-      buildActionButton({
-        id: `${PLAN_REVIEW_OVERLAY_ID}.save`,
-        key: "save",
-        label: t(locale, "planReview.save"),
-        act: "plan-save",
-        variant: "default",
-        supportsButtonKind: caps.supportsButtonKind,
-      }),
-    );
+  if (state.models && state.models.length > 1) {
+    const label = state.models[state.modelIndex ?? -1]?.label ?? t(locale, "planReview.model");
+    const id = `${PLAN_REVIEW_OVERLAY_ID}.model`;
+    approveControls.push(caps.supportsMenuKind ? {
+      id, k: "menu", p: {
+        key: "model", role: "omp.plan.model", text: label, caret: true, title: t(locale, "planReview.model"),
+        items: state.models.map((model, index) => ({
+          id: `plan-model:${index}`, label: model.label, checked: state.modelIndex === index, radio: "model",
+        })),
+      },
+    } : buildActionButton({
+      id, key: "model", label, act: "plan-model-next", variant: "default", supportsButtonKind: caps.supportsButtonKind,
+    }));
   }
+  const extraButtons: TspNode[] = [];
   extraButtons.push(
+    buildActionButton({
+      id: `${PLAN_REVIEW_OVERLAY_ID}.save`,
+      key: "save",
+      label: t(locale, "planReview.save"),
+      act: "plan-save",
+      variant: "default",
+      supportsButtonKind: caps.supportsButtonKind,
+    }),
     buildActionButton({
       id: `${PLAN_REVIEW_OVERLAY_ID}.copy`,
       key: "copy",

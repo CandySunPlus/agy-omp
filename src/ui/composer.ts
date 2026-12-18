@@ -1,4 +1,6 @@
 import { type AgyQuotaSnapshot, formatQuotaSummarySeg, formatResetCountdown, selectActiveQuotaGroup } from "../acp/agy-usage.ts";
+import type { ShellJob } from "../acp/jobs.ts";
+import { buildJobLines } from "./jobs.ts";
 import type { SubagentView } from "../acp/subagents.ts";
 import type { AcpPermissionOption, AcpPlanEntry, AcpUsageUpdate } from "../acp/types.ts";
 import { type AttachedImage, formatImageMeta, type PastedTextChip } from "../editor/clipboard.ts";
@@ -17,6 +19,7 @@ export interface DockApprovalData {
   toolCallId: string;
   title: string;
   toolName?: string;
+  notes?: string[];
   detailCode?: { text: string; lang: string };
   detailDiff?: { hunks: DiffHunk[]; lang?: string };
   options: AcpPermissionOption[];
@@ -139,6 +142,8 @@ export interface ComposerContext {
   busy: boolean;
   connecting: boolean;
   workingLabel: string;
+  compacting?: boolean;
+  supportsProgressKind?: boolean;
   turnStartedAt: number | null;
   queuedPrompts: string[];
   hasPendingPermission: boolean;
@@ -162,6 +167,7 @@ export interface ComposerContext {
   dockApproval?: DockApprovalData | null;
   secretPaste?: SecretPastePromptData | null;
   planEntries?: AcpPlanEntry[];
+  jobs?: readonly ShellJob[];
   subagents?: readonly SubagentView[];
   fleet?: FleetState;
   supportsTray?: boolean;
@@ -195,7 +201,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       k: "col",
       p: {
         key: "hud",
-        role: "omp.hud.status",
+        role: ctx.compacting ? "omp.hud.compaction" : "omp.hud.status",
         chatPart: "working",
         grow: 1,
       },
@@ -290,6 +296,14 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     });
   }
 
+  if (ctx.compacting && ctx.supportsProgressKind && activity.length) {
+    activity[0]!.c!.push({
+      id: "dock.hud.compacting", k: "row",
+      p: { key: "compacting", role: "omp.hud.progress", align: "center", gap: "sm" },
+      c: [{ id: "dock.hud.compacting.progress", k: "progress",
+        p: { value: null, grow: 1, aria: t(locale, "common.compactingContext") } }],
+    });
+  }
   if (!activity.length && tray?.caption) activity.push(tray.caption);
   if (ctx.settings.showTodoHud !== false && ctx.planEntries?.length) {
     if (!activity.length) {
@@ -415,6 +429,9 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     });
   }
 
+  if (ctx.jobs?.length) {
+    dockChildren.push(buildJobLines(ctx.jobs, ctx.now, ctx.busy && ctx.turnStartedAt !== null, locale));
+  }
   if (tray) dockChildren.push(tray.node);
 
   // 3. Composer card (`dock.composer`, role = "omp.editor", composerPart = "composer")
@@ -448,6 +465,40 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
 
   const recipient = ctx.fleet?.sending ?? ctx.fleet?.to;
   const addressed = recipient && agents?.find(agent => agent.id === recipient);
+  const viewing = !recipient && ctx.fleet?.thread && agents?.find(agent => agent.id === ctx.fleet!.thread);
+  if (viewing && agents) {
+    const id = "dock.composer.focus";
+    const path: SubagentView[] = [];
+    for (let parent = viewing.parentId; parent;) {
+      const ancestor = agents.find(a => a.id === parent);
+      if (!ancestor || ancestor === viewing || path.includes(ancestor)) break;
+      path.unshift(ancestor);
+      parent = ancestor.parentId;
+    }
+    const link = (key: string, label: string, act: string, role: string): TspNode => {
+      const button = buildActionButton({
+        id: `${id}.${key}`, key, label, act, variant: "quiet", supportsButtonKind: ctx.supportsButtonKind,
+        ...(key === "exit" ? { keys: ["escape"] } : {}),
+      });
+      if (button.k === "button") Object.assign(button.p!, { role, size: "sm" });
+      return button;
+    };
+    const trail: TspNode[] = [
+      { id: `${id}.eye`, k: "icon", p: { name: "eye" } },
+      { id: `${id}.label`, k: "text", p: { text: t(locale, "hub.viewing"), tone: "muted" } },
+    ];
+    for (const parent of path) {
+      trail.push(link(`crumb.${parent.id}`, parent.role, `fleet.thread=${parent.id}`, "omp.composer.crumb"),
+        { id: `${id}.sep.${parent.id}`, k: "text", p: { text: "›", tone: "muted" } });
+    }
+    trail.push({
+      id: `${id}.agent`, k: "text", p: {
+        role: "omp.composer.agent", text: viewing.role, grow: 1, truncate: "end",
+        title: t(locale, "hub.open"), actions: { click: `tray.open=${viewing.id}` },
+      },
+    }, link("exit", t(locale, "tray.main"), `agent.fold=${viewing.id}`, "omp.composer.exit"));
+    composerChildren.push({ id, k: "row", p: { key: "focus", role: "omp.composer.focus", gap: "xs", align: "center", wrap: true }, c: trail });
+  }
   if (addressed) {
     const sending = ctx.fleet?.sending === addressed.id;
     const title = t(locale, sending ? "tray.sending" : "tray.address", { name: addressed.role });
@@ -994,6 +1045,10 @@ function buildDockApprovalCard(
     c: barChildren,
   });
 
+  if (approval.notes?.length) termChildren.push({
+    id: "dock.approval.notes", k: "text",
+    p: { key: "notes", role: "omp.approval.notes", text: approval.notes.map(note => `# ${note}`).join("\n"), wrap: "word" },
+  });
   if (approval.detailDiff && approval.detailDiff.hunks.length > 0) {
     termChildren.push({
       id: "dock.approval.diff",

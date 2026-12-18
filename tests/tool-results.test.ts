@@ -13,6 +13,17 @@ function render(name: string, overrides: Partial<ToolBlock>, native = true) {
   });
 }
 
+test("file figures use the completed snapshot and never interpret a failed or fence-breaking write", () => {
+  const input = { TargetFile: "/project/example.mmd", CodeContent: "flowchart LR\nA --> B" };
+  const figure = (overrides: Partial<ToolBlock>) =>
+    render("write_to_file", { kind: "edit", rawInput: input, ...overrides }).c?.find(n => n.k === "md");
+  expect(figure({})?.p?.text).toBe("```mermaid\nflowchart LR\nA --> B\n```");
+  expect(figure({ status: "failed" })).toBeUndefined();
+  expect(figure({ status: "in_progress" })).toBeUndefined();
+  expect(figure({ rawInput: { ...input, CodeContent: "a\n```\n<img src=\"external\">" } })).toBeUndefined();
+  expect(figure({ content: [{ type: "diff", path: "diagram.svg", newText: "<svg/>" }] })?.p?.text).toBe("```svg\n<svg/>\n```");
+});
+
 test("grouped search previews link interleaved hits to their actual file and line", () => {
   const node = render("grep_search", {
     rawInput: { Query: "target", SearchPath: "/project/src" },

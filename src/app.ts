@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -19,6 +19,8 @@ import {
   updateAgyCliSettings,
 } from "./acp/agy-settings.ts";
 import { type AgyQuotaSnapshot, fetchAgyUsage, formatQuotaSummarySeg } from "./acp/agy-usage.ts";
+import { UsageHistory } from "./usage-history.ts";
+import { type Activity, buildActivity, sessionUsage, usageScroll } from "./ui/usage-dashboard.ts";
 import {
   getYoloModeDescription,
   isModeConfigOption,
@@ -53,9 +55,13 @@ import {
   writePaneRecoveryState,
 } from "./acp/pane-state.ts";
 import { readAgySteps } from "./acp/agy-steps.ts";
+import { ForkLinks } from "./acp/session-history.ts";
+import { SessionBrowser } from "./ui/session-browser.ts";
 import { SubagentTracker, type SubagentView } from "./acp/subagents.ts";
 import { ChildTurn } from "./acp/followup.ts";
 import { AcpClient } from "./acp/client.ts";
+import { SideTurns, type SideKind } from "./acp/side-turns.ts";
+import { appendSideTurns, sideAction, sideCommand, sideHistoryHint } from "./ui/side-turns.ts";
 import type {
   AcpAvailableCommand,
   AcpConfigOption,
@@ -65,7 +71,6 @@ import type {
   AcpPermissionOption,
   AcpPlanEntry,
   AcpRequestPermissionParams,
-  AcpSessionInfo,
   AcpSessionModeState,
   AcpSessionUpdate,
   AcpToolCallData,
@@ -109,6 +114,8 @@ import {
 } from "./editor/clipboard.ts";
 import { captureMedia, mediaText, updateToolMedia } from "./ui/media.ts";
 import { type DetectedSecret, detectSecretsInText, redactSecretsInText } from "./editor/secrets.ts";
+import { AskServer } from "./acp/ask.ts";
+import { AskState } from "./ui/ask-state.ts";
 import { type FileEntry, fuzzyMatch, getFileIconName, scanWorkspaceFiles } from "./editor/files.ts";
 import { EditorState } from "./editor/state.ts";
 import {
@@ -170,6 +177,7 @@ import {
   type GitViewMode,
   orderedGitFiles,
 } from "./ui/git-app.ts";
+import { gitReviewEvent, gitReviewKey, openGitReview, REVIEW_INPUT } from "./ui/git-review.ts";
 import {
   createInitialLogViewerState,
   filterLogEntries,
@@ -177,6 +185,8 @@ import {
   type LogLevelFilter,
   type LogViewerState,
 } from "./ui/log-viewer.ts";
+import { ShellJobs } from "./acp/jobs.ts";
+import { jobsEvent, jobsKey } from "./ui/jobs.ts";
 import {
   createInitialMcpViewerState,
   filterMcpRecords,
@@ -184,6 +194,8 @@ import {
   type McpScopeFilter,
   type McpViewerState,
 } from "./ui/mcp-viewer.ts";
+import { McpAddWizard } from "./ui/mcp-add-wizard.ts";
+import { saveMcpDraft } from "./acp/mcp-add.ts";
 import {
   applyPlanDocComment,
   applyPlanDocUncomment,
@@ -195,6 +207,9 @@ import {
   PLAN_TOC_ID,
   type PlanReviewState,
 } from "./ui/plan-review.ts";
+import { planControlEvent, planControlKey } from "./ui/plan-controls.ts";
+import { PLAN_PATH } from "./ui/plan-save.ts";
+import { reviewPath } from "./ui/review-path.ts";
 import {
   formatSessionInfoSummary,
   type SessionInfoData,
@@ -238,7 +253,7 @@ import {
   type TranscriptItem,
   type UiSettings,
 } from "./ui/transcript.ts";
-import { applyShellAction } from "./ui/shell.ts";
+import { applyShellAction, shellApprovalNotes } from "./ui/shell.ts";
 import { safeToolOutput } from "./ui/tool-results.ts";
 import { QUIET_MS, requestReport, TurnTrace } from "./ui/turn.ts";
 import { performUpdate } from "./updater.ts";
@@ -517,16 +532,6 @@ export const AGY_OMP_SURFACE_CSS = `
   min-height: 0;
   overflow: auto;
 }
-.sf-section[data-role='omp.turn.usage'] {
-  position: static;
-  opacity: 1;
-  pointer-events: auto;
-}
-@media (hover: hover) {
-  [data-role='omp.assistant']:not(:hover):not(:focus-within) > [data-role='omp.reply.tools'] {
-    opacity: 0;
-  }
-}
 .sf-prefs .pf .pf-row.editing {
   z-index: 4;
 }
@@ -578,7 +583,7 @@ export class AgyOmpApp {
   private quotaFetchInFlight: Promise<void> | null = null;
   private quotaPollTimer: ReturnType<typeof setInterval> | null = null;
   private quotaAbortController: AbortController | null = null;
-  private sessions: AcpSessionInfo[] = [];
+  private readonly forkLinks = new ForkLinks();
   private workspaceFiles: FileEntry[] = [];
 
   // Transcript & turn state (flat items directly inside `main`)
@@ -621,7 +626,10 @@ export class AgyOmpApp {
   private pendingPermission: PendingPermission | null = null;
   private permissionArmTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSecretPaste: PendingSecretPaste | null = null;
-  private usageTab: "overview" | "groups" = "overview";
+  private usageTab: "overview" | "details" = "overview";
+  private readonly usageHistory = new UsageHistory();
+  private usageWriteFailed = false;
+  private usageActivity?: Activity;
   private logger = new DiagnosticLogger(2000);
   private mcpInventory: McpInventorySnapshot | null = null;
   private sessionStartedAt = Date.now();
@@ -736,6 +744,7 @@ export class AgyOmpApp {
         if (!this.disposed) {
           this.connecting = false;
           this.inFlightPrompts.clear();
+          this.resetSessionWork();
           this.connectionError = this.t("notice.disconnected.body", {
             code: code ?? this.t("common.unknown"),
           });
@@ -879,26 +888,27 @@ export class AgyOmpApp {
       this.setSplashStage("session");
 
       const initialMcp = this.refreshMcpInventory();
+      const servers = this.sessionServers(initialMcp);
       let sessionRes: AcpNewSessionResult;
       if (this.opts.resumeSessionId) {
         sessionRes = await this.acp.loadSession(
           this.opts.resumeSessionId,
           this.opts.cwd,
-          initialMcp.acpServers,
+          servers,
         );
         this.sessionHasTurns = true;
       } else if (this.opts.continueLatest) {
         const listed = await this.acp.listSessions(this.opts.cwd).catch(() => ({ sessions: [] }));
         const latest = listed.sessions[0];
         sessionRes = latest
-          ? await this.acp.loadSession(latest.sessionId, this.opts.cwd, initialMcp.acpServers)
-          : await this.acp.newSession(this.opts.cwd, this.opts.addDirs, initialMcp.acpServers);
+          ? await this.acp.loadSession(latest.sessionId, this.opts.cwd, servers)
+          : await this.acp.newSession(this.opts.cwd, this.opts.addDirs, servers);
         this.sessionHasTurns = Boolean(latest);
       } else {
         sessionRes = await this.acp.newSession(
           this.opts.cwd,
           this.opts.addDirs,
-          initialMcp.acpServers,
+          servers,
         );
         this.sessionHasTurns = false;
       }
@@ -933,7 +943,7 @@ export class AgyOmpApp {
         mode: initialMcp.mode,
         projectTrusted: initialMcp.projectTrusted,
         projectFiles: initialMcp.projectConfigFiles,
-        injectedServers: initialMcp.acpServers.map((s) => s.name),
+        injectedServers: servers.map((s) => s.name),
         warningCount: initialMcp.warnings.length,
       });
       this.emitMcpStartupNotices(initialMcp);
@@ -975,6 +985,8 @@ export class AgyOmpApp {
     this.disposed = true;
     this.request?.dispose();
     this.request = undefined;
+    this.resetSessionWork();
+    this.askServer.dispose();
     this.stopSubagents();
     this.clearSplashTimers();
     this.splashActive = false;
@@ -1190,14 +1202,17 @@ export class AgyOmpApp {
   }
 
   private getDesiredFocusTarget(): string | null {
+    if (this.overlay.type === "ask") return this.overlay.state.focus;
     if (this.overlay.type === "agents") return agentHubFocus(this.overlay.state);
     if (this.overlay.type === "log-viewer") {
       return LOG_VIEWER_PICKER_ID;
     }
     if (this.overlay.type === "mcp-viewer") {
-      return MCP_VIEWER_PICKER_ID;
+      return this.overlay.state.wizard ? this.overlay.state.wizard.focus : MCP_VIEWER_PICKER_ID;
     }
+    if (this.overlay.type === "plan-review" && this.overlay.state.savePath) return PLAN_PATH;
     if (this.overlay.type === "git-app") {
+      if (this.overlay.state.review?.edit) return REVIEW_INPUT;
       return this.overlay.state.editingField === "summary"
         ? GIT_SUMMARY_INPUT_ID
         : this.overlay.state.editingField === "description"
@@ -1224,6 +1239,12 @@ export class AgyOmpApp {
     });
   }
 
+  private resetSessionWork(): void {
+    this.askServer.cancelTurn();
+    this.resetSideTurns();
+    this.resetJobs();
+  }
+
   private stopSubagents(interrupted = false): void {
     if (interrupted) {
       this.subagents?.interrupt();
@@ -1248,6 +1269,7 @@ export class AgyOmpApp {
     this.finishOpenThoughts();
     this.finishOpenText();
     this.finishPlan();
+    if (this.sessionId && this.sessionId !== res.sessionId) this.resetSessionWork();
     if (this.subagents && this.subagents.parent !== res.sessionId) this.stopSubagents();
     this.sessionId = res.sessionId;
     if (res.modes !== undefined) this.modes = res.modes;
@@ -1605,6 +1627,19 @@ export class AgyOmpApp {
     return snapshot;
   }
 
+  // The interactive form endpoint is process-local, never part of project
+  // inventory, persisted MCP config, the headless proxy or child sessions.
+  private sessionServers({ acpServers }: McpInventorySnapshot) {
+    if (process.env.AGY_OMP_ASK === "0" || !this.acp.getMcpCapabilities?.().http ||
+        acpServers.some(server => server.name === "agy_ask")) return acpServers;
+    try {
+      return [...acpServers, this.askServer.start()];
+    } catch {
+      this.logger.warn("mcp", "Cannot listen for interactive forms");
+      return acpServers;
+    }
+  }
+
   private emitMcpStartupNotices(snapshot: McpInventorySnapshot): void {
     const untrusted = snapshot.warnings.find((w) => w.code === "untrusted_project");
     if (untrusted) {
@@ -1647,11 +1682,11 @@ export class AgyOmpApp {
       this.sessionHasTurns || this.items.some((it) => it.kind === "prompt" || it.kind === "reply");
 
     try {
-      const mcp = this.refreshMcpInventory();
+      const servers = this.sessionServers(this.refreshMcpInventory());
       await this.acp.closeSession(prevSessionId);
       const res = hasTurns
-        ? await this.acp.loadSession(prevSessionId, this.opts.cwd, mcp.acpServers)
-        : await this.acp.newSession(this.opts.cwd, this.opts.addDirs, mcp.acpServers);
+        ? await this.acp.loadSession(prevSessionId, this.opts.cwd, servers)
+        : await this.acp.newSession(this.opts.cwd, this.opts.addDirs, servers);
       this.applySessionState(res);
       this.sessionHasTurns = hasTurns;
       this.syncPaneRecoveryState();
@@ -2005,6 +2040,9 @@ export class AgyOmpApp {
       }
 
       case "compaction_update": {
+        if (update.status !== "in_progress" && this.workingState.kind === "key" && this.workingState.key === "common.compactingContext") {
+          this.workingState = { kind: "key", key: "common.working" };
+        }
         if (update.status === "in_progress") {
           this.workingState = { kind: "key", key: "common.compactingContext" };
         } else if (update.status === "completed") {
@@ -2100,6 +2138,9 @@ export class AgyOmpApp {
     }
 
     updateToolMedia(tool, data.content, this.opts.cwd, this.tsp);
+    if ("sessionUpdate" in data && !this.loadingSessionId && !this.childTurn) {
+      this.jobs.observe(tool, now, this.busy);
+    }
     if (tool.status === "in_progress" || tool.status === "pending") {
       this.workingState = tool.title
         ? { kind: "raw", text: tool.title }
@@ -2107,6 +2148,26 @@ export class AgyOmpApp {
     }
     this.request?.track(tool);
     return tool;
+  }
+
+  private askState?: AskState;
+  private readonly askServer = new AskServer(form => {
+    this.askState = form ? new AskState(form, this.nextId("ask")) : undefined;
+    this.syncAskOverlay();
+    if (!this.disposed) this.syncFocus();
+  });
+
+  private syncAskOverlay(): void {
+    const active = !this.pendingPermission && !this.pendingSecretPaste && !this.splashActive
+      ? this.askState : undefined;
+    if (this.overlay.type === "ask" && this.overlay.state !== active) this.overlay = { type: "none" };
+    if (active && this.overlay.type === "none") this.overlay = { type: "ask", state: active };
+  }
+
+  private handleAskInput(state: AskState, input: KeyEvent | TspEvent): void {
+    const result = "ev" in input ? state.event(input) : state.key(input);
+    if (result === null || result) this.askServer.answer(state.form, result);
+    else this.scheduleRender();
   }
 
   private handlePermissionRequest(
@@ -2126,7 +2187,7 @@ export class AgyOmpApp {
         },
       };
     }
-    if (this.overlay.type === "agents" || this.overlay.type === "tape") this.overlay = { type: "none" };
+    if (this.overlay.type === "agents" || this.overlay.type === "tape" || this.overlay.type === "jobs") this.overlay = { type: "none" };
     this.logger.info("perm", `Permission requested: ${params.toolCall.title}`, {
       toolCallId: params.toolCall.toolCallId,
     });
@@ -2192,6 +2253,7 @@ export class AgyOmpApp {
         resolve,
       };
       this.pendingPermission = perm;
+      this.syncAskOverlay();
       this.permissionArmTimer = setTimeout(() => {
         this.permissionArmTimer = null;
         if (this.pendingPermission === perm && !this.disposed) {
@@ -2596,6 +2658,36 @@ export class AgyOmpApp {
 
     const pastedTexts = pruneUnusedPastes(raw, [...this.pastedTexts]);
     const expanded = expandPasteTokens(raw, pastedTexts);
+    const side = /^\/(btw|tan)(?:\s+([\s\S]*))?$/i.exec(expanded);
+    const focused = this.sideTurns?.focused;
+    if (!this.fleet.to && (side || focused)) {
+      if (images.length) {
+        this.showToast("warning", this.t("side.textOnly"));
+        return;
+      }
+      if (!this.sessionId) {
+        this.showToast("warning", this.t("notice.notConnected.title"));
+        return;
+      }
+      if (!side && focused) {
+        const thread = this.sideTurns?.threads.get(focused);
+        if (!thread || !this.sideTurns?.reply(thread, expanded, this.sessionId)) {
+          this.showToast("warning", this.t("side.busy"));
+          return;
+        }
+      }
+      this.editor.clear();
+      this.pastedTexts = [];
+      this.completionDismissedAtText = null;
+      this.completionSelectedId = null;
+      if (side) {
+        const kind = side[1].toLowerCase() === "tan" ? "tan" : "btw";
+        this.recordCommandUsage(kind);
+        this.handleSideCommand(kind, side[2]?.trim() ?? "");
+      }
+      this.scheduleRender();
+      return;
+    }
     const to = this.fleet.to;
     const target = to ? this.subagents?.all.find(a => a.id === to) : undefined;
     if (to && (!target || !fleetAddressable(this.fleet, target) || this.busy || !this.sessionId ||
@@ -2739,6 +2831,8 @@ export class AgyOmpApp {
         const rest = parts.slice(1).join(" ").trim();
         if (!sub) {
           this.openMcpViewer();
+        } else if (sub === "add") {
+          this.openMcpViewer("", rest);
         } else if (sub === "list" || sub === "status") {
           this.openMcpViewer(rest);
         } else if (sub === "reload") {
@@ -2850,6 +2944,7 @@ export class AgyOmpApp {
         this.activePlanItem = null;
         this.latestPlanEntries = [];
         this.toolsByCallId.clear();
+        this.resetSessionWork();
         this.stopSubagents();
         this.pendingSteps.clear();
         this.compactionSummaries.clear();
@@ -2876,13 +2971,26 @@ export class AgyOmpApp {
         this.openAgents();
         return true;
 
+      case "btw":
+      case "tan":
+        this.handleSideCommand(cmd, arg);
+        return true;
+
       case "hub":
         this.openTape();
+        return true;
+
+      case "jobs":
+        this.openJobs();
         return true;
 
       case "logs":
       case "log":
         this.openLogViewer();
+        return true;
+
+      case "review":
+        this.openGitApp(true);
         return true;
 
       case "git":
@@ -2979,10 +3087,15 @@ export class AgyOmpApp {
   }
 
   private finishTurn(trace: TurnTrace): void {
+    this.askServer.cancelTurn();
     const now = Date.now();
     const durationMs = Math.max(0, now - trace.startedAt);
     const pct = this.usage && this.usage.size > 0 ? Math.round(100 * this.usage.used / this.usage.size) : undefined;
     const turn = trace.finish(now, this.turnCancelled, pct);
+    if (this.settings.showUsage) {
+      if (!this.usageHistory.record(now, turn.model, turn.usage)) this.usageWriteFailed = true;
+      if (this.overlay.type === "usage") this.loadUsageActivity(now);
+    }
     this.request = undefined;
     this.turnCancelled = turn.reason === "cancelled";
     this.finishOpenThoughts();
@@ -3043,6 +3156,7 @@ export class AgyOmpApp {
       this.turnCancelled = false;
       this.workingState = { kind: "key", key: "common.working" };
       this.request = new TurnTrace(this.getModelLabel(), Date.now(), promptItemId, () => this.scheduleRender());
+      this.askServer.beginTurn();
       this.streamChars = 0;
       this.streamStartedAt = null;
       this.tokensPerSec = 0;
@@ -3172,10 +3286,10 @@ export class AgyOmpApp {
       }
       const answer = await turn.run(this.opts.cwd, blocks, () => {
         started = true;
-        this.items.push({
-          kind: "sent", id: this.nextId("sent"), at: Date.now(), agent,
-          text: [shown, ...images.map(img => img.name)].filter(Boolean).join("\n"),
-        });
+        const at = Date.now();
+        const text = [shown, ...images.map(img => img.name)].filter(Boolean).join("\n");
+        this.subagents?.recordFollowUp(agent, text, at);
+        this.items.push({ kind: "sent", id: this.nextId("sent"), at, agent, text });
         this.subagents?.wake();
         this.scheduleRender();
       });
@@ -3211,6 +3325,7 @@ export class AgyOmpApp {
     if (this.busy && this.sessionId) {
       this.turnCancelled = true;
       this.workingState = { kind: "key", key: "common.stopping" };
+      this.askServer.cancelTurn();
       if (this.queuedPrompts.length > 0) {
         const withdrawn = this.queuedPrompts.splice(0);
         const count = this.restoreQueuedEntriesToEditor(withdrawn);
@@ -3241,8 +3356,8 @@ export class AgyOmpApp {
       if (prevId) {
         await this.acp.closeSession(prevId);
       }
-      const mcp = this.refreshMcpInventory();
-      const res = await this.acp.newSession(this.opts.cwd, this.opts.addDirs, mcp.acpServers);
+      const servers = this.sessionServers(this.refreshMcpInventory());
+      const res = await this.acp.newSession(this.opts.cwd, this.opts.addDirs, servers);
       this.applySessionState(res);
       this.sessionHasTurns = false;
       this.syncPaneRecoveryState();
@@ -3304,8 +3419,14 @@ export class AgyOmpApp {
       prevModelId || (this.settings.syncAgySettings !== false ? this.savedAgyModel : undefined);
     const targetMode = this.settings.defaultMode ?? this.getCurrentModeId();
     try {
-      const mcp = this.refreshMcpInventory();
-      const res = await this.acp.forkSession(this.sessionId, this.opts.cwd, mcp.acpServers);
+      const servers = this.sessionServers(this.refreshMcpInventory());
+      const parentId = this.sessionId;
+      const res = await this.acp.forkSession(parentId, this.opts.cwd, servers);
+      try {
+        this.forkLinks.save(res.sessionId, parentId);
+      } catch {
+        this.showToast("warning", this.t("picker.sessions.linkError"));
+      }
       this.applySessionState(res);
       this.sessionHasTurns = true;
       this.syncPaneRecoveryState();
@@ -3340,6 +3461,7 @@ export class AgyOmpApp {
     this.activePlanItem = null;
     this.latestPlanEntries = [];
     this.toolsByCallId.clear();
+    this.resetSessionWork();
     this.stopSubagents();
     this.pendingSteps.clear();
     this.compactionSummaries.clear();
@@ -3348,9 +3470,9 @@ export class AgyOmpApp {
     this.scheduleRender();
 
     try {
-      const mcp = this.refreshMcpInventory();
+      const servers = this.sessionServers(this.refreshMcpInventory());
       this.loadingSessionId = sessionId;
-      const res = await this.acp.loadSession(sessionId, this.opts.cwd, mcp.acpServers);
+      const res = await this.acp.loadSession(sessionId, this.opts.cwd, servers);
       this.applySessionState(res);
       this.sessionHasTurns = true;
       this.syncPaneRecoveryState();
@@ -3853,7 +3975,7 @@ export class AgyOmpApp {
     );
     const customActions: Array<Record<string, unknown>> = [
       { id: "use", keys: ["enter"], label: this.t("picker.action.resume"), primary: true },
-      ...(canDelete ? [{ id: "delete", label: this.t("common.delete"), danger: true }] : []),
+      ...(canDelete ? [{ id: "delete", keys: ["delete"], label: this.t("common.delete"), danger: true }] : []),
       { end: true, id: "close", keys: ["esc"], label: this.t("common.close") },
     ];
 
@@ -3880,11 +4002,16 @@ export class AgyOmpApp {
     this.syncFocus();
     this.scheduleRender();
 
-    try {
-      const res = await this.acp.listSessions(allFolders ? undefined : this.opts.cwd);
-      this.sessions = res.sessions ?? [];
-      pickerState.loading = false;
-      pickerState.items = this.sessions.map((s) => ({
+    const browser = new SessionBrowser(
+      pickerState, locale,
+      () => !this.disposed && this.overlay.type === "picker" && this.overlay.state === pickerState,
+      () => this.scheduleRender(),
+      () => this.tsp.hasFeature("window"),
+    );
+    pickerState.browser = browser;
+    await browser.load(
+      cursor => this.acp.listSessions(allFolders ? undefined : this.opts.cwd, cursor),
+      s => ({
         id: s.sessionId,
         label: s.title || s.sessionId,
         detail: allFolders && s.cwd ? s.cwd : undefined,
@@ -3894,14 +4021,44 @@ export class AgyOmpApp {
         ...(s.sessionId === this.sessionId
           ? { badges: [{ text: this.t("common.current"), tone: "accent" }] }
           : {}),
-      }));
-      pickerState.selectedId = pickerState.items[0]?.id ?? null;
-    } catch (err) {
-      pickerState.loading = false;
-      pickerState.error =
-        err instanceof Error ? err.message : this.t("picker.sessions.listError");
-    }
+      }),
+      this.forkLinks,
+    );
+  }
+
+  private confirmSessionDelete(state: ModalPickerState): void {
+    if (!state.selectedId || state.confirm || !state.customActions?.some(a => a.id === "delete")) return;
+    const target = state.items.find(it => it.id === state.selectedId);
+    if (!target) return;
+    state.confirm = {
+      text: this.t("picker.sessions.confirmDelete", { label: target.label }),
+      act: "confirm-delete",
+      label: this.t("common.delete"),
+    };
     this.scheduleRender();
+  }
+
+  private async deletePickedSession(state: ModalPickerState): Promise<void> {
+    if (state.confirm?.act !== "confirm-delete" || !state.selectedId) return;
+    const id = state.selectedId;
+    state.confirm = undefined;
+    this.scheduleRender();
+    try {
+      await this.acp.deleteSession(id);
+    } catch (err) {
+      this.addNotice("error", this.t("notice.deleteSessionFailed"), String(err));
+      this.scheduleRender();
+      return;
+    }
+    try {
+      this.forkLinks.remove(id);
+    } catch {
+      this.showToast("warning", this.t("picker.sessions.linkError"));
+    }
+    this.showToast("info", this.t("toast.sessionDeleted"));
+    if (!this.disposed && this.overlay.type === "picker" && this.overlay.state === state) {
+      await this.openResumePicker(Boolean(state.allFolders));
+    }
   }
 
   private openConfigPicker(initialPage?: PrefsPageId): void {
@@ -3918,13 +4075,22 @@ export class AgyOmpApp {
     this.scheduleRender();
   }
 
+  private loadUsageActivity(now: number): void {
+    this.usageActivity = this.settings.showUsage
+      ? buildActivity(this.usageHistory.read(now), now, this.getLocale(), this.tsp.hasKind("chart"), this.usageWriteFailed)
+      : undefined;
+  }
+
   private buildUsagePanelData(): UsagePanelData {
+    const session = sessionUsage(this.items, this.settings.showUsage);
     return {
       snapshot: this.quota,
       loading: this.quotaLoading,
       activeModelLabel: this.getModelLabel(),
       sessionUsage: this.usage,
-      turnCount: this.items.filter((it) => it.kind === "prompt").length,
+      turnCount: session.turnCount,
+      session: this.settings.showUsage ? session : undefined,
+      activity: this.usageActivity,
       tab: this.usageTab,
       supportsTabsKind: this.tsp?.hasKind?.("tabs") ?? false,
       supportsChartKind: this.tsp?.hasKind?.("chart") ?? false,
@@ -3950,7 +4116,16 @@ export class AgyOmpApp {
     return [...seen];
   }
 
+  private selectUsageTab(tab: "overview" | "details"): void {
+    this.usageTab = tab;
+    this.overlay = { type: "usage", data: this.buildUsagePanelData() };
+    this.tsp.scroll("layer.usage", "start");
+    this.scheduleRender();
+  }
+
   private openUsagePanel(forceRefresh = true): void {
+    if (this.overlay.type !== "usage") this.usageTab = "overview";
+    this.loadUsageActivity(Date.now());
     this.overlay = { type: "usage", data: this.buildUsagePanelData() };
     this.syncFocus();
     this.scheduleRender();
@@ -4180,7 +4355,9 @@ export class AgyOmpApp {
   }
 
   private openContextPanel(): void {
+    const session = sessionUsage(this.items, this.settings.showUsage);
     const data: ContextPanelData = {
+      session,
       sessionId: this.sessionId,
       cwd: this.opts.cwd,
       agentVersion: this.agentVersion,
@@ -4191,7 +4368,7 @@ export class AgyOmpApp {
       isOrchestrator: this.isOrchestratorActive(),
       orchestratorSummary: `${this.orchestratorConfig.planner} → ${this.orchestratorConfig.executor}`,
       usage: this.usage,
-      turnCount: this.items.filter((it) => it.kind === "prompt").length,
+      turnCount: session.turnCount,
       skillCount: this.commands.getSkills().length,
       toolCount: this.toolsByCallId.size,
       touchedFiles: this.collectTouchedFiles(),
@@ -4207,7 +4384,10 @@ export class AgyOmpApp {
   }
 
   private openSessionInfoPanel(): void {
+    const session = sessionUsage(this.items, this.settings.showUsage);
     const data: SessionInfoData = {
+      session,
+      locale: this.getLocale(),
       sessionId: this.sessionId,
       cwd: this.opts.cwd,
       agentName: this.agentName,
@@ -4219,7 +4399,7 @@ export class AgyOmpApp {
       orchestratorSummary: `${this.orchestratorConfig.planner} → ${this.orchestratorConfig.executor}`,
       startedAt: this.sessionStartedAt,
       now: Date.now(),
-      turnCount: this.items.filter((it) => it.kind === "prompt").length,
+      turnCount: session.turnCount,
       promptCount: this.items.filter((it) => it.kind === "prompt").length,
       replyCount: this.items.filter((it) => it.kind === "reply").length,
       thoughtCount: this.items.filter((it) => it.kind === "thought").length,
@@ -4251,10 +4431,10 @@ export class AgyOmpApp {
     let filePath: string | undefined;
 
     if (trimmed) {
-      const candidate = resolve(this.opts.cwd, trimmed);
+      const candidate = reviewPath(this.opts.cwd, trimmed);
       try {
-        if (!existsSync(candidate) || !statSync(candidate).isFile()) {
-          this.addNotice("warning", this.t("planReview.noPlanTitle"), candidate);
+        if (!candidate || !/\.(?:md|markdown|txt)$/i.test(candidate) || !existsSync(candidate) || !statSync(candidate).isFile()) {
+          this.addNotice("warning", this.t("planReview.noPlanTitle"), trimmed);
           this.scheduleRender();
           return;
         }
@@ -4308,26 +4488,49 @@ export class AgyOmpApp {
       ...(filePath ? { filePath } : {}),
       fallbackTitle: this.t("planReview.defaultHead"),
     });
+    const model = this.getModelConfigOption();
+    state.models = model?.type === "select"
+      ? flattenConfigOptions(model.options).map(o => ({ id: o.value, label: o.name }))
+      : this.legacyModels?.availableModels.map(m => ({ id: m.modelId, label: m.name }));
+    const currentModel = this.getCurrentModelId();
+    state.modelIndex = state.models?.findIndex(m => m.id === currentModel);
     this.logger.info("plan", "Opened plan review", { source: sourceLabel });
     this.overlay = { type: "plan-review", state };
     this.syncFocus();
     this.scheduleRender();
   }
 
-  private submitPlanReview(
-    state: PlanReviewState,
-    mode: "approve" | "approve-edits" | "refine",
-  ): void {
-    const prompt = formatPlanReviewPrompt(state, mode);
-    this.logger.info("plan", "Submitted plan review", {
-      mode,
-      comments: state.comments.length,
-      edited: state.text !== state.initialText,
-    });
+  private appendReviewDraft(text: string): void {
+    this.editor.setText(this.editor.text ? `${this.editor.text}\n\n${text}` : text);
     this.overlay = { type: "none" };
     this.syncFocus();
     this.scheduleRender();
-    void this.submitPromptText(prompt);
+  }
+
+  private async draftPlanReview(state: PlanReviewState, mode: "approve" | "refine"): Promise<void> {
+    if (this.pendingPermission || this.pendingSecretPaste || state.switching) return;
+    const target = state.models?.[state.modelIndex ?? -1]?.id;
+    if (target && target !== this.getCurrentModelId()) {
+      const session = this.sessionId;
+      if (!session || this.busy) {
+        state.statusMessage = this.t("planReview.modelBusy");
+        this.scheduleRender();
+        return;
+      }
+      state.switching = true;
+      try {
+        await this.selectModel(target, false);
+      } catch (err) {
+        state.statusMessage = `${this.t("notice.switchModelFailed")}: ${String(err)}`;
+        this.scheduleRender();
+        return;
+      } finally {
+        state.switching = false;
+      }
+      if (this.sessionId !== session || this.overlay.type !== "plan-review" || this.overlay.state !== state ||
+          this.pendingPermission || this.pendingSecretPaste) return;
+    }
+    this.appendReviewDraft(formatPlanReviewPrompt(state, mode));
   }
 
   private openAgents(id?: string, activity = false): void {
@@ -4335,6 +4538,74 @@ export class AgyOmpApp {
     if (activity) state.tab = "activity";
     this.fleet.peek = undefined;
     this.overlay = { type: "agents", state };
+    this.syncFocus();
+  }
+
+  private sideTurns?: SideTurns;
+
+  private resetSideTurns(): void {
+    this.sideTurns?.reset();
+  }
+
+  private handleSideCommand(kind: SideKind, arg: string): void {
+    if (!this.sessionId || this.connectionError) {
+      this.showToast("warning", this.t("notice.notConnected.title"));
+      return;
+    }
+    const sides = this.sideTurns ??= new SideTurns({
+      binary: this.opts.agyBinary, cwd: this.opts.cwd, sandbox: this.opts.sandbox,
+    }, () => this.scheduleRender());
+    const op = sideCommand(arg);
+    if (op.action === "history") {
+      const hasHistory = Array.from(sides.threads.values()).some(thread => thread.kind === kind);
+      if (!hasHistory) this.showToast("info", sideHistoryHint(this.getLocale(), kind));
+      else {
+        sides.history = kind;
+        this.tsp.scroll("main", "end");
+      }
+    } else if (op.action === "exit") {
+      sides.focused = undefined;
+      sides.history = undefined;
+    } else if (op.action === "start" && op.text) {
+      sides.start(kind, op.text, this.sessionId);
+    } else if ("id" in op) {
+      const thread = sides.threads.get(op.id);
+      if (!thread || thread.kind !== kind) {
+        this.showToast("warning", this.t("side.missing"));
+        return;
+      }
+      const last = thread.turns.at(-1)!;
+      const focus = op.action === "focus" || (op.action === "reply" && !op.text);
+      if ((focus || op.action === "draft") && (this.editor.text || this.attachedImages.length || this.pastedTexts.length || this.fleet.to)) {
+        this.showToast("warning", this.t("turn.draftBusy"));
+        return;
+      }
+      sides.history = undefined;
+      if (focus) {
+        sides.focused = thread.id;
+        thread.folded = false;
+        this.tsp.scroll("main", "end");
+      } else if (op.action === "open" || op.action === "hide") {
+        thread.folded = op.action === "hide";
+        if (thread.folded && sides.focused === thread.id) sides.focused = undefined;
+      } else if (op.action === "cancel") {
+        sides.cancel(thread);
+      } else if (op.action === "retry" || op.action === "reply") {
+        if (!sides.reply(thread, op.text ?? last.question, this.sessionId)) this.showToast("warning", this.t("side.busy"));
+      } else if (last.status === "running") {
+        this.showToast("warning", this.t("side.busy"));
+      } else if (op.action === "copy" && last.answer) {
+        this.tsp.copyToClipboard(last.answer);
+        this.showToast("success", this.t("toast.copiedMessage"));
+      } else if (op.action === "draft" || op.action === "main") {
+        // Prefix untrusted output so it can never execute a local slash command.
+        const text = this.t("side.handoff", { tag: `${kind} #${thread.id}` }) + "\n" +
+          last.question + (last.answer ? `\n\n${last.answer}` : "");
+        sides.focused = undefined;
+        if (op.action === "draft") this.editor.setText(text);
+        else void this.submitPromptText(text, [], undefined, "queue");
+      }
+    }
     this.syncFocus();
   }
 
@@ -4431,6 +4702,35 @@ export class AgyOmpApp {
     this.syncFocus();
   }
 
+  private readonly jobs = new ShellJobs(() => this.scheduleRender());
+
+  private resetJobs(): void {
+    this.jobs.reset();
+    if (this.overlay.type === "jobs") {
+      this.overlay = { type: "none" };
+      this.syncFocus();
+    }
+  }
+
+  private openJobs(id?: string): void {
+    if (this.pendingPermission || this.pendingSecretPaste || (id && !this.jobs.get(id))) return;
+    this.overlay = {
+      type: "jobs",
+      state: {
+        jobs: this.jobs, selected: id ?? this.jobs.list()[0]?.id,
+        kv: this.tsp.hasKind("kv"), ansi: this.tsp.hasKind("ansi"), code: this.tsp.hasKind("code"),
+      },
+    };
+    this.syncFocus();
+  }
+
+  private applyJobsAction(action: "close" | "select" | undefined): void {
+    if (action === "close") {
+      this.overlay = { type: "none" };
+      this.syncFocus();
+    } else if (action === "select") this.scheduleRender();
+  }
+
   private openLogViewer(): void {
     const entries = [...this.logger.getEntries()];
     this.overlay = {
@@ -4442,13 +4742,51 @@ export class AgyOmpApp {
     this.scheduleRender();
   }
 
-  private openMcpViewer(initialQuery = ""): void {
+  private openMcpViewer(initialQuery = "", addName?: string): void {
     const snapshot = this.refreshMcpInventory();
-    this.overlay = {
-      type: "mcp-viewer",
-      state: createInitialMcpViewerState(snapshot, initialQuery),
-      snapshot,
-    };
+    const state = createInitialMcpViewerState(snapshot, initialQuery);
+    this.overlay = { type: "mcp-viewer", state, snapshot };
+    if (addName !== undefined) this.startMcpAdd(state, addName);
+    else {
+      this.syncFocus();
+      this.scheduleRender();
+    }
+  }
+
+  private startMcpAdd(state: McpViewerState, name = ""): void {
+    if (this.opts.disableProjectMcp) {
+      state.statusMessage = this.t("mcp.add.discoveryOff");
+    } else {
+      state.wizard = new McpAddWizard(this.acp.getMcpCapabilities?.()?.http !== false, name);
+    }
+    this.syncFocus();
+    this.scheduleRender();
+  }
+
+  private updateMcpAdd(result: "cancel" | "save" | undefined): void {
+    if (this.overlay.type !== "mcp-viewer") return;
+    const state = this.overlay.state;
+    const wizard = state.wizard;
+    if (!wizard) return;
+    if (result === "cancel") state.wizard = undefined;
+    if (result === "save") {
+      const fresh = this.refreshMcpInventory();
+      if (fresh.projectRoot !== this.overlay.snapshot.projectRoot) {
+        wizard.error = "mcp.add.changed";
+      } else {
+        this.overlay.snapshot = fresh;
+        wizard.error = saveMcpDraft(wizard.draft, fresh);
+      }
+      if (!wizard.error) {
+        const snap = this.refreshMcpInventory();
+        this.overlay.snapshot = snap;
+        state.wizard = undefined;
+        state.query = "";
+        state.scopeFilter = "project";
+        state.selectedId = snap.servers.find(s => s.scope === "project" && s.name === wizard.draft.name.trim())?.id ?? null;
+        state.statusMessage = this.t(snap.mode === "trusted" && !snap.projectTrusted ? "mcp.add.savedUntrusted" : "mcp.add.saved");
+      }
+    }
     this.syncFocus();
     this.scheduleRender();
   }
@@ -4573,13 +4911,13 @@ export class AgyOmpApp {
     this.scheduleRender();
   }
 
-  private openGitApp(): void {
+  private openGitApp(review = false): void {
     const snapshot = getGitSnapshot(this.opts.cwd);
     const first = orderedGitFiles(snapshot)[0];
     const defaultViewMode: GitViewMode = this.settings.gitViewMode ?? "split";
     const diff =
       snapshot.isRepo && first
-        ? getGitFileDiff(snapshot.root, first, { includeFileContent: defaultViewMode === "file" })
+        ? getGitFileDiff(snapshot.root, first, { cwd: this.opts.cwd, includeFileContent: defaultViewMode === "file" })
         : null;
     this.logger.info("git", "Opened Git app", {
       isRepo: snapshot.isRepo,
@@ -4587,16 +4925,15 @@ export class AgyOmpApp {
       staged: snapshot.staged.length,
       unstaged: snapshot.unstaged.length,
     });
-    this.overlay = {
-      type: "git-app",
-      state: createInitialGitAppState(snapshot, diff, defaultViewMode),
-    };
+    const state = createInitialGitAppState(snapshot, diff, defaultViewMode);
+    if (review) openGitReview(state);
+    this.overlay = { type: "git-app", state };
     this.syncFocus();
     this.scheduleRender();
   }
 
   private refreshGitAppState(state: GitAppState, preserveSelection = true): void {
-    const snapshot = getGitSnapshot(state.snapshot.isRepo ? state.snapshot.root : this.opts.cwd);
+    const snapshot = getGitSnapshot(this.opts.cwd);
     state.snapshot = snapshot;
     state.confirmDiscardKey = null;
     const files = orderedGitFiles(snapshot);
@@ -4615,6 +4952,7 @@ export class AgyOmpApp {
     state.currentDiff =
       snapshot.isRepo && selected
         ? getGitFileDiff(snapshot.root, selected, {
+            cwd: this.opts.cwd,
             ignoreWhitespace: state.ignoreWhitespace,
             includeFileContent: state.viewMode === "file",
           })
@@ -4812,6 +5150,7 @@ export class AgyOmpApp {
   }
 
   private buildPickerPreview(state: ModalPickerState): TspNode[] | undefined {
+    state.browser?.syncQuery();
     const selId = state.selectedId;
     if (!selId) return undefined;
 
@@ -4936,9 +5275,11 @@ export class AgyOmpApp {
     }
 
     if (state.kind === "sessions") {
-      const sess = this.sessions.find((s) => s.sessionId === selId);
-      if (!sess) return undefined;
+      const browser = state.browser;
+      const sess = browser?.sessions.get(selId);
+      if (!browser || !sess) return undefined;
       const kvItems: Array<{ k: string; v: string }> = [
+        ...browser.preview(selId),
         { k: this.t("picker.pv.title"), v: sess.title || this.t("picker.sessions.untitled") },
         { k: this.t("picker.pv.sessionId"), v: sess.sessionId },
         ...(sess.cwd ? [{ k: this.t("picker.pv.workspace"), v: sess.cwd }] : []),
@@ -5270,6 +5611,24 @@ export class AgyOmpApp {
 
   private handlePaste(text: string): void {
     if (this.pendingSecretPaste) return;
+    const reviewInput = this.overlay.type === "git-app" ? this.overlay.state.review?.edit?.input
+      : this.overlay.type === "plan-review" ? this.overlay.state.savePath : undefined;
+    if (reviewInput && !this.pendingPermission) {
+      reviewInput.insert(text.replace(/[\r\n]+/g, " "));
+      this.scheduleRender();
+      return;
+    }
+    if (this.overlay.type === "ask") {
+      this.handleAskInput(this.overlay.state, { name: "paste", text, ctrl: false, alt: false, shift: false, meta: false });
+      return;
+    }
+    if (this.overlay.type === "mcp-viewer" && this.overlay.state.wizard) {
+      if (!this.pendingPermission) {
+        this.overlay.state.wizard.paste(text);
+        this.scheduleRender();
+      }
+      return;
+    }
     if (this.overlay.type === "agents") {
       this.handleKey({ name: "paste", text: text.replace(/[\r\n]+/g, " "), ctrl: false, alt: false, shift: false, meta: false });
       return;
@@ -5329,6 +5688,18 @@ export class AgyOmpApp {
       const action = agentHubKey(selection, this.subagents?.all ?? [], key);
       if (action) this.handleFleetAction(action);
       else this.scheduleRender();
+      return;
+    }
+    if (this.overlay.type === "ask" && !this.pendingPermission && !this.pendingSecretPaste) {
+      const state = this.overlay.state;
+      if ((key.ctrl || key.alt) && key.name === "v" && state.editor) {
+        const target = state.editor;
+        void readClipboardText().then(text => {
+          if (text && this.overlay.type === "ask" && this.overlay.state === state && state.editor === target) {
+            this.handlePaste(text);
+          }
+        });
+      } else this.handleAskInput(state, key);
       return;
     }
     // Ctrl+C: cancel secret paste / permission / overlay / turn / clear draft / exit on double Ctrl+C
@@ -5434,16 +5805,20 @@ export class AgyOmpApp {
 
     // 1b2. Quota & Usage Overlay keys
     if (this.overlay.type === "usage") {
-      if (key.name === "escape") {
+      if (key.ctrl || key.alt || key.meta) return;
+      if (key.name === "escape" || key.name === "q") {
+        if (this.usageTab === "details") return this.selectUsageTab("overview");
         this.overlay = { type: "none" };
         this.syncFocus();
         this.scheduleRender();
       } else if (key.name === "tab") {
-        this.usageTab = this.usageTab === "overview" ? "groups" : "overview";
-        this.overlay = { type: "usage", data: this.buildUsagePanelData() };
-        this.scheduleRender();
-      } else if (key.name === "r" && !key.ctrl && !key.alt && !key.meta) {
-        void this.refreshQuota(true);
+        this.selectUsageTab(this.usageTab === "overview" ? "details" : "overview");
+      } else if ((key.name === "enter" || key.name === "d") && this.usageTab === "overview") {
+        this.selectUsageTab("details");
+      } else if (key.name === "r") {
+        this.openUsagePanel(true);
+      } else if (Object.hasOwn(usageScroll, key.name)) {
+        this.tsp.scroll("layer.usage", usageScroll[key.name]!);
       }
       return;
     }
@@ -5465,13 +5840,18 @@ export class AgyOmpApp {
     }
 
     // 1b5. Interactive Plan Review overlay keys
-    if (this.overlay.type === "plan-review") {
+    if (this.overlay.type === "plan-review" && !this.pendingPermission) {
       this.handlePlanReviewKey(this.overlay.state, key);
       return;
     }
 
     if (this.overlay.type === "tape") {
       if (key.name === "escape") this.handleFleetAction("fleet.tape=off");
+      return;
+    }
+
+    if (this.overlay.type === "jobs" && !this.pendingPermission && !this.pendingSecretPaste) {
+      this.applyJobsAction(jobsKey(this.overlay.state, key.name));
       return;
     }
 
@@ -5488,7 +5868,7 @@ export class AgyOmpApp {
     }
 
     // 1b7. Interactive Git app keys
-    if (this.overlay.type === "git-app") {
+    if (this.overlay.type === "git-app" && !this.pendingPermission) {
       this.handleGitAppKey(this.overlay.state, key);
       return;
     }
@@ -5672,6 +6052,12 @@ export class AgyOmpApp {
       } else {
         this.openAgents();
       }
+      return;
+    }
+    if (key.name === "escape" && this.sideTurns && (this.sideTurns.history || this.sideTurns.focused) && !this.fleet.to) {
+      if (this.sideTurns.history) this.sideTurns.history = undefined;
+      else this.sideTurns.focused = undefined;
+      this.syncFocus();
       return;
     }
     if (key.name === "escape" && (this.fleet.to || this.fleet.peek || this.fleet.thread)) {
@@ -6139,8 +6525,20 @@ export class AgyOmpApp {
   }
 
   private handleModalPickerKey(state: ModalPickerState, key: KeyEvent): void {
+    if (state.browser) {
+      state.browser.syncQuery();
+      if (state.confirm && key.name !== "escape" && key.name !== "enter") return;
+      if (!state.confirm && state.browser.move(key)) {
+        this.scheduleRender();
+        return;
+      }
+      if (key.name === "delete") {
+        this.confirmSessionDelete(state);
+        return;
+      }
+    }
     const scopedItems = filterPickerItems(state);
-    const matched = fuzzyMatch(
+    const matched = state.browser ? [] : fuzzyMatch(
       scopedItems,
       state.query,
       (it) => `${it.label} ${it.detail ?? ""}`,
@@ -6235,19 +6633,8 @@ export class AgyOmpApp {
     }
 
     if (key.name === "enter") {
-      if (state.confirm && state.kind === "sessions" && state.selectedId) {
-        const delId = state.selectedId;
-        state.confirm = undefined;
-        void this.acp
-          .deleteSession(delId)
-          .then(() => {
-            this.showToast("info", this.t("toast.sessionDeleted"));
-            return this.openResumePicker(Boolean(state.allFolders));
-          })
-          .catch((err) => {
-            this.addNotice("error", this.t("notice.deleteSessionFailed"), String(err));
-            this.scheduleRender();
-          });
+      if (state.confirm && state.kind === "sessions") {
+        void this.deletePickedSession(state);
         return;
       }
       const targetId = state.selectedId ?? matched[0]?.item.id;
@@ -6395,6 +6782,11 @@ export class AgyOmpApp {
       return;
     }
 
+    if (this.overlay.type === "ask" && !this.pendingPermission && !this.pendingSecretPaste) {
+      this.handleAskInput(this.overlay.state, ev);
+      return;
+    }
+
     // 1. Native editing events on the composer draft
     if (
       ev.ev === "focus" &&
@@ -6441,6 +6833,8 @@ export class AgyOmpApp {
       }
       return;
     }
+
+    if (ev.ev === "send" && (ev.id === PLAN_PATH || ev.id === REVIEW_INPUT)) return;
 
     // 2. Native `send` event (from Agents widget, Carly, or Send selection to agent)
     if (ev.ev === "send" && typeof ev.text === "string") {
@@ -6538,6 +6932,22 @@ export class AgyOmpApp {
     // 4. Modal picker pointer events
     if (this.overlay.type === "picker" && ev.id === pickerNodeId(this.overlay.state.kind)) {
       const state = this.overlay.state;
+      if (state.browser) {
+        const browser = state.browser;
+        browser.syncQuery();
+        if (state.confirm && !(ev.ev === "action" && ["cancel", "confirm-delete", "close", "escape"].includes(ev.act ?? ""))) return;
+        if (ev.ev === "range" && typeof ev.from === "number" && typeof ev.to === "number") {
+          browser.range(ev.from, ev.to);
+          this.scheduleRender();
+          return;
+        }
+        if ((ev.ev === "select" || ev.ev === "activate") && (!ev.item || !browser.select(ev.item))) return;
+        if (ev.ev === "action" && ev.act === "family") {
+          browser.toggleGraph();
+          this.scheduleRender();
+          return;
+        }
+      }
       if (ev.ev === "select" && typeof ev.item === "string") {
         state.selectedId = ev.item;
         if (state.kind === "skills") {
@@ -6572,29 +6982,10 @@ export class AgyOmpApp {
             }
             this.scheduleRender();
           }
-        } else if (ev.act === "delete" && state.kind === "sessions" && state.selectedId) {
-          const target = state.items.find((it) => it.id === state.selectedId);
-          state.confirm = {
-            text: this.t("picker.sessions.confirmDelete", {
-              label: target?.label ?? state.selectedId,
-            }),
-            act: "confirm-delete",
-            label: this.t("common.delete"),
-          };
-          this.scheduleRender();
-        } else if (ev.act === "confirm-delete" && state.kind === "sessions" && state.selectedId) {
-          const delId = state.selectedId;
-          state.confirm = undefined;
-          void this.acp
-            .deleteSession(delId)
-            .then(() => {
-              this.showToast("info", this.t("toast.sessionDeleted"));
-              return this.openResumePicker(Boolean(state.allFolders));
-            })
-            .catch((err) => {
-              this.addNotice("error", this.t("notice.deleteSessionFailed"), String(err));
-              this.scheduleRender();
-            });
+        } else if (ev.act === "delete" && state.kind === "sessions") {
+          this.confirmSessionDelete(state);
+        } else if (ev.act === "confirm-delete" && state.kind === "sessions") {
+          void this.deletePickedSession(state);
         } else if (ev.act === "cancel" && state.confirm) {
           state.confirm = undefined;
           this.scheduleRender();
@@ -6609,21 +7000,19 @@ export class AgyOmpApp {
       return;
     }
 
-    // 4b. Usage dashboard tabs (`Overview` / `Buckets`)
+    // 4b. Usage dashboard tabs
     if (
       this.overlay.type === "usage" &&
       ev.id === "layer.usage.body.tabs" &&
       (ev.ev === "select" || ev.ev === "activate") &&
-      (ev.item === "overview" || ev.item === "groups")
+      (ev.item === "overview" || ev.item === "details")
     ) {
-      this.usageTab = ev.item;
-      this.overlay = { type: "usage", data: this.buildUsagePanelData() };
-      this.scheduleRender();
+      this.selectUsageTab(ev.item);
       return;
     }
 
     // 4b2. Plan Review events (`doc` edits/comments, TOC, menu, actions)
-    if (this.overlay.type === "plan-review") {
+    if (this.overlay.type === "plan-review" && !this.pendingPermission && !this.pendingSecretPaste) {
       if (this.handlePlanReviewEvent(this.overlay.state, ev)) {
         return;
       }
@@ -6638,6 +7027,17 @@ export class AgyOmpApp {
         const action = agentHubEvent(this.overlay.state, this.subagents?.all ?? [], ev);
         if (action) this.handleFleetAction(action);
         else this.scheduleRender();
+        return;
+      }
+    }
+
+    if (!this.pendingPermission && !this.pendingSecretPaste) {
+      if (this.overlay.type === "jobs") {
+        this.applyJobsAction(jobsEvent(this.overlay.state, ev));
+        return;
+      }
+      if (this.overlay.type === "none" && ev.ev === "action" && (ev.act === "jobs.open" || ev.act?.startsWith("jobs.open="))) {
+        this.openJobs(ev.act === "jobs.open" ? (typeof ev.value === "string" ? ev.value : undefined) : ev.act.slice(10));
         return;
       }
     }
@@ -6657,7 +7057,7 @@ export class AgyOmpApp {
     }
 
     // 4b4. Git app events (`tabs`, `list`, `input`/`editor` native edit, git-* actions)
-    if (this.overlay.type === "git-app") {
+    if (this.overlay.type === "git-app" && !this.pendingPermission && !this.pendingSecretPaste) {
       if (this.handleGitAppEvent(this.overlay.state, ev)) {
         return;
       }
@@ -6827,6 +7227,15 @@ export class AgyOmpApp {
 
     // 6. Generic button / chip / message actions
     if (ev.ev === "action") {
+      if (ev.act?.startsWith("btw.") || ev.act?.startsWith("tan.")) {
+        const side = sideAction(ev.act, ev.value);
+        if (side && !this.pendingPermission && !this.pendingSecretPaste && this.overlay.type === "none" &&
+          this.sideTurns?.threads.get(side.id)?.kind === side.kind &&
+          (side.arg !== "exit" || this.sideTurns.focused === side.id)) {
+          this.handleSideCommand(side.kind, side.arg);
+        }
+        return;
+      }
       if (ev.act === "shell-viz" && typeof ev.value === "string") {
         const id = ev.id?.match(/^main\.tool:(.+)\.run\.input$/)?.[1];
         const tool = id && this.toolsByCallId.get(id);
@@ -7103,7 +7512,10 @@ export class AgyOmpApp {
           this.openLogViewer();
           break;
         case "refresh-usage":
-          void this.refreshQuota(true);
+          if (this.overlay.type === "usage") this.openUsagePanel(true);
+          break;
+        case "toggle-usage":
+          if (this.overlay.type === "usage") this.selectUsageTab(this.usageTab === "overview" ? "details" : "overview");
           break;
         case "open-help":
           this.overlay = { type: "help" };
@@ -7151,6 +7563,19 @@ export class AgyOmpApp {
   }
 
   private handlePlanReviewKey(state: PlanReviewState, key: KeyEvent): void {
+    if (state.switching || this.pendingPermission || this.pendingSecretPaste) return;
+    if (state.savePath && (key.ctrl || key.alt) && key.name === "v") {
+      const input = state.savePath;
+      void readClipboardText().then(text => {
+        if (text && this.overlay.type === "plan-review" && this.overlay.state.savePath === input) this.handlePaste(text);
+      });
+      return;
+    }
+    const act = planControlKey(state, key);
+    if (act) {
+      this.handlePlanReviewEvent(state, { ev: "action", act });
+      return;
+    }
     if (state.editing) {
       return;
     }
@@ -7183,6 +7608,14 @@ export class AgyOmpApp {
   }
 
   private handlePlanReviewEvent(state: PlanReviewState, ev: TspEvent): boolean {
+    if (state.switching || this.pendingPermission || this.pendingSecretPaste) return true;
+    const handled = planControlEvent(state, ev, this.opts.cwd, this.getLocale());
+    if (handled) {
+      if (handled === "saved") this.showToast("success", this.t("toast.savedPlan", { path: state.sourceLabel }));
+      this.syncFocus();
+      this.scheduleRender();
+      return true;
+    }
     if (ev.id === PLAN_DOC_ID) {
       if (ev.ev === "change" && typeof ev.text === "string") {
         state.text = ev.text;
@@ -7235,11 +7668,11 @@ export class AgyOmpApp {
 
     if (ev.ev === "action") {
       if (ev.act === "plan-approve") {
-        this.submitPlanReview(state, "approve");
+        void this.draftPlanReview(state, "approve");
         return true;
       }
       if (ev.act === "plan-refine") {
-        this.submitPlanReview(state, "refine");
+        void this.draftPlanReview(state, "refine");
         return true;
       }
       if (ev.act === "plan-copy") {
@@ -7247,21 +7680,6 @@ export class AgyOmpApp {
         this.tsp.copyToClipboard(state.text);
         this.showToast("success", this.t("toast.copiedPlan"));
         this.scheduleRender();
-        return true;
-      }
-      if (ev.act === "plan-save") {
-        state.approveMenuOpen = false;
-        if (state.filePath) {
-          try {
-            writeFileSync(state.filePath, state.text, "utf8");
-            state.initialText = state.text;
-            state.dirtySaved = true;
-            this.showToast("success", this.t("toast.savedPlan", { path: state.sourceLabel }));
-          } catch (err) {
-            state.statusMessage = err instanceof Error ? err.message : String(err);
-          }
-          this.scheduleRender();
-        }
         return true;
       }
       if (ev.act === "plan-close") {
@@ -7477,6 +7895,20 @@ export class AgyOmpApp {
     snapshot: McpInventorySnapshot,
     key: KeyEvent,
   ): void {
+    const wizard = state.wizard;
+    if (wizard) {
+      if ((key.ctrl || key.alt) && key.name === "v") {
+        const step = wizard.step;
+        void readClipboardText().then(text => {
+          if (text && this.overlay.type === "mcp-viewer" && this.overlay.state.wizard === wizard && wizard.step === step) this.handlePaste(text);
+        });
+      } else this.updateMcpAdd(wizard.key(key, snapshot));
+      return;
+    }
+    if (key.ctrl && key.name === "a") {
+      this.startMcpAdd(state);
+      return;
+    }
     if (key.name === "escape") {
       this.overlay = { type: "none" };
       this.syncFocus();
@@ -7557,6 +7989,14 @@ export class AgyOmpApp {
     snapshot: McpInventorySnapshot,
     ev: TspEvent,
   ): boolean {
+    if (this.pendingPermission || this.pendingSecretPaste) return false;
+    if (state.wizard) {
+      if (ev.id?.startsWith("layer.mcp.add") || ev.act?.startsWith("mcp-add-")) {
+        this.updateMcpAdd(state.wizard.event(ev, snapshot));
+        return true;
+      }
+      return ev.id === MCP_VIEWER_PICKER_ID;
+    }
     if (ev.id !== MCP_VIEWER_PICKER_ID) return false;
     if (ev.ev === "select" && typeof ev.item === "string") {
       state.selectedId = ev.item;
@@ -7588,6 +8028,10 @@ export class AgyOmpApp {
           state.scopeFilter = ev.value as McpScopeFilter;
           this.scheduleRender();
         }
+        return true;
+      }
+      if (ev.act === "mcp-add") {
+        this.startMcpAdd(state);
         return true;
       }
       if (ev.act === "mcp-toggle") {
@@ -7660,6 +8104,25 @@ export class AgyOmpApp {
   }
 
   private handleGitAppKey(state: GitAppState, key: KeyEvent): void {
+    if (state.review?.active) {
+      if (this.pendingPermission || this.pendingSecretPaste) return;
+      if (state.review.edit && (key.ctrl || key.alt) && key.name === "v") {
+        const edit = state.review.edit;
+        void readClipboardText().then(text => {
+          if (text && this.overlay.type === "git-app" && this.overlay.state.review?.edit === edit) this.handlePaste(text);
+        });
+        return;
+      }
+      const draft = gitReviewKey(state, key, this.opts.cwd, this.getLocale());
+      if (draft) this.appendReviewDraft(draft);
+      else this.syncFocus();
+      return;
+    }
+    if (!state.editingField && (key.text ?? key.name) === "v" && !key.ctrl && !key.alt && !key.meta) {
+      openGitReview(state);
+      this.syncFocus();
+      return;
+    }
     if (state.editingField) {
       if (key.name === "escape") {
         state.editingField = null;
@@ -7763,6 +8226,7 @@ export class AgyOmpApp {
       state.selectedKey = buildGitFileKey(next.area, next.path);
       state.currentDiff = state.snapshot.isRepo
         ? getGitFileDiff(state.snapshot.root, next, {
+            cwd: this.opts.cwd,
             ignoreWhitespace: state.ignoreWhitespace,
             includeFileContent: state.viewMode === "file",
           })
@@ -7790,6 +8254,7 @@ export class AgyOmpApp {
       const sel = findSelectedGitFile(state);
       if (nextMode === "file" && sel && state.snapshot.isRepo && state.currentDiff?.fileContent === undefined) {
         state.currentDiff = getGitFileDiff(state.snapshot.root, sel, {
+          cwd: this.opts.cwd,
           ignoreWhitespace: state.ignoreWhitespace,
           includeFileContent: true,
         });
@@ -7829,6 +8294,18 @@ export class AgyOmpApp {
   }
 
   private handleGitAppEvent(state: GitAppState, ev: TspEvent): boolean {
+    if (state.review?.active) {
+      if (this.pendingPermission || this.pendingSecretPaste) return true;
+      const draft = gitReviewEvent(state, ev, this.opts.cwd, this.getLocale());
+      if (draft) this.appendReviewDraft(draft);
+      else this.syncFocus();
+      return true;
+    }
+    if (ev.ev === "action" && ev.act === "git-review") {
+      openGitReview(state);
+      this.syncFocus();
+      return true;
+    }
     if (
       ev.ev === "edit" &&
       (ev.id === GIT_SUMMARY_INPUT_ID || ev.id === GIT_DESC_EDITOR_ID) &&
@@ -7854,6 +8331,7 @@ export class AgyOmpApp {
       const sel = findSelectedGitFile(state);
       if (ev.item === "file" && sel && state.snapshot.isRepo && state.currentDiff?.fileContent === undefined) {
         state.currentDiff = getGitFileDiff(state.snapshot.root, sel, {
+          cwd: this.opts.cwd,
           ignoreWhitespace: state.ignoreWhitespace,
           includeFileContent: true,
         });
@@ -7892,6 +8370,7 @@ export class AgyOmpApp {
         const sel = findSelectedGitFile(state);
         if (sel && state.snapshot.isRepo) {
           state.currentDiff = getGitFileDiff(state.snapshot.root, sel, {
+            cwd: this.opts.cwd,
             ignoreWhitespace: state.ignoreWhitespace,
             includeFileContent: state.viewMode === "file",
           });
@@ -8312,6 +8791,7 @@ export class AgyOmpApp {
   private buildRegions() {
     const now = Date.now();
     const locale = this.getLocale();
+    this.syncAskOverlay();
     if (this.overlay.type === "paste-preview") {
       const previewPasteNum = this.overlay.data.paste.n;
       const livePaste = this.pastedTexts.find((p) => p.n === previewPasteNum);
@@ -8376,6 +8856,7 @@ export class AgyOmpApp {
         toolCallId: this.pendingPermission.toolCallId,
         title: this.pendingPermission.overlay.title,
         toolName: inferToolIconName(tool),
+        notes: this.pendingPermission.overlay.notes,
         detailCode: this.pendingPermission.overlay.detailCode,
         detailDiff: this.pendingPermission.overlay.detailDiff,
         options: this.pendingPermission.options,
@@ -8440,6 +8921,8 @@ export class AgyOmpApp {
       busy: this.busy,
       connecting: this.connecting,
       workingLabel: this.getWorkingLabel(),
+      compacting: this.workingState.kind === "key" && this.workingState.key === "common.compactingContext",
+      supportsProgressKind: this.tsp.hasKind("progress"),
       turnStartedAt: this.request?.startedAt ?? null,
       queuedPrompts: this.queuedPrompts.map((q) => {
         const imgNote = q.images?.length
@@ -8483,10 +8966,18 @@ export class AgyOmpApp {
       subagents,
       fleet: this.fleet,
       supportsTray: this.fleet.canTape,
+      jobs: this.tsp.hasFeature("jobs") ? this.jobs.live : undefined,
       settings: this.settings,
       locale,
       now,
     });
+
+    if (this.sideTurns?.threads.size) {
+      appendSideTurns(main, dock, this.sideTurns, {
+        locale, now, supportsButtonKind, supportsMdKind: this.tsp.hasKind("md"),
+        supportsElapsed: this.tsp.hasKind("elapsed"),
+      });
+    }
 
     const modalPermission =
       this.pendingPermission && this.settings.permissionStyle === "modal"
@@ -8506,6 +8997,7 @@ export class AgyOmpApp {
       supportsButtonKind,
       supportsButtonsKind,
       supportsDocKind: this.tsp?.hasKind?.("doc") ?? false,
+      supportsMediaKind: this.tspHelloReceived && this.tsp.hasKind("media"),
       supportsMenuKind: this.tsp?.hasKind?.("menu") ?? false,
       supportsTabsKind: this.tsp?.hasKind?.("tabs") ?? false,
       locale,
@@ -8572,6 +9064,7 @@ function buildPermissionDataFromToolCall(
       return {
         toolCallId: tc.toolCallId,
         title: tc.title || tool.title || t(locale, "approval.editFile", { path: diffPart.path }),
+        notes: [diffPart.path],
         detailDiff: { hunks: res.hunks, lang: guessLangFromPath(diffPart.path) },
         options,
       };
@@ -8590,6 +9083,7 @@ function buildPermissionDataFromToolCall(
     return {
       toolCallId: tc.toolCallId,
       title: tc.title || tool.title || t(locale, "approval.runCommand"),
+      notes: shellApprovalNotes(cmd, input, locale),
       detailCode: { text: cmd, lang: "bash" },
       options,
     };

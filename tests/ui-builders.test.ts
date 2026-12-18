@@ -32,7 +32,7 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       modelLabel: "Test", modeLabel: "Default", effortLabel: null,
       connecting: false, connectionError: null, now: 10, settings: SETTINGS,
       items: [reply], autoGraph,
-    }).c![1]!.c!.filter(n => n.p?.role !== "omp.reply.tools");
+    }).c![1]!.c!;
     const streaming = render();
     expect(streaming[1]?.p?.text).toStartWith("```svg\n<svg");
     expect(streaming[2]?.p?.stream).toBe(true);

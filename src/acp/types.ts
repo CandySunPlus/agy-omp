@@ -137,6 +137,7 @@ export interface AcpNewSessionResult {
 
 export interface AcpSessionInfo {
   sessionId: string;
+  parentSessionId?: string | null;
   cwd: string;
   title?: string | null;
   updatedAt?: string | null;

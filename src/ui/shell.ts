@@ -152,6 +152,25 @@ function shellRows(script: string, prefs: typeof defaults, raw: boolean): Row[] 
   return rows;
 }
 
+// These are hints about literal commands, never a basis for auto-approval.
+// Always show the original shell source, including text the lexer cannot parse.
+export function shellApprovalNotes(command: string, input: Record<string, unknown>, locale: Locale): string[] {
+  const cwd = input.Cwd ?? input.cwd ?? input.WorkingDirectory ?? input.working_directory;
+  const notes = typeof cwd === "string" && cwd ? [`cwd: ${shellText(cwd)}`] : [];
+  if (command.length > 24000) return notes;
+  const seen = new Set<string>();
+  for (const row of shellRows(command, defaults, false)) {
+    for (const { kind, why } of row.effects) {
+      if (seen.has(kind)) continue;
+      seen.add(kind);
+      const label = kind === "network" ? "approval.network" : kind === "destructive" ? "approval.removal"
+        : kind === "privilege" ? "approval.privilege" : kind === "write" ? "approval.redirect" : "approval.background";
+      notes.push(`${why} · ${t(locale, label)}`);
+    }
+  }
+  return notes;
+}
+
 // The same command is redrawn on clock ticks and output updates. Only its status changes.
 const frames = new WeakMap<ToolBlock, {
   command: string; preferences: typeof defaults; rows: Row[]; original: Row[];

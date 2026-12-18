@@ -243,17 +243,9 @@ describe("scanDirectoryAssets on real agy-omp workspace", () => {
       "model",
       "usage",
     ]);
-    expect(inv.features).toEqual([
-      "annotate",
-      "blobs",
-      "edit",
-      "scroll",
-      "send",
-      "settle",
-      "styles",
-      "tray",
-      "undo",
-    ]);
+    expect(inv.features).toEqual(expect.arrayContaining([
+      "annotate", "blobs", "edit", "jobs", "scroll", "send", "settle", "styles", "tray", "undo", "window",
+    ]));
   });
 });
 

@@ -21,6 +21,7 @@ interface SessionMeta extends Record<string, unknown> {
 export function newSessionGuidance(
   capabilities: AcpInitializeResult["agentCapabilities"],
   meta?: SessionMeta,
+  interactiveForms = false,
 ): { _meta?: SessionMeta } {
   if (
     capabilities?._meta?.antigravity?.systemPrompt?.append !== true ||
@@ -32,6 +33,9 @@ export function newSessionGuidance(
   if (typeof prompt !== "object" || Array.isArray(prompt)) return {};
   const prior = prompt.append ?? "";
   if (typeof prior !== "string" || prior.includes(guidance)) return {};
-  const append = prior ? `${prior}\n\n${guidance}` : guidance;
+  const base = prior ? `${prior}\n\n${guidance}` : guidance;
+  const append = interactiveForms
+    ? `${base}\n- For a consequential choice only the user can make, use the agy_ask MCP tool ask with {html: "<form>…</form>"}. Use labelled inputs, fieldset/legend, select, textarea or a booldeck of cards. Never ask for secrets. Respect cancellation.`
+    : base;
   return { _meta: { ...meta, antigravity: { ...agy, systemPrompt: { ...prompt, append } } } };
 }

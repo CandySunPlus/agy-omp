@@ -22,6 +22,8 @@ export interface SubagentView {
   typeName?: string;
   requests?: number;
   events?: readonly SubagentEvent[];
+  earlierTools?: readonly SubagentEvent[];
+  followUps?: { at: number; text: string }[];
   role: string;
   model?: string;
   prompt?: string;
@@ -235,6 +237,13 @@ export class SubagentTracker {
     return this.history;
   }
 
+  recordFollowUp(view: SubagentView, text: string, at: number): void {
+    const prompt = display(text);
+    if (!this.disposed && this.entries.get(view.id)?.view === view && prompt) {
+      (view.followUps ??= []).push({ at, text: prompt });
+    }
+  }
+
   // Only the explicit child prompt's public ACP response belongs here. Keep
   // it distinct from send_message, which alone updates the parent receipt.
   recordAnswer(view: SubagentView, text: string, at: number): void {
@@ -245,7 +254,6 @@ export class SubagentTracker {
     if (!answer || answer === child.reports?.at(-1)?.text) return;
     const answers = child.answers ??= [];
     answers.push({ kind: "message", at, text: answer });
-    if (answers.length > 64) answers.shift();
     this.publishEvents(view, child);
     this.onChange?.();
   }
@@ -300,7 +308,6 @@ export class SubagentTracker {
       const reports = child.reports ??= [];
       reports.push({ kind: "result", at, text });
       reports.sort((a, b) => a.at - b.at);
-      if (reports.length > 64) reports.shift();
       child.reportsChanged = true;
     }
     inbox.modified = incomplete ? undefined : modified;

@@ -220,10 +220,9 @@ describe("plan-review view", () => {
       (item): item is Extract<TspMenuItem, { id: string }> =>
         typeof item !== "string" && "id" in item && item.id === "plan-save",
     );
-    expect(saveItem?.disabled).toBe(true);
-
-    // Without edits, save extra button is hidden; after editing, save button appears and menu item unlocks
-    expect(findNode(nativeTree, (n) => n.id === `${PLAN_REVIEW_OVERLAY_ID}.save`)).toBeUndefined();
+    expect(saveItem).toBeDefined();
+    expect(saveItem?.disabled).not.toBe(true);
+    expect(findNode(nativeTree, (n) => n.id === `${PLAN_REVIEW_OVERLAY_ID}.save`)).toBeDefined();
     state.text = `${SAMPLE_PLAN}\nExtra line`;
 
     const degradedTree = buildPlanReviewOverlay(state, {

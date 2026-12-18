@@ -20,7 +20,8 @@ const labels = {
 const tones = { running: "pending", queued: "muted", done: "success", failed: "error", stopped: "warning" };
 
 type Agents = readonly SubagentView[];
-interface ChildPage { id: string; selected?: string }
+interface ChildPage { id: string; selected?: string; search: EditorState; conversation?: boolean }
+const PAGE_SIZE = 24;
 export interface AgentHubState {
   tab: "agents" | "activity";
   tree: boolean;
@@ -40,7 +41,7 @@ export function createAgentHub(agents: Agents, id?: string): AgentHubState {
   const child = id && agents.some(a => a.id === id) ? id : undefined;
   return {
     tab: "agents", tree: false, status: "all", kind: "all", range: "all", follow: true,
-    agent: child, pages: child ? [{ id: child }] : [], editing: false,
+    agent: child, pages: child ? [{ id: child, search: new EditorState() }] : [], editing: false,
     search: { agents: new EditorState(), activity: new EditorState() },
   };
 }
@@ -88,7 +89,8 @@ function entries(agent: SubagentView, transcript: boolean, limit = Infinity): Ro
   const prefix = `${agent.id}:`;
   if (transcript && agent.prompt) rows.push({ id: prefix + "prompt", agent,
     entry: { kind: "assignment", text: agent.prompt, at: agent.startedAt } });
-  const events = agent.events ?? [];
+  let events = agent.events ?? [];
+  if (transcript && agent.earlierTools?.length) events = [...agent.earlierTools, ...events].sort((a, b) => a.at - b.at);
   let hasReport = false;
   let ordinal = 0;
   const start = Math.max(0, events.length - limit);
@@ -99,6 +101,12 @@ function entries(agent: SubagentView, transcript: boolean, limit = Infinity): Ro
     if (i !== start) ordinal = events[i - 1].at === entry.at ? ordinal + 1 : 0;
     if (entry.text === agent.result && (entry.kind === "result" || entry.kind === "error")) hasReport = true;
     rows.push({ id: `${prefix}${entry.at}:${ordinal}`, agent, entry });
+  }
+  if (transcript && agent.followUps?.length) {
+    agent.followUps.forEach((followUp, i) => rows.push({
+      id: `${prefix}follow:${i}`, agent, entry: { kind: "assignment", ...followUp },
+    }));
+    rows.sort((a, b) => (a.entry!.at ?? 0) - (b.entry!.at ?? 0));
   }
   if (transcript && !events.length) {
     const legacy = agent.timeline?.split("\n") ?? agent.activities;
@@ -144,9 +152,11 @@ function selection(state: AgentHubState, agents: Agents) {
   const page = state.pages.at(-1);
   if (page) {
     const agent = agents.find(a => a.id === page.id);
-    const rows = agent ? entries(agent, true) : [];
+    const all = agent ? entries(agent, true) : [];
+    const query = page.search.text.trim().toLowerCase();
+    const rows = query ? all.filter(row => row.entry!.text.toLowerCase().includes(query)) : all;
     const latest = rows.at(-1);
-    for (const child of agents) if (child.parentId === page.id) rows.push({ id: `child:${child.id}`, agent: child });
+    if (!query) for (const child of agents) if (child.parentId === page.id) rows.push({ id: `child:${child.id}`, agent: child });
     const selected = rows.find(r => r.id === page.selected) ?? latest ?? rows[0];
     // A child row is a navigation target; the page's actions always belong
     // to its owner, even when it has no activity and the child is selected.
@@ -176,12 +186,17 @@ function select(state: AgentHubState, row: Row) {
 
 function openPage(state: AgentHubState, agent: SubagentView, selected?: string) {
   state.editing = false;
-  state.pages.push({ id: agent.id, selected });
+  state.pages.push({ id: agent.id, selected, search: new EditorState() });
 }
 
 function back(state: AgentHubState): string | undefined {
-  if (state.pages.pop()) return;
-  const editor = state.search[state.tab];
+  const page = state.pages.at(-1);
+  const editor = page?.search ?? state.search[state.tab];
+  if (page && !state.editing && !editor.text) {
+    if (page.conversation) page.conversation = false;
+    else state.pages.pop();
+    return;
+  }
   if (state.editing || editor.text) {
     state.editing = false;
     editor.clear();
@@ -204,7 +219,7 @@ export function agentHubEvent(state: AgentHubState, agents: Agents, ev: TspEvent
     return;
   }
   if (ev.id && ev.id !== agentHubFocus(state)) return;
-  const editor = state.search[state.tab];
+  const editor = page?.search ?? state.search[state.tab];
   if (ev.ev === "select" || ev.ev === "activate") {
     const row = selection(state, agents).rows.find(r => r.id === ev.item);
     if (!row) return;
@@ -212,7 +227,7 @@ export function agentHubEvent(state: AgentHubState, agents: Agents, ev: TspEvent
     if (ev.ev === "activate" && (!page || !row.entry)) openPage(state, row.agent, row.entry && row.id);
     return;
   }
-  if (!page && (ev.ev === "search" || ev.ev === "change")) {
+  if (ev.ev === "search" || ev.ev === "change") {
     const text = ev.text ?? ev.value;
     if (typeof text === "string") editor.setText(text, ev.cursor);
     return;
@@ -222,6 +237,18 @@ export function agentHubEvent(state: AgentHubState, agents: Agents, ev: TspEvent
   if (act === "close") return "close";
   if (act === "back") return back(state);
   if (act === "tape") return "fleet.tape";
+  if (page) {
+    if (act === "filter") { state.editing = true; return; }
+    if (act === "clear") { editor.clear(); return; }
+    if (act === "conversation") { page.conversation = !page.conversation; return; }
+    if (act === "earlier" || act === "later") {
+      const { rows, selected } = selection(state, agents);
+      if (!selected) return;
+      const next = rows.indexOf(selected) + (act === "earlier" ? -PAGE_SIZE : PAGE_SIZE);
+      select(state, rows[Math.max(0, Math.min(rows.length - 1, next))]!);
+      return;
+    }
+  }
   if (!page) {
     if (act === "tab" && (value === "agents" || value === "activity")) {
       state.tab = value;
@@ -259,7 +286,7 @@ export function agentHubKey(state: AgentHubState, agents: Agents, key: KeyEvent)
   const name = key.name;
   if (key.ctrl && name === "s") return "close";
   if (name === "escape") return back(state);
-  const editor = state.search[state.tab];
+  const editor = state.pages.at(-1)?.search ?? state.search[state.tab];
   if (state.editing) {
     if (name === "enter") state.editing = false;
     else if (name === "left") editor.moveLeft(key.ctrl);
@@ -280,6 +307,9 @@ export function agentHubKey(state: AgentHubState, agents: Agents, key: KeyEvent)
   if (name === "enter" || name === "right") return action("open");
   if (name === "p") return action("parent");
   if (page && name === "s") return action("steer");
+  if (page && name === "v") return action("conversation");
+  if (page && (name === "/" || key.text === "/")) return action("filter");
+  if (page && (name === "[" || name === "]")) return action(name === "[" ? "earlier" : "later");
   if (name === "@" || key.text === "@") return action("thread");
   if (name === "a") return action("tape");
   if (name === "left" || name === "backspace") return !page && events ? action("tab", "agents") : back(state);
@@ -408,8 +438,10 @@ export function buildAgentHub(state: AgentHubState, agents: Agents, locale: Loca
   const { rows, selected, agent } = selection(state, agents);
   const page = state.pages.at(-1);
   const events = !page && state.tab === "activity";
-  const editor = state.search[state.tab];
-  const query = page ? "" : editor.text.trim().toLowerCase();
+  const editor = page?.search ?? state.search[state.tab];
+  const query = editor.text.trim().toLowerCase();
+  const first = page && selected ? Math.floor(rows.indexOf(selected) / PAGE_SIZE) * PAGE_SIZE : 0;
+  const visible = page ? rows.slice(first, first + PAGE_SIZE) : rows;
   const anchor = agents.find(a => a.id === state.agent);
   const rangeLabel = !anchor || state.range === "all" ? t(locale, "hub.allAgents") : state.range === "agent"
     ? anchor.role : t(locale, "hub.subtree", { agent: anchor.role });
@@ -419,7 +451,12 @@ export function buildAgentHub(state: AgentHubState, agents: Agents, locale: Loca
     actions.push({ id: "follow", label: t(locale, "hub.follow"), keys: ["space"], on: state.follow });
     if (anchor) actions.push({ id: "agents", label: rangeLabel, keys: ["s"] });
   } else if (!page) actions.push({ id: "view", label: t(locale, "hub.tree"), keys: ["t"], on: state.tree });
-  if (!page) actions.push({ id: "filter", label: t(locale, "transcript.tool.search"), keys: ["/"] });
+  if (page) {
+    actions.push({ id: "conversation", label: t(locale, "hub.conversation"), keys: ["v"], on: !!page.conversation });
+    if (first) actions.push({ id: "earlier", label: t(locale, "hub.earlier"), keys: ["["] });
+    if (first + PAGE_SIZE < rows.length) actions.push({ id: "later", label: t(locale, "hub.later"), keys: ["]"] });
+  }
+  actions.push({ id: "filter", label: t(locale, "transcript.tool.search"), keys: ["/"] });
   if (agent?.parentId && agent.parentId !== page?.id && agents.some(a => a.id === agent.parentId)) {
     actions.push({ id: "parent", label: t(locale, "hub.parent"), keys: ["p"] });
   }
@@ -445,8 +482,8 @@ export function buildAgentHub(state: AgentHubState, agents: Agents, locale: Loca
       noun: t(locale, events || page ? "hub.events" : "hub.title"),
       tabs: page ? undefined : [{ id: "agents", label: t(locale, "hub.title") }, { id: "activity", label: t(locale, "hub.activity") }],
       tab: page ? undefined : state.tab, scopes, scope: page ? undefined : events ? state.kind : state.status,
-      query: !page && (state.editing || editor.text) ? editor.text : null, cursor: page ? undefined : editor.cursor,
-      placeholder: t(locale, events ? "hub.search" : "hub.filter"),
+      query: state.editing || editor.text ? editor.text : null, cursor: editor.cursor,
+      placeholder: t(locale, events || page ? "hub.search" : "hub.filter"),
       layout: page ? "timeline" : !events && state.tree ? "tree" : "rows", preview: !events && agent ? "side" : "none",
       columns: page || events ? [
         ...(!page ? [{ id: "agent", head: t(locale, "transcript.tool.agent"), format: "text", priority: 2 }] : []),
@@ -457,11 +494,25 @@ export function buildAgentHub(state: AgentHubState, agents: Agents, locale: Loca
         { id: "tools", head: t(locale, "context.kv.tools"), format: "num", priority: 1 },
         { id: "tok", head: t(locale, "hub.tokens"), format: "num", priority: 3 },
       ],
-      items: rows.map(row => item(row, locale, now, query)), selected: selected?.id ?? null,
+      items: visible.map(row => item(row, locale, now, query)), selected: selected?.id ?? null,
       total: events || page ? undefined : agents.length,
       empty: t(locale, query || (events ? state.kind !== "all" : !page && state.status !== "all") ? "hub.noMatches" : events || page ? "hub.noEvents" : "hub.empty"),
       actions,
     },
-    c: !events && agent ? preview(agent, agents, locale, now, page, selected) : [],
+    c: page?.conversation ? [{
+      id: `${CHILD}.transcript`, k: "col", p: { role: "omp.hub.transcript", gap: "sm" },
+      c: visible.flatMap(row => {
+        const e = row.entry;
+        if (!e) return [];
+        const id = `${CHILD}.transcript.${row.id}`;
+        const title = [e.tool ?? t(locale, labels[e.kind]), eventTime(e, now)].filter(Boolean).join(" · ");
+        return [{
+          id, k: "col", p: { key: row.id, gap: "xs" }, c: [
+            { id: `${id}.title`, k: "text", p: { spans: [{ t: title, s: row === selected ? "accent strong" : "dim" }] } },
+            { id: `${id}.body`, k: "text", p: { text: e.text, wrap: "word", ...(e.kind === "error" ? { tone: "error" } : {}) } },
+          ],
+        }];
+      }),
+    }] : !events && agent ? preview(agent, agents, locale, now, page, selected) : [],
   };
 }

@@ -172,6 +172,10 @@ describe("SubagentLog", () => {
     expect(view.activities.at(-1)).toBe("read_file 99.ts");
     expect(view.toolCount).toBe(100);
     expect(view.timeline).not.toContain("read_file 0.ts");
+    expect(view.earlierTools?.[0]?.text).toBe("read_file 0.ts");
+    expect([...(view.earlierTools ?? []), ...(view.events ?? [])].map(e => e.text)).toEqual(
+      Array.from({ length: 100 }, (_, i) => `read_file ${i}.ts`),
+    );
     expect(view.timeline).toContain("+0s  read_file 99.ts");
     expect(view.inputTokens).toBe(255200);
     expect(view.outputTokens).toBe(7800);

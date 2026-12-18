@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { buildDiffHunks } from "../ui/diff-util.ts";
+import { mediaFormat } from "../ui/media.ts";
+import { reviewPath } from "../ui/review-path.ts";
 import { guessLangFromPath } from "../ui/transcript.ts";
 
 export type GitFileKind =
@@ -59,6 +61,8 @@ export interface GitParsedHunk {
 }
 
 export interface GitFileDiff {
+  media?: { before?: GitMediaSide; after?: GitMediaSide };
+  previewBlocked?: boolean;
   path: string;
   area: GitArea;
   lang: string;
@@ -69,6 +73,12 @@ export interface GitFileDiff {
   hunks: GitParsedHunk[];
   fileContent?: string;
   patchHeaderLines: string[];
+}
+
+interface GitMediaSide {
+  path: string;
+  rev?: string;
+  bytes?: number;
 }
 
 export interface GitCommandResult {
@@ -231,7 +241,7 @@ export function parsePorcelainZStatus(stdout: string): ParsedPorcelainStatus {
     if (x !== " ") {
       staged.push({
         path,
-        ...(origPath ? { origPath } : {}),
+        ...(origPath && (x === "R" || x === "C") ? { origPath } : {}),
         area: "staged",
         kind: mapStatusChar(x),
         additions: 0,
@@ -242,6 +252,7 @@ export function parsePorcelainZStatus(stdout: string): ParsedPorcelainStatus {
     if (y !== " ") {
       unstaged.push({
         path,
+        ...(origPath && (y === "R" || y === "C") ? { origPath } : {}),
         area: "unstaged",
         kind: mapStatusChar(y),
         additions: 0,
@@ -531,8 +542,9 @@ export function getGitSnapshot(cwd: string): GitSnapshot {
 
   // Fill rough line counts for untracked text files (within a safe size limit)
   for (const f of parsed.unstaged) {
-    if (f.kind !== "untracked") continue;
-    const abs = resolve(root, f.path);
+    if (f.kind !== "untracked" || mediaFormat(f.path)) continue;
+    const abs = reviewPath(cwd, resolve(root, f.path));
+    if (!abs) continue;
     try {
       const st = statSync(abs);
       if (st.isFile() && st.size <= MAX_READ_BYTES) {
@@ -603,6 +615,16 @@ function readWorktreeOrObjectText(
   }
 }
 
+function mediaSide(root: string, path: string, rev?: string): GitMediaSide {
+  const absolute = resolve(root, path);
+  if (!rev) {
+    const stat = statSync(absolute, { throwIfNoEntry: false });
+    return { path: absolute, bytes: stat?.size };
+  }
+  const size = runGitCli(["cat-file", "-s", `${rev}:${path}`], root);
+  return { path: absolute, rev, bytes: size.ok ? Number(size.stdout.trim()) : undefined };
+}
+
 /**
  * Loads the structured diff (hunks, raw patch, stats, and optional full file text)
  * for a single staged, unstaged, untracked, or HEAD-commit file.
@@ -610,16 +632,40 @@ function readWorktreeOrObjectText(
 export function getGitFileDiff(
   repoRoot: string,
   file: GitChangedFile,
-  opts?: { ignoreWhitespace?: boolean; includeFileContent?: boolean },
+  opts?: { cwd?: string; ignoreWhitespace?: boolean; includeFileContent?: boolean },
 ): GitFileDiff {
   const lang = guessLangFromPath(file.path) ?? "text";
+  const cwd = opts?.cwd ?? repoRoot;
+  const oldPath = file.origPath ?? file.path;
+  const empty = {
+    path: file.path, area: file.area, lang, isBinary: Boolean(file.binary),
+    additions: file.additions, deletions: file.deletions, unifiedText: "", hunks: [], patchHeaderLines: [],
+  };
+  if (!reviewPath(cwd, resolve(repoRoot, file.path)) ||
+      (file.origPath && !reviewPath(cwd, resolve(repoRoot, oldPath)))) {
+    return { ...empty, previewBlocked: true };
+  }
+  let media: GitFileDiff["media"];
+  if (mediaFormat(file.path) || mediaFormat(oldPath) || file.binary) {
+    if (/[%\\:?#]/.test(file.path) || /[%\\:?#]/.test(oldPath)) return { ...empty, previewBlocked: true };
+    const before = file.kind === "added" || file.kind === "untracked" ? undefined
+      : mediaSide(repoRoot, oldPath, file.area === "head" ? "HEAD^" : file.area === "staged" ? "HEAD" : ":0");
+    const after = file.kind === "deleted" ? undefined
+      : mediaSide(repoRoot, file.path, file.area === "head" ? "HEAD" : file.area === "staged" ? ":0" : undefined);
+    media = { before, after };
+    if (file.binary || file.kind === "untracked" || !/\.(?:svg|obj|ply|wrl|vrml|x3dv|stl|gltf|usda?)$/i.test(file.path)) {
+      return { ...empty, isBinary: true, media };
+    }
+  }
 
   if (file.area === "unstaged" && file.kind === "untracked") {
     const abs = resolve(repoRoot, file.path);
     let text = "";
     let isBinary = Boolean(file.binary);
     try {
-      if (existsSync(abs) && statSync(abs).isFile()) {
+      const stat = statSync(abs, { throwIfNoEntry: false });
+      if (stat?.isFile()) {
+        if (stat.size > MAX_READ_BYTES) return { ...empty, previewBlocked: true };
         const buf = readFileSync(abs);
         if (buf.includes(0)) {
           isBinary = true;
@@ -687,7 +733,7 @@ export function getGitFileDiff(
   }
 
   const wsArgs = opts?.ignoreWhitespace ? ["-w"] : [];
-  const pathArgs = file.origPath ? [file.origPath, file.path] : [file.path];
+  const pathArgs = (file.origPath ? [file.origPath, file.path] : [file.path]).map(path => `:(literal)${path}`);
   let patchRes: GitCommandResult;
   if (file.area === "staged") {
     patchRes = runGitCli(
@@ -717,6 +763,7 @@ export function getGitFileDiff(
     path: file.path,
     area: file.area,
     lang,
+    ...(media ? { media } : {}),
     isBinary: parsed.isBinary || Boolean(file.binary),
     additions: parsed.additions || file.additions,
     deletions: parsed.deletions || file.deletions,

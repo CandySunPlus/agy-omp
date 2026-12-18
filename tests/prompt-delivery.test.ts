@@ -10,6 +10,7 @@ import type { EditorState } from "../src/editor/state.ts";
 import type { KeyEvent, TspEvent, TspNode } from "../src/tsp/types.ts";
 import type { ToastData, TranscriptItem, UiSettings } from "../src/ui/transcript.ts";
 import type { TurnTrace } from "../src/ui/turn.ts";
+import { UsageHistory } from "../src/usage-history.ts";
 
 interface DeferredPrompt {
   sessionId: string;
@@ -75,11 +76,13 @@ interface InternalApp {
 
 const tempDirs: string[] = [];
 const origXdgConfig = process.env.XDG_CONFIG_HOME;
+const origXdgState = process.env.XDG_STATE_HOME;
 
 function createHarness(initialSettings: Partial<UiSettings> = {}) {
   const configDir = mkdtempSync(join(tmpdir(), "agy-omp-delivery-"));
   tempDirs.push(configDir);
   process.env.XDG_CONFIG_HOME = configDir;
+  process.env.XDG_STATE_HOME = configDir;
 
   const settingsDir = join(configDir, "agy-omp");
   mkdirSync(settingsDir, { recursive: true });
@@ -169,6 +172,8 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 afterEach(() => {
+  if (origXdgState === undefined) delete process.env.XDG_STATE_HOME;
+  else process.env.XDG_STATE_HOME = origXdgState;
   if (origXdgConfig === undefined) {
     delete process.env.XDG_CONFIG_HOME;
   } else {
@@ -350,7 +355,7 @@ describe("turn feedback", () => {
     const main = internal.buildRegions().main;
     expect(main.c?.find(n => n.p?.role === "omp.tool.todo")?.p).toMatchObject({ status: "cancelled", target: "0/1 · Unfinished" });
     const footer = main.c?.at(-1)?.c?.find(n => n.p?.role === "omp.turn.usage");
-    expect(footer?.p?.head).toContain("Longest silence");
+    expect(footer?.c?.at(-1)?.p?.head).toContain("Longest silence");
     expect(JSON.stringify(footer)).toContain("39930 tok");
     internal.settings.showUsage = false;
     expect(JSON.stringify(internal.buildRegions().main)).not.toContain("39930 tok");
@@ -418,6 +423,9 @@ describe("turn feedback", () => {
     await internal.resumeSession("other");
     expect(internal.items.at(-1)).toMatchObject({ kind: "reply", live: false, text: "answer" });
     expect(JSON.stringify(internal.buildRegions().main)).not.toContain("omp.turn.usage");
+    expect(new UsageHistory().read(Date.now())).toEqual([
+      expect.objectContaining({ turns: 1, outputTokens: 54 }),
+    ]);
   });
 
   test("switching the shell view only affects the selected call, not the command or execution", async () => {

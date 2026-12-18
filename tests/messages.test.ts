@@ -43,7 +43,7 @@ test("sent prompt keeps a recoverable paste and an image, without losing the cur
     { kind: "prompt", id: "p", at: 1, text, pastedTexts: [paste], images: [image], isSteer: true },
   ]);
   const prompt = render()[1]!;
-  expect(prompt.c?.find((node) => node.k === "badge")?.p?.text).toBe("Steered");
+  expect(prompt.c?.find(node => node.p?.role === "omp.user.badges")?.c?.[0]?.p?.text).toBe("Steered");
   expect(prompt.c?.find((node) => node.k === "md")?.p?.marks).toEqual(expect.arrayContaining([
     expect.objectContaining({ t: paste.token, expansion: paste.content }),
     expect.objectContaining({ t: "@src/foo.ts", href: "file:///workspace/src/foo.ts" }),
@@ -67,14 +67,20 @@ test("reply actions select one answer, the surrounding turn, or just the latest 
     { kind: "reply", id: "b", at: 4, text: "result", live: false },
     { kind: "prompt", id: "q", at: 5, text: "next" },
     { kind: "reply", id: "c", at: 6, text: "intermediate", live: false },
-    { kind: "reply", id: "d", at: 7, text: "final", live: false },
+    { kind: "reply", id: "d", at: 7, text: "final", live: false, durationMs: 512 },
   ]);
   const nodes = render();
   expect(nodes.find((n) => n.id === "main.b")?.p?.actions).toMatchObject({
     hold: expect.arrayContaining([expect.objectContaining({ id: "retry-turn=p" })]),
   });
-  const tools = nodes.find((n) => n.id === "main.d")?.c?.find((n) => n.p?.role === "omp.reply.tools");
-  expect(tools?.c?.map((n) => n.p?.actions)).toContainEqual({ click: "retry-turn=q" });
+  const progress = nodes.find(n => n.id === "main.c")!;
+  expect(progress.c?.map(n => n.k)).toEqual(["md"]);
+  expect(progress.p?.actions).toMatchObject({
+    menu: expect.arrayContaining([expect.objectContaining({ id: "retry-turn=q" }), expect.objectContaining({ id: "copy-turn=c" })]),
+  });
+  const footer = nodes.find(n => n.id === "main.d")?.c?.at(-1);
+  expect(footer?.p?.role).toBe("omp.turn.usage");
+  expect(footer?.c?.filter(n => n.k === "icon").map(n => n.p?.actions)).toEqual([{ click: "copy-answer=d" }]);
   app.handleTspEvent({ ev: "action", act: "copy-answer=a" });
   app.handleTspEvent({ ev: "action", act: "copy-turn=b" });
   await app.tryRunBuiltinCommand("copy", "");

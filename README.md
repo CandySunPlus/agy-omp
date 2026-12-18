@@ -155,7 +155,9 @@ On supported Tern versions, standalone links to workspace media such as PDFs, au
 
 After 20 seconds without a new ACP activity event, a waiting line shows whether a tool is still running. At 30 seconds it highlights the silence. Expand for diagnostics or press `F5` to stop and revise. Retry restores the prompt for review; it does **not** rewind changes or resend automatically. Expand a turn's footer for timing, tool results and token counts when supplied by agy. Replayed history may lack usage data.
 
-Hover or long-press a message to copy, edit or retry. Copy an individual response or include progress from the same turn. `/copy` takes the latest answer. Image reads can open a gallery outside folded activity, and compaction summaries expand separately.
+Progress paragraphs have no toolbar. Copy the final answer from the usage line, or right-click or long-press a paragraph to copy it, copy the turn or retry. `/copy` takes the latest answer. Image and file previews appear outside folded activity, and compaction summaries expand separately.
+
+With HTTP MCP support, agy can use `agy_ask` to show choices, forms and swipe cards in the standalone client. Submit non-sensitive information only. The server listens on loopback and is not saved to project configuration. Set `AGY_OMP_ASK=0` to disable it.
 
 When agy delegates work, open a tray card or the agents pill for details. `Ctrl+S` focuses the tray when available; `/agents` opens the agent list and Activity. Expand a task (`Ctrl+O` for all) for its assignment, nested agents, tools, model, token counts and reports. Known agent links jump to their thread. The history comes from read-only local agy records for this session, including after resume. Missing records leave only the delegation. A report does not imply success.
 
@@ -174,11 +176,16 @@ When the main turn ends, choose **Follow up** on a linked, idle child. Check the
 | `/mode` or `Alt+M` | Switch/cycle execution mode (`Default`, `Accept edits`, `Auto`, `Plan`, `YOLO`) — remembered across sessions in `${XDG_CONFIG_HOME:-~/.config}/agy-omp/settings.json` |
 | `/yolo` | Toggle virtual **YOLO** mode (`on` / `off` / `status`) — auto-approves all tool permissions |
 | `/effort` or `Shift+Tab` / `Alt+T` | Cycle or pick thinking / reasoning effort level (`Low`, `Medium`, `High`, `Extra`) |
-| `/usage` (`/quota`) or `Alt+U` | Show 5-hour & weekly Google Antigravity account quota usage (auto-refreshes on startup, after turns, and periodically in the composer bar) |
-| `/sessions` (`/resume`) / `/fork` | Browse & resume previous sessions (with folder scope toggle), or fork current conversation |
+| `/usage` (`/quota`) or `Alt+U` | Account quota, session usage and a rolling year of activity. `Tab` opens details. With usage display enabled, new completed turns contribute daily per-model counts locally, not message text. |
+| `/sessions` (`/resume`) / `/fork` | Page through sessions, search local transcripts, resume or fork. `Alt+E` shows known branches. |
+| `/btw question` · `/tan task` | Start an independent side question or tangent without inheriting main history or granting tool permissions. Omit arguments for history. Focus to follow up; `Esc` returns. |
+| `/jobs` | Inspect background command status, elapsed time and reported output. No independent process control. |
+| `/review` · `/git` | Comment on lines or files, press `P` to draft selected feedback, or compare media revisions. |
+| `/plan-review [file]` | Review a plan, `S` to save as, arrows to choose a model. Confirmation prepares a draft without sending it. |
+| `/mcp add [name]` | Add a project-local server. Saved disabled; review before trusting and enabling. |
 | `/new` / `/copy` / `/clear` | Start a new session / Copy last answer (OSC 52) / Clear visible transcript |
 | `/config` (`/settings`) | Open unified settings & ACP config picker (`Ctrl+O` toggles all tool outputs) |
-| `/agents` · `Ctrl+S` | Agent Hub or tray focus. `Tab` switches Agents / Activity; `/` searches; `Enter` opens the selected history. |
+| `/agents` · `Ctrl+S` | Agent Hub or tray focus. `Enter` opens a child, `V` toggles the public conversation, `/` searches and `[` / `]` page. Use the composer breadcrumbs to return to ancestors. |
 | `/hub` | Open the work tape on tray hosts, or Activity on older hosts. |
 | `Ctrl+T` | Expand or collapse the live task checklist. When agy reports steps, progress also appears above the composer and is restored on resume. |
 | `/config` → Display & Chat → Startup scene | Choose Particle Tide (default), Orbital Dawn, Warp Gate, or Neon Terrain for the next launch. Press `Enter`, Space, or `Esc` to skip |

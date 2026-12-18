@@ -18,6 +18,14 @@ function dock(subagents: SubagentView[], overrides?: Partial<ComposerContext>): 
   });
 }
 
+test("viewing a nested thread links to each ancestor without addressing a follow-up", () => {
+  const fleet = createFleet();
+  fleet.thread = "leaf";
+  const main = dock([child("leaf", "idle", { parentId: "middle" }), child("root", "running"), child("middle", "running", { parentId: "root" })], { fleet });
+  expect(clicks(byRole(main, "omp.composer.focus")!)).toEqual(["fleet.thread=root", "fleet.thread=middle", "tray.open=leaf", "agent.fold=leaf"]);
+  expect(fleet.to).toBeUndefined();
+});
+
 function byRole(root: TspNode, role: string): TspNode | undefined {
   if (root.p?.role === role) return root;
   for (const child of root.c ?? []) {

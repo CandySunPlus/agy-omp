@@ -44,6 +44,26 @@ test("a nested Activity filter follows the roster selection, even when the tree 
   expect(act("thread")).toBe("fleet.thread=root");
 });
 
+test("child conversation pages through older public activity and searches follow-ups without changing roster search", () => {
+  const earlierTools = Array.from({ length: 48 }, (_, i) => ({ kind: "tool" as const, text: `read item ${i}`, at: i }));
+  const { key, items, render, state } = hub([agent("child", {
+    earlierTools, followUps: [{ at: 52, text: "Verify the second file" }],
+    events: [{ at: 53, kind: "message", text: "The file is valid" }],
+  })], "child");
+  key("v");
+  expect(JSON.stringify(render().c)).toContain("The file is valid");
+  key("[");
+  expect(items()[0].label).toBe("read item 24");
+  key("home");
+  expect(items()[0].label).toBe("read item 0");
+  key("/");
+  key("text", "verify");
+  expect(items().map(row => row.label)).toEqual(["Verify the second file"]);
+  key("escape");
+  expect(items()[0].label).toBe("read item 0");
+  expect(state.search.agents.text).toBe("");
+});
+
 test("manual selection stays on the same event across inserts, then follow jumps to the latest", () => {
   const events: NonNullable<SubagentView["events"]>[number][] = [
     { at: 2, kind: "message", text: "first" }, { at: 2, kind: "message", text: "second" },

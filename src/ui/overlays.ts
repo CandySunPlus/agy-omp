@@ -4,6 +4,7 @@ import {
   formatResetCountdown,
   selectActiveQuotaGroup,
 } from "../acp/agy-usage.ts";
+import { type Activity, contextFacts, sessionNodes, type SessionUsage } from "./usage-dashboard.ts";
 import type { McpInventorySnapshot } from "../acp/project-mcp.ts";
 import type { SubagentView } from "../acp/subagents.ts";
 import { type AgentHubState, buildAgentHub } from "./agent-hub.ts";
@@ -13,6 +14,8 @@ import type { AcpAvailableCommand, AcpPermissionOption, AcpUsageUpdate } from ".
 import { type AttachedImage, formatImageMeta, type PastedTextChip } from "../editor/clipboard.ts";
 import { fuzzyMatch } from "../editor/files.ts";
 import type { CompletionTrigger } from "../editor/state.ts";
+import { buildAskOverlay } from "./ask.ts";
+import type { AskState } from "./ask-state.ts";
 import { type Locale, localeFromSettings, t } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
 import {
@@ -24,11 +27,14 @@ import {
 } from "./composer.ts";
 import type { DiffHunk } from "./diff-util.ts";
 import { buildGitAppOverlay, type GitAppState } from "./git-app.ts";
+import { buildJobsSheet, type JobsState } from "./jobs.ts";
 import { buildLogViewerOverlay, type LogViewerState } from "./log-viewer.ts";
 import { buildMcpViewerOverlay, type McpViewerState } from "./mcp-viewer.ts";
+import { buildMcpAddWizard } from "./mcp-add-wizard.ts";
 import { buildPlanReviewOverlay, type PlanReviewState } from "./plan-review.ts";
 import { buildPrefsNode, type PrefsBuildContext, type PrefsState } from "./prefs.ts";
 import { buildSessionInfoOverlay, type SessionInfoData } from "./session-info.ts";
+import type { SessionBrowser } from "./session-browser.ts";
 import type { LogEntry } from "../diagnostics/logger.ts";
 
 export { buildActionButton } from "./composer.ts";
@@ -73,6 +79,7 @@ export interface PickerConfirm {
 }
 
 export interface ContextPanelData {
+  session?: SessionUsage;
   sessionId: string | null;
   cwd: string;
   agentVersion?: string;
@@ -100,7 +107,9 @@ export interface UsagePanelData {
   activeModelLabel: string;
   sessionUsage: AcpUsageUpdate | null;
   turnCount: number;
-  tab?: "overview" | "groups";
+  tab?: "overview" | "details";
+  activity?: Activity;
+  session?: SessionUsage;
   supportsTabsKind?: boolean;
   supportsChartKind?: boolean;
   supportsRuleKind?: boolean;
@@ -250,6 +259,7 @@ export interface ModalPickerState {
   items: PickerItemData[];
   level?: EffortLevelBar;
   allFolders?: boolean;
+  browser?: SessionBrowser;
   configId?: string;
   scopes?: PickerScope[];
   scope?: string;
@@ -279,6 +289,7 @@ export interface CompletionPopupState {
 }
 
 export interface PermissionOverlayData {
+  notes?: string[];
   toolCallId: string;
   title: string;
   detailCode?: { text: string; lang: string };
@@ -306,12 +317,14 @@ export type ActiveOverlay =
   | { type: "prefs"; state: PrefsState }
   | { type: "context"; data: ContextPanelData }
   | { type: "usage"; data: UsagePanelData }
+  | { type: "ask"; state: AskState }
   | { type: "paste-preview"; data: PastePreviewData }
   | { type: "image-preview"; data: ImagePreviewData }
   | { type: "session-info"; data: SessionInfoData }
   | { type: "plan-review"; state: PlanReviewState }
   | { type: "agents"; state: AgentHubState }
   | { type: "tape" }
+  | { type: "jobs"; state: JobsState }
   | { type: "log-viewer"; state: LogViewerState; entries: readonly LogEntry[] }
   | { type: "mcp-viewer"; state: McpViewerState; snapshot: McpInventorySnapshot }
   | { type: "git-app"; state: GitAppState }
@@ -332,6 +345,7 @@ export interface LayerContext {
   supportsDocKind?: boolean;
   supportsMenuKind?: boolean;
   supportsTabsKind?: boolean;
+  supportsMediaKind?: boolean;
   locale?: Locale;
 }
 
@@ -410,6 +424,8 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
     children.push(buildContextOverlay(ctx.overlay.data, locale));
   } else if (ctx.overlay.type === "usage") {
     children.push(buildUsageOverlay(ctx.overlay.data, locale));
+  } else if (ctx.overlay.type === "ask") {
+    children.push(buildAskOverlay(ctx.overlay.state, locale, ctx.supportsButtonKind));
   } else if (ctx.overlay.type === "paste-preview") {
     children.push(buildPastePreviewOverlay(ctx.overlay.data, locale));
   } else if (ctx.overlay.type === "image-preview") {
@@ -430,13 +446,19 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
     children.push(buildAgentHub(ctx.overlay.state, ctx.subagents ?? [], locale, ctx.now ?? Date.now(), ctx.fleet));
   } else if (ctx.overlay.type === "tape") {
     children.push(buildTape(ctx.subagents ?? [], locale, ctx.now ?? Date.now()));
+  } else if (ctx.overlay.type === "jobs") {
+    children.push(buildJobsSheet(ctx.overlay.state, locale, ctx.now ?? Date.now(), ctx.supportsTabsKind, ctx.supportsButtonKind));
   } else if (ctx.overlay.type === "log-viewer") {
     children.push(buildLogViewerOverlay(ctx.overlay.state, ctx.overlay.entries, locale));
   } else if (ctx.overlay.type === "mcp-viewer") {
-    children.push(buildMcpViewerOverlay(ctx.overlay.state, ctx.overlay.snapshot, locale));
+    const { state, snapshot } = ctx.overlay;
+    children.push(state.wizard
+      ? buildMcpAddWizard(state.wizard, snapshot, locale, ctx.supportsButtonKind)
+      : buildMcpViewerOverlay(state, snapshot, locale));
   } else if (ctx.overlay.type === "git-app") {
     children.push(
       buildGitAppOverlay(ctx.overlay.state, {
+        supportsMediaKind: ctx.supportsMediaKind,
         supportsTabsKind: ctx.supportsTabsKind,
         supportsButtonKind: ctx.supportsButtonKind,
         supportsButtonsKind: ctx.supportsButtonsKind,
@@ -487,6 +509,10 @@ function buildPermissionOverlay(
     },
   ];
 
+  perm.notes?.forEach((text, i) => bodyChildren.push({
+    id: `layer.permission.body.note${i}`, k: "text",
+    p: { key: `note${i}`, role: "omp.approval.segment", spans: [{ t: text, s: "mono muted" }], wrap: "word" },
+  }));
   if (perm.detailDiff && perm.detailDiff.hunks.length > 0) {
     bodyChildren.push({
       id: "layer.permission.body.detail",
@@ -886,8 +912,11 @@ export function filterPickerItems(state: ModalPickerState): PickerItemData[] {
 }
 
 function buildModalPicker(state: ModalPickerState, locale: Locale): TspNode {
+  const view = state.browser?.view();
   const scopedItems = filterPickerItems(state);
-  const matched = fuzzyMatch(
+  const matched: { item: PickerItemData; hits: [number, number][] }[] = view
+    ? view.rows.map(item => ({ item, hits: item.hits ?? [] }))
+    : fuzzyMatch(
     scopedItems,
     state.query,
     (it) => `${it.label} ${it.detail ?? ""}`,
@@ -912,6 +941,7 @@ function buildModalPicker(state: ModalPickerState, locale: Locale): TspNode {
       ...(m.item.disabled !== undefined ? { disabled: m.item.disabled } : {}),
       ...(m.item.facts ? { facts: m.item.facts } : {}),
       ...(m.item.mono ? { mono: true } : {}),
+      ...(state.browser?.inGraph && "depth" in m.item ? { depth: m.item.depth } : {}),
     };
   });
 
@@ -919,6 +949,7 @@ function buildModalPicker(state: ModalPickerState, locale: Locale): TspNode {
   const byGroup = new Map<string, typeof matched>();
   let hasGroups = false;
   for (const m of matched) {
+    if (view?.window || state.browser?.inGraph) break;
     const g = m.item.group ?? "";
     if (g) hasGroups = true;
     const arr = byGroup.get(g) ?? [];
@@ -937,7 +968,7 @@ function buildModalPicker(state: ModalPickerState, locale: Locale): TspNode {
   }
 
   const selectableIds = matched.map((m) => m.item.id);
-  const selected =
+  const selected = view ? state.selectedId :
     state.selectedId && selectableIds.includes(state.selectedId)
       ? state.selectedId
       : (selectableIds[0] ?? null);
@@ -1038,8 +1069,10 @@ function buildModalPicker(state: ModalPickerState, locale: Locale): TspNode {
     key,
     icon,
     noun: state.noun,
-    placeholder: t(locale, "picker.searchPlaceholder", { noun: state.noun }),
-    layout: isSessions ? "cards" : "rows",
+    placeholder: view ? t(locale, "picker.sessions.search") : t(locale, "picker.searchPlaceholder", { noun: state.noun }),
+    layout: state.browser?.inGraph ? "tree" : isSessions ? "cards" : "rows",
+    ...(view?.window ? { window: view.window } : {}),
+    ...(view ? { role: "omp.picker.sessions" } : {}),
     state: state.loading ? "loading" : state.error ? "error" : "ready",
     ...(state.error ? { message: state.error } : {}),
     items,
@@ -1049,13 +1082,13 @@ function buildModalPicker(state: ModalPickerState, locale: Locale): TspNode {
     query: state.query,
     current: state.currentId ? [state.currentId] : [],
     empty,
-    total: scopedItems.length,
-    actions,
+    total: view?.total ?? scopedItems.length,
+    actions: view?.actions ?? actions,
     size: isComposerAnchored ? "md" : "lg",
     ...(isComposerAnchored
       ? { anchor: "composer", search: "list", density: "snug" }
       : { title: state.title }),
-    ...(state.subtitle ? { subtitle: state.subtitle } : {}),
+    ...(view?.subtitle || state.subtitle ? { subtitle: view?.subtitle ?? state.subtitle } : {}),
     ...(state.scopes && state.scopes.length > 0 ? { scopes: state.scopes } : {}),
     ...(state.scope ? { scope: state.scope } : {}),
     ...(state.scopeStyle ? { scopeStyle: state.scopeStyle } : {}),
@@ -1182,6 +1215,25 @@ function buildUsageOverlay(data: UsagePanelData, locale: Locale): TspNode {
   const snap = data.snapshot;
   const activeGroup = snap ? selectActiveQuotaGroup(snap, data.activeModelLabel) : null;
   const bodyChildren: TspNode[] = [];
+  const activeTab = data.tab ?? "overview";
+  const tabs = [
+    { id: "overview", label: t(locale, "usage.tab.overview") },
+    { id: "details", label: t(locale, "usage.tab.details") },
+  ];
+  bodyChildren.push(data.supportsTabsKind ? {
+    id: "layer.usage.body.tabs",
+    k: "tabs",
+    p: { key: "tabs", variant: "segmented", active: activeTab, items: tabs },
+  } : {
+    id: "layer.usage.body.switch",
+    k: "text",
+    p: {
+      key: "switch", text: tabs.map(tab => tab.id === activeTab ? `[${tab.label}]` : tab.label).join(" · ") + "  Tab",
+      actions: { click: "toggle-usage" },
+    },
+  });
+  if (data.session) bodyChildren.push(...sessionNodes(data.session, data.sessionUsage, activeTab === "details", locale));
+  if (data.activity && (activeTab === "details" || !snap?.groups.length)) bodyChildren.push(...data.activity[activeTab]);
 
   if (data.loading && (!snap || snap.groups.length === 0)) {
     bodyChildren.push({
@@ -1208,23 +1260,6 @@ function buildUsageOverlay(data: UsagePanelData, locale: Locale): TspNode {
       },
     });
   } else if (snap && snap.groups.length > 0) {
-    const activeTab = data.supportsTabsKind ? (data.tab ?? "overview") : "overview";
-    if (data.supportsTabsKind) {
-      bodyChildren.push({
-        id: "layer.usage.body.tabs",
-        k: "tabs",
-        p: {
-          key: "tabs",
-          variant: "segmented",
-          active: activeTab,
-          items: [
-            { id: "overview", label: t(locale, "usage.tab.overview") },
-            { id: "groups", label: t(locale, "usage.tab.groups"), badge: String(snap.groups.length) },
-          ],
-        },
-      });
-    }
-
     if (activeTab === "overview") {
       const b5h = activeGroup?.buckets.find((b) => b.window === "5h");
       const bWeekly = activeGroup?.buckets.find((b) => b.window === "weekly");
@@ -1282,6 +1317,7 @@ function buildUsageOverlay(data: UsagePanelData, locale: Locale): TspNode {
         k: "stats",
         p: { key: "stats", items: statItems },
       });
+      if (data.activity) bodyChildren.push(...data.activity.overview);
 
       if (data.supportsChartKind) {
         const series = snap.groups.flatMap((group) => {
@@ -1421,7 +1457,7 @@ function buildUsageOverlay(data: UsagePanelData, locale: Locale): TspNode {
       key: "usage",
       role: "omp.overlay.usage",
       anchor: "center",
-      size: "md",
+      size: "lg",
       modal: true,
       lightDismiss: true,
       head: t(locale, "usage.head"),
@@ -1603,6 +1639,7 @@ function buildContextOverlay(data: ContextPanelData, locale: Locale): TspNode {
 
   const kvItems: Array<{ k: string; v: string }> = [
     { k: t(locale, "context.kv.model"), v: data.modelLabel },
+    ...contextFacts(data.usage, data.session, locale),
     ...(versionStr ? [{ k: t(locale, "context.kv.version"), v: versionStr }] : []),
     ...(data.effortLabel ? [{ k: t(locale, "context.kv.effort"), v: data.effortLabel }] : []),
     { k: t(locale, "context.kv.mode"), v: data.modeLabel },
@@ -2051,6 +2088,11 @@ function buildHelpOverlay(
     cmdRow("8", "/plan-review", t(locale, "help.cmd.planReview")),
     cmdRow("agents", "/agents", t(locale, "cmd.agents.detail")),
     cmdRow("hub", "/hub", t(locale, "cmd.hub.detail")),
+    cmdRow("btw", "/btw", t(locale, "cmd.btw.detail")),
+    cmdRow("tan", "/tan", t(locale, "cmd.tan.detail")),
+    cmdRow("jobs", "/jobs", t(locale, "cmd.jobs.detail")),
+    cmdRow("review", "/review", t(locale, "cmd.review.detail")),
+    cmdRow("add", "/mcp add", t(locale, "flag.mcp.add")),
     cmdRow("9", "/logs", t(locale, "help.cmd.logs")),
     cmdRow("10", "/git", t(locale, "help.cmd.git")),
     cmdRow("11", "/config", t(locale, "help.cmd.config")),

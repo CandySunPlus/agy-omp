@@ -86,7 +86,7 @@ const formats: Record<string, string> = {
 };
 const gzipModels = new Set("obj ply wrl vrml x3dv stl gltf glb fbx usd usda usdc 3ds".split(" "));
 
-function format(path: string, mime?: string): string | undefined {
+export function mediaFormat(path: string, mime?: string): string | undefined {
   const gzip = /\.gz$/i.test(path);
   const ext = extname(gzip ? path.slice(0, -3) : path).slice(1).toLowerCase();
   if (!Object.hasOwn(formats, ext) || (gzip && !gzipModels.has(ext))) return;
@@ -104,13 +104,13 @@ function workspaceFile(source: string, cwd: string, mime?: string, uri = false):
     const file = /^file:\/\/\/(?!\/)/i.test(source) ? fileURLToPath(source)
       : uri ? decodeURIComponent(source) : source;
     if (/[%\\:?#\x00-\x1f\x7f]/.test(file) || file.startsWith("//")) return;
-    const type = format(file, mime);
+    const type = mediaFormat(file, mime);
     if (!type) return;
     const absolute = resolve(cwd, file);
     if (outside(relative(cwd, absolute))) return;
     const target = realpathSync(absolute);
     const path = relative(realpathSync(cwd), target);
-    if (outside(path) || /[%\\:?#\x00-\x1f\x7f]/.test(path) || format(path, mime) !== type) return;
+    if (outside(path) || /[%\\:?#\x00-\x1f\x7f]/.test(path) || mediaFormat(path, mime) !== type) return;
     const stat = statSync(target);
     if (!stat.isFile()) return;
     if (type.startsWith("image/") && stat.size > (type === "image/svg+xml" ? SVG_LIMIT : BLOB_LIMIT)) return;
@@ -125,7 +125,7 @@ function resourcePath(media: MediaBlock, cwd: string): string | undefined {
   if (!media.uri || media.text !== undefined) return;
   const path = workspaceFile(media.uri, cwd, media.mime, true);
   if (!path || media.kind === "resource") return path;
-  return format(path)?.includes(`${media.kind}/`) ? path : undefined;
+  return mediaFormat(path)?.includes(`${media.kind}/`) ? path : undefined;
 }
 
 function nativeMedia(path: string, cwd: string, id: string): TspNode {
@@ -136,7 +136,7 @@ function nativeMedia(path: string, cwd: string, id: string): TspNode {
 export function replyMedia(source: string, cwd: string, id: string): TspNode | undefined {
   const path = workspaceFile(source, cwd, undefined, true);
   // Tern Markdown already renders pictures and preserves their alt text.
-  if (path && !format(path)?.startsWith("image/")) return nativeMedia(path, cwd, id);
+  if (path && !mediaFormat(path)?.startsWith("image/")) return nativeMedia(path, cwd, id);
 }
 
 function successfulFileTool(tool: ToolBlock): boolean {
@@ -187,20 +187,20 @@ export function updateToolMedia(tool: ToolBlock, content: AcpToolCallContent[] |
   }
   const diff = edit && !location ? tool.content.find(part => part.type === "diff") : undefined;
   const file = location?.path ?? diff?.path;
-  if (!file || (!native && (edit || !format(file)?.startsWith("image/")))) return;
+  if (!file || (!native && (edit || !mediaFormat(file)?.startsWith("image/")))) return;
   const image = tool.media?.[0];
   const declared = record(tool.rawOutput)?.mimeType;
   let mime = image?.mime ?? (typeof declared === "string" ? declared.split(";", 1)[0].trim().toLowerCase() : undefined);
   if (!edit && !image) {
     const notice = typeof text === "string" && /^Showing binary file of type ([^\s;]+)/i.exec(text);
     if (notice) {
-      if (mime && !format(file, mime)) return;
+      if (mime && !mediaFormat(file, mime)) return;
       mime = notice[1].toLowerCase();
     } else if (!native && tool.content.length) return;
   }
   const path = workspaceFile(file, cwd, mime);
   if (!path) return;
-  const types = format(path)!;
+  const types = mediaFormat(path)!;
   if (image) {
     if (types.startsWith("image/")) {
       image.path = path;
@@ -264,7 +264,8 @@ export function assistantMediaNode(item: Extract<TranscriptItem, { kind: "media"
 
 /** Keep sibling images together: Tern's built-in lightbox steps through them. */
 export function toolGallery(ctx: TranscriptContext, start: number, count: number, seen: Set<string>, locale: Locale): TspNode | undefined {
-  const nodes: TspNode[] = [];
+  const images: TspNode[] = [];
+  const files: TspNode[] = [];
   const key = `gallery:${ctx.items[start]!.id}`;
   const id = `main.${key}`;
   for (let i = start; i < start + count; i++) {
@@ -274,18 +275,23 @@ export function toolGallery(ctx: TranscriptContext, start: number, count: number
       const identity = media.path ?? media.blob;
       if (identity && seen.has(identity)) continue;
       if (identity) seen.add(identity);
-      nodes.push(preview(media, `${id}.${nodes.length}`, ctx, locale, true));
+      const node = preview(media, `${id}.${images.length + files.length}`, ctx, locale, true);
+      if (media.kind === "image") images.push(node);
+      else files.push(node);
     }
   }
-  if (!nodes.length) return;
-  const row: TspNode = { id: `${id}.images`, k: "row", p: { role: "omp.reads.images", wrap: true, gap: "sm" }, c: nodes };
+  const total = images.length + files.length;
+  if (!total) return;
+  const rows: TspNode[] = [];
+  if (images.length) rows.push({ id: `${id}.images`, k: "row", p: { role: "omp.reads.images", wrap: true, gap: "sm" }, c: images });
+  if (files.length) rows.push({ id: `${id}.files`, k: "row", p: { role: "omp.reads.files", wrap: true, gap: "sm" }, c: files });
   const section = ctx.supportsSectionKind !== false;
   return {
     id, k: section ? "section" : "col",
     p: {
       key, role: "omp.reads", chatPart: "note",
-      ...(section ? { head: t(locale, "transcript.media.gallery", { count: nodes.length }), collapsible: true } : {}),
+      ...(section ? { head: t(locale, "transcript.media.gallery", { count: total }), collapsible: true } : {}),
     },
-    c: [row],
+    c: rows,
   };
 }

@@ -1,6 +1,8 @@
 import { type Locale, t } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
 import { buildActionButton, formatCompact, wrapButtonsGroup } from "./composer.ts";
+import { contextFacts, type SessionUsage } from "./usage-dashboard.ts";
+import type { AcpUsageUpdate } from "../acp/types.ts";
 
 export const SESSION_INFO_OVERLAY_ID = "layer.sessionInfo";
 
@@ -25,7 +27,8 @@ export interface SessionInfoData {
   skillCount: number;
   logCount: number;
   mcpSummary?: string;
-  usage: { used: number; size: number } | null;
+  usage: AcpUsageUpdate | null;
+  session?: SessionUsage;
   ternTerm?: string | null;
   ternVersion?: string | null;
   supportedFeatures?: string[];
@@ -75,6 +78,9 @@ export function formatSessionInfoSummary(data: SessionInfoData): string {
     lines.push(
       `Context: ${formatCompact(Math.max(0, data.usage.used))} / ${formatCompact(data.usage.size)} (${pct}%)`,
     );
+  }
+  for (const { k, v } of contextFacts(data.usage, data.session, data.locale ?? "en")) {
+    lines.push(`${k}: ${v}`);
   }
   return lines.join("\n");
 }
@@ -259,6 +265,15 @@ export function buildSessionInfoOverlay(data: SessionInfoData): TspNode {
         value: null,
         label: t(locale, "sessionInfo.contextWaiting"),
       },
+    });
+  }
+
+  const facts = contextFacts(data.usage, data.session, locale);
+  if (facts.length) {
+    contextChildren.push({
+      id: `${SESSION_INFO_OVERLAY_ID}.context.facts`,
+      k: "kv",
+      p: { key: "facts", items: facts },
     });
   }
 

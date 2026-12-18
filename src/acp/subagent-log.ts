@@ -35,6 +35,8 @@ class Transcript {
   private requests = 0;
   private toolCount = 0;
   private activities: { label: string; event?: SubagentEvent; step?: number }[] = [];
+  // Keep the HUD bounded. Only Agent Hub reads the older public tool labels.
+  private earlier?: SubagentEvent[];
   private eventsChanged = false;
   private timeline?: string;
   private decoder = new StringDecoder("utf8");
@@ -116,7 +118,10 @@ class Transcript {
       const rawLabel = file ? `${call.name} ${file}` : call.name;
       const label = redactSecretsInText(rawLabel, detectSecretsInText(rawLabel)).slice(0, 120);
       const step = Number.isSafeInteger(row.step_index) && row.step_index >= 0 ? row.step_index + index + 1 : undefined;
-      if (this.activities.length === MAX_ACTIVITIES) this.activities.shift();
+      if (this.activities.length === MAX_ACTIVITIES) {
+        const oldest = this.activities.shift()!.event;
+        if (oldest) (this.earlier ??= []).push(oldest);
+      }
       this.activities.push({
         label, step,
         event: at === undefined ? undefined : {
@@ -149,6 +154,8 @@ class Transcript {
     if (toolsChanged || this.eventsChanged) {
       const events: SubagentEvent[] = [];
       for (const { event } of this.activities) if (event) events.push(event);
+      if (this.earlier) view.earlierTools = this.earlier;
+      else delete view.earlierTools;
       view.events = events;
       this.eventsChanged = false;
     }

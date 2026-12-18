@@ -8,6 +8,20 @@ import { renderDirective } from "./reply-directives.ts";
 import { holdPartialEmbed, renderEmbed } from "./reply-embeds.ts";
 import type { TranscriptContext, TranscriptItem } from "./transcript.ts";
 
+// Use the transcript snapshot, not a potentially different file on disk.
+// Never allow file contents to terminate the fence and inject more blocks.
+export function writtenFigure(id: string, path: string, source: string): TspNode | undefined {
+  const ext = /\.(svg|mmd|mermaid|obj|ply|wrl|vrml|x3dv|stl|gltf|usda|usd)$/i.exec(path)?.[1]?.toLowerCase();
+  if (!ext || source.length > 512 * 1024 || !source.trim() || source.includes("\0") || /^ {0,3}```/m.test(source)) return;
+  const lang = ext === "mmd" ? "mermaid" : ext;
+  return {
+    id, k: "md", p: {
+      key: id, role: "omp.tool.write.figure",
+      text: `\`\`\`${lang}\n${source.replace(/\r/g, "")}${source.endsWith("\n") ? "" : "\n"}\`\`\``,
+    },
+  };
+}
+
 function isTable(token: Token): token is Tokens.Table {
   return token.type === "table";
 }
@@ -78,7 +92,11 @@ export function replyFigures(item: Reply, ctx: Context): readonly TspNode[] {
   const context = { cwd, autoGraph, supportsStatsKind, supportsTreeKind, supportsWebKind, supportsMediaKind };
   const result: CachedReply = { context, text: item.text, live, nodes: [] };
   if (!chartable && !RICH_BLOCK.test(source) && !(supportsMediaKind && /^ {0,3}!?\[/m.test(source))) {
-    result.nodes.push(markdown(source, 0, live));
+    const body = markdown(source, 0, live);
+    // Tern draws the original code fences itself; never re-lex their payload.
+    const fence = /^ {0,3}(?:`{3,}|~{3,})(svg|mermaid|obj|ply|wrl|vrml|x3dv|stl|gltf|usda|usd)\s*$/im.exec(source);
+    if (fence) body.p!.role = fence[1]!.toLowerCase() === "svg" ? "omp.figure.svg" : "omp.figure";
+    result.nodes.push(body);
     cache.set(item, result);
     return result.nodes;
   }
@@ -114,7 +132,9 @@ export function replyFigures(item: Reply, ctx: Context): readonly TspNode[] {
       const chart = chartFence(token);
       if (!chart) continue;
       flush(end);
-      nodes.push(markdown(chart, nodes.length));
+      const graph = markdown(chart, nodes.length);
+      graph.p!.role = "omp.figure.chart";
+      nodes.push(graph);
       if (live) result.prefix = { source: normalized.slice(0, (prefix?.source.length ?? 0) + end), count: nodes.length };
       continue;
     }

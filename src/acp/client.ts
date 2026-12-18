@@ -23,6 +23,8 @@ export interface AcpClientOptions {
   cwd: string;
   sandbox?: boolean;
   skipPermissions?: boolean;
+  /** Isolated side sessions must not use the host as a filesystem proxy. */
+  disableClientFs?: boolean;
   agent?: string;
   addDirs?: string[];
   onSessionUpdate: (sessionId: string, update: AcpSessionUpdate) => void;
@@ -94,7 +96,7 @@ export class AcpClient {
     const result = await this.request<AcpInitializeResult>("initialize", {
       protocolVersion: 1,
       clientCapabilities: {
-        fs: { readTextFile: true, writeTextFile: true },
+        ...(this.opts.disableClientFs ? {} : { fs: { readTextFile: true, writeTextFile: true } }),
         session: {
           notices: {},
           compaction: {},
@@ -134,7 +136,7 @@ export class AcpClient {
   ): Promise<AcpNewSessionResult> {
     return this.request<AcpNewSessionResult>("session/new", {
       cwd,
-      ...newSessionGuidance(this.initResult?.agentCapabilities),
+      ...newSessionGuidance(this.initResult?.agentCapabilities, undefined, mcpServers?.some(s => s.name === "agy_ask")),
       mcpServers: mcpServers ?? [],
       ...(additionalDirectories && additionalDirectories.length > 0
         ? { additionalDirectories }
@@ -191,8 +193,11 @@ export class AcpClient {
     await this.request("session/delete", { sessionId });
   }
 
-  async listSessions(cwd?: string): Promise<AcpListSessionsResult> {
-    return this.request<AcpListSessionsResult>("session/list", cwd ? { cwd } : {});
+  async listSessions(cwd?: string, cursor?: string): Promise<AcpListSessionsResult> {
+    return this.request<AcpListSessionsResult>("session/list", {
+      ...(cwd ? { cwd } : {}),
+      ...(cursor ? { cursor } : {}),
+    });
   }
 
   async setMode(sessionId: string, modeId: string): Promise<void> {
@@ -363,7 +368,7 @@ export class AcpClient {
         return;
       }
 
-      if (req.method === "fs/read_text_file") {
+      if (!this.opts.disableClientFs && req.method === "fs/read_text_file") {
         const p = req.params as { path: string; line?: number | null; limit?: number | null };
         let content = await readFile(p.path, "utf8");
         if (p.line || p.limit) {
@@ -380,7 +385,7 @@ export class AcpClient {
         return;
       }
 
-      if (req.method === "fs/write_text_file") {
+      if (!this.opts.disableClientFs && req.method === "fs/write_text_file") {
         const p = req.params as { path: string; content: string };
         await writeFile(p.path, p.content, "utf8");
         this.sendJson({
