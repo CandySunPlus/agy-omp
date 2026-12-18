@@ -219,7 +219,7 @@ function buildWelcomeCard(ctx: TranscriptContext): TspNode {
       id: "main.e0.lockup.mark.version",
       k: "text",
       p: {
-        spans: [{ t: versionText, s: "dim" }],
+        spans: [{ t: versionText, s: "dim mono" }],
         key: "version",
         role: "omp.welcome.version",
         wrap: "none",
@@ -297,12 +297,24 @@ function buildWelcomeCard(ctx: TranscriptContext): TspNode {
 
   return {
     id: "main.e0",
-    k: "card",
+    k: "col",
     p: {
       key: "e0",
-      role: "omp.welcome",
+      role: "omp.welcome.block",
     },
-    c: cardChildren,
+    c: [
+      { id: "main.e0.top", k: "spacer", p: { key: "top", size: "sm" } },
+      {
+        id: "main.e0.card",
+        k: "card",
+        p: {
+          key: "welcome",
+          role: "omp.welcome",
+        },
+        c: cardChildren,
+      },
+      { id: "main.e0.bot", k: "spacer", p: { key: "bot", size: "sm" } },
+    ],
   };
 }
 
@@ -616,6 +628,7 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext): TspNode 
             hunks: diff.hunks,
             ...(lang ? { lang } : {}),
             ...(ctx.settings.diffMode !== "auto" ? { mode: ctx.settings.diffMode } : {}),
+            ...(tspStatus === "running" || tspStatus === "pending" ? { stream: true } : {}),
           },
         });
         childIdx++;

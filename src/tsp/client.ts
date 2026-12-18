@@ -39,6 +39,8 @@ export class TspClient {
   private inFlight = 0;
   private cols = process.stdout.columns || 120;
   private dark = true;
+  private reduceMotion = false;
+  private visible = true;
   private hour12 = false;
   private supportedFeatures = new Set<string>();
   private supportedKinds = new Set<string>();
@@ -81,6 +83,14 @@ export class TspClient {
 
   isHour12(): boolean {
     return this.hour12;
+  }
+
+  isReduceMotion(): boolean {
+    return this.reduceMotion;
+  }
+
+  isVisible(): boolean {
+    return this.visible;
   }
 
   hasFeature(name: string): boolean {
@@ -165,6 +175,7 @@ export class TspClient {
       title: opts.title ?? "Antigravity",
       role: opts.role ?? "omp.session",
       ...(opts.chat !== undefined ? { chat: opts.chat } : {}),
+      ...(opts.inline !== undefined ? { inline: opts.inline } : {}),
       ...(opts.font ? { font: opts.font } : {}),
       ...(opts.closable !== undefined ? { closable: opts.closable } : {}),
     });
@@ -449,6 +460,7 @@ export class TspClient {
         if (typeof reply.credits === "number" && reply.credits >= 1) this.maxCredits = reply.credits;
         if (typeof reply.cols === "number") this.cols = reply.cols;
         if (typeof reply.dark === "boolean") this.dark = reply.dark;
+        if (typeof reply.reduceMotion === "boolean") this.reduceMotion = reply.reduceMotion;
         if (typeof reply.hour12 === "boolean") this.hour12 = reply.hour12;
         if (Array.isArray(reply.features)) {
           this.supportedFeatures = new Set(reply.features);
@@ -501,6 +513,10 @@ export class TspClient {
         this.cols = ev.cols;
       } else if (ev.ev === "theme" && typeof ev.dark === "boolean") {
         this.dark = ev.dark;
+      } else if (ev.ev === "motion" && typeof ev.reduce === "boolean") {
+        this.reduceMotion = ev.reduce;
+      } else if (ev.ev === "visible" && typeof ev.visible === "boolean") {
+        this.visible = ev.visible;
       } else if (ev.ev === "features" && Array.isArray(ev.features)) {
         this.supportedFeatures = new Set(ev.features);
       } else if (ev.ev === "checkout" && typeof ev.shown === "boolean") {

@@ -188,7 +188,7 @@ export interface ParityReport {
 
 const DEFAULT_CONFIG_REL = join("docs", "omp-parity.json");
 const SCAN_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".css"]);
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "coverage"]);
+const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "coverage", "testing"]);
 const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 const WIRE_SCHEMA_FILE_RE = /(?:^|[\\/])(tsp|nodes?|kinds?|surface|protocol|wire)\.[cm]?[jt]sx?$/i;
 const EXPORTED_TSP_KIND_RE = /\bexport\s+(?:type|interface)\s+Tsp[A-Za-z0-9_]*\b/;
@@ -262,9 +262,21 @@ export function extractTspAssetsFromSource(source: string, filePath = ""): TspAs
   const composerParts = new Set<string>();
   const features = new Set<string>();
 
-  // 1. Static `omp.*` role strings
-  for (const m of source.matchAll(/["'](omp\.[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*)["']/g)) {
-    if (m[1]) roles.add(m[1]);
+  // 1. Static `omp.*` role strings (skipping telemetry files, JS Symbols, OTel metrics, and status keys)
+  if (!/telemetry/i.test(filePath)) {
+    for (const m of source.matchAll(/["'](omp\.[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*)["']/g)) {
+      if (!m[1]) continue;
+      const prefix = source.slice(Math.max(0, (m.index ?? 0) - 48), m.index ?? 0);
+      if (
+        /(?:\bSymbol|\bcreateCounter|\bcreateHistogram|\bcreateGauge|\bcreateUpDownCounter)\s*\(\s*$/.test(
+          prefix,
+        ) ||
+        /STATUS_KEY\s*=\s*$/.test(prefix)
+      ) {
+        continue;
+      }
+      roles.add(m[1]);
+    }
   }
 
   // 2. Template literal dynamic `omp.*${...}` roles
@@ -304,8 +316,15 @@ export function extractTspAssetsFromSource(source: string, filePath = ""): TspAs
     if (m[1]) extractQuotedLowerTokens(m[1], kinds);
   }
 
-  // Pattern D: wire schema / SDK files (never triggered by mere `import type { TspNode }`)
-  if (WIRE_SCHEMA_FILE_RE.test(filePath) || EXPORTED_TSP_KIND_RE.test(source)) {
+  // Pattern D: wire schema / SDK files (prefer authoritative `TSP_KINDS` / `KINDS` exports when present)
+  const vocabMatches = [
+    ...source.matchAll(/\bexport\s+const\s+(?:TSP_KINDS|KINDS)\s*=\s*\[([\s\S]*?)\]\s*(?:as\s+const)?\s*;/g),
+  ];
+  if (vocabMatches.length > 0) {
+    for (const m of vocabMatches) {
+      if (m[1]) extractQuotedLowerTokens(m[1], kinds);
+    }
+  } else if (WIRE_SCHEMA_FILE_RE.test(filePath) || EXPORTED_TSP_KIND_RE.test(source)) {
     for (const m of source.matchAll(/\bexport\s+type\s+\w*Kind\w*\s*=([^;]+);/g)) {
       if (m[1]) extractQuotedLowerTokens(m[1], kinds);
     }

@@ -30,6 +30,7 @@ export interface ComposerContext {
   usage: AcpUsageUpdate | null;
   quota?: AgyQuotaSnapshot | null;
   tokensPerSec: number;
+  supportsRateKind?: boolean;
   planEntries?: AcpPlanEntry[];
   settings: UiSettings;
   now: number;
@@ -333,10 +334,15 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       p: {
         key: `paste:${paste.n}`,
         role: "omp.composer.chip",
+        kind: "paste",
+        expansion: paste.content,
         tone: "accent",
         head: [{ t: `Paste #${paste.n}`, s: "strong" }],
-        title: "Click to remove pasted text",
-        actions: { click: `remove-paste=${paste.n}` },
+        title: "Click to preview & edit · right-click to remove",
+        actions: {
+          click: `preview-paste=${paste.n}`,
+          menu: [{ id: `remove-paste=${paste.n}`, label: "Remove", icon: "x", danger: true }],
+        },
       },
       c: [
         {
@@ -528,7 +534,8 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       });
     }
   }
-  if (ctx.settings.showRate && ctx.busy && ctx.tokensPerSec > 0) {
+  const showRate = ctx.settings.showRate && ctx.busy && ctx.tokensPerSec > 0;
+  if (showRate && !ctx.supportsRateKind) {
     extraSegs.push({
       id: "dock.composer.bar.extras.rate",
       k: "seg",
@@ -537,6 +544,20 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         text: `${ctx.tokensPerSec.toFixed(1)} tok/s`,
         tone: "muted",
         priority: 10,
+      },
+    });
+  }
+
+  if (showRate && ctx.supportsRateKind) {
+    barChildren.push({
+      id: "dock.composer.bar.rate",
+      k: "rate",
+      p: {
+        key: "rate",
+        role: "omp.composer.rate",
+        value: Number(ctx.tokensPerSec.toFixed(1)),
+        unit: "tok/s",
+        title: "Generation rate",
       },
     });
   }

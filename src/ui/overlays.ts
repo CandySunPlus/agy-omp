@@ -4,6 +4,7 @@ import {
   selectActiveQuotaGroup,
 } from "../acp/agy-usage.ts";
 import type { AcpAvailableCommand, AcpPermissionOption, AcpUsageUpdate } from "../acp/types.ts";
+import type { PastedTextChip } from "../editor/clipboard.ts";
 import { fuzzyMatch } from "../editor/files.ts";
 import type { CompletionTrigger } from "../editor/state.ts";
 import type { TspNode } from "../tsp/types.ts";
@@ -157,12 +158,18 @@ export interface PermissionOverlayData {
   options: AcpPermissionOption[];
 }
 
+export interface PastePreviewData {
+  paste: PastedTextChip;
+  supportsDocKind: boolean;
+}
+
 export type ActiveOverlay =
   | { type: "none" }
   | { type: "picker"; state: ModalPickerState }
   | { type: "prefs"; state: PrefsState }
   | { type: "context"; data: ContextPanelData }
   | { type: "usage"; data: UsagePanelData }
+  | { type: "paste-preview"; data: PastePreviewData }
   | { type: "help" };
 
 export interface LayerContext {
@@ -237,6 +244,8 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
     children.push(buildContextOverlay(ctx.overlay.data));
   } else if (ctx.overlay.type === "usage") {
     children.push(buildUsageOverlay(ctx.overlay.data));
+  } else if (ctx.overlay.type === "paste-preview") {
+    children.push(buildPastePreviewOverlay(ctx.overlay.data));
   } else if (ctx.overlay.type === "picker") {
     children.push(buildModalPicker(ctx.overlay.state));
   } else if (ctx.overlay.type === "help") {
@@ -1295,6 +1304,117 @@ function buildContextOverlay(data: ContextPanelData): TspNode {
         c: footChildren,
       },
     ],
+  };
+}
+
+function buildPastePreviewOverlay(data: PastePreviewData): TspNode {
+  const { paste, supportsDocKind } = data;
+  const countLabel =
+    paste.lineCount > 1 ? `+${paste.lineCount} lines` : `${paste.charCount} chars`;
+  const trimmed = paste.content.trim();
+  let isJson = false;
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      JSON.parse(trimmed);
+      isJson = true;
+    } catch {
+      // Fall back to plain code view when invalid JSON
+    }
+  }
+
+  const bodyNode: TspNode = supportsDocKind
+    ? {
+        id: "layer.chipPreview.body",
+        k: "doc",
+        p: {
+          key: "body",
+          max: { w: "80ch" },
+          text: paste.content,
+          edit: true,
+          title: "Double-click to edit",
+        },
+      }
+    : {
+        id: "layer.chipPreview.body",
+        k: "code",
+        p: {
+          key: "body",
+          max: { w: "80ch" },
+          text: paste.content,
+          ...(isJson ? { lang: "json" } : {}),
+        },
+      };
+
+  const footNode: TspNode = {
+    id: "layer.chipPreview.foot",
+    k: "row",
+    p: { align: "center", gap: "sm", key: "foot", role: "omp.actions" },
+    c: [
+      { id: "layer.chipPreview.foot.fill", k: "spacer", p: { grow: 1, key: "fill" } },
+      {
+        id: "layer.chipPreview.foot.remove",
+        k: "row",
+        p: {
+          align: "center",
+          gap: "xs",
+          key: "remove",
+          role: "omp.btn",
+          tone: "error",
+          title: "Remove pasted text",
+          actions: { click: `remove-paste=${paste.n}` },
+        },
+        c: [
+          {
+            id: "layer.chipPreview.foot.remove.label",
+            k: "text",
+            p: { text: "Remove", key: "label" },
+          },
+        ],
+      },
+      {
+        id: "layer.chipPreview.foot.close",
+        k: "row",
+        p: {
+          align: "center",
+          gap: "xs",
+          key: "close",
+          role: "omp.btn",
+          tone: "accent",
+          title: "Close  escape",
+          actions: { click: "close-overlay" },
+        },
+        c: [
+          {
+            id: "layer.chipPreview.foot.close.label",
+            k: "text",
+            p: { text: "Close", key: "label" },
+          },
+          {
+            id: "layer.chipPreview.foot.close.keys",
+            k: "kbd",
+            p: { keys: ["escape"], key: "keys" },
+          },
+        ],
+      },
+    ],
+  };
+
+  return {
+    id: "layer.chipPreview",
+    k: "overlay",
+    p: {
+      key: "preview",
+      role: "omp.composer.chipPreview",
+      anchor: { node: `dock.composer.chips.paste:${paste.n}`, side: "above" },
+      size: "md",
+      modal: true,
+      lightDismiss: true,
+      head: `Paste #${paste.n}`,
+      meta: countLabel,
+      actions: { outside: "close-overlay" },
+      foot: "layer.chipPreview.foot",
+    },
+    c: [bodyNode, footNode],
   };
 }
 

@@ -124,6 +124,46 @@ describe("extractTspAssetsFromSource", () => {
     const bag = extractTspAssetsFromSource(wireSchema, "packages/wire/src/tsp.ts");
     expect(bag.kinds).toEqual(["col", "marquee", "text"]);
   });
+
+  test("filters Symbol/OTel/status-key role noise and prefers exported TSP_KINDS vocabulary", () => {
+    const telemetrySrc = `const r = "omp.composer.prediction.outcome";`;
+    expect(
+      extractTspAssetsFromSource(
+        telemetrySrc,
+        "packages/coding-agent/src/modes/controllers/composer-prediction-telemetry.ts",
+      ).roles,
+    ).toEqual([]);
+
+    const noisySrc = `
+      const kSym = Symbol("omp.toolMatch");
+      const m = meter.createCounter("omp.composer.prediction.requests");
+      const h = meter.createHistogram("omp.composer.prediction.duration");
+      const SCHEDULED_PROMPTS_STATUS_KEY = "omp.schedule";
+      const real = { role: "omp.welcome.block" };
+    `;
+    expect(extractTspAssetsFromSource(noisySrc, "packages/coding-agent/src/ui/frame.tsx").roles).toEqual([
+      "omp.welcome.block",
+    ]);
+
+    const wireWithAuthoritativeKinds = `
+      export const TSP_KINDS = [
+        "col",
+        "rate",
+        "doc",
+      ] as const;
+      export interface TspPrefsControl {
+        k: "switch" | "choice";
+      }
+      export interface TspPrefsSwitch {
+        k: "switch";
+      }
+    `;
+    expect(extractTspAssetsFromSource(wireWithAuthoritativeKinds, "packages/wire/src/tsp.ts").kinds).toEqual([
+      "col",
+      "doc",
+      "rate",
+    ]);
+  });
 });
 
 describe("scanDirectoryAssets on real agy-omp workspace", () => {

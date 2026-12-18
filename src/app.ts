@@ -3297,6 +3297,16 @@ export class AgyOmpApp {
       return;
     }
 
+    // 1b3. Pasted-text chip preview popover keys
+    if (this.overlay.type === "paste-preview") {
+      if (key.name === "escape") {
+        this.overlay = { type: "none" };
+        this.syncFocus();
+        this.scheduleRender();
+      }
+      return;
+    }
+
     // 1c. Native Prefs Settings keys
     if (this.overlay.type === "prefs") {
       this.handlePrefsKey(this.overlay.state, key);
@@ -4249,6 +4259,29 @@ export class AgyOmpApp {
       }
     }
 
+    // 5c. In-place paste preview (`doc` editor) or native paste chip edits
+    if (
+      ev.ev === "change" &&
+      ev.id === "layer.chipPreview.body" &&
+      typeof ev.text === "string" &&
+      this.overlay.type === "paste-preview"
+    ) {
+      this.updatePastedTextContent(this.overlay.data.paste.n, ev.text);
+      return;
+    }
+    if (
+      ev.ev === "change" &&
+      typeof ev.id === "string" &&
+      ev.id.startsWith("dock.composer.chips.paste:") &&
+      typeof ev.value === "string"
+    ) {
+      const pasteNum = Number.parseInt(ev.id.slice("dock.composer.chips.paste:".length), 10);
+      if (Number.isFinite(pasteNum)) {
+        this.updatePastedTextContent(pasteNum, ev.value);
+      }
+      return;
+    }
+
     // 6. Generic button / chip / message actions
     if (ev.ev === "action") {
       if (
@@ -4259,6 +4292,37 @@ export class AgyOmpApp {
         const imgId = ev.id.slice("dock.composer.chips.img:".length);
         this.attachedImages = this.attachedImages.filter((im) => im.id !== imgId);
         this.scheduleRender();
+        return;
+      }
+      if (
+        ev.act === "preview-paste" ||
+        (typeof ev.act === "string" && ev.act.startsWith("preview-paste="))
+      ) {
+        const rawN =
+          typeof ev.value === "string" || typeof ev.value === "number"
+            ? String(ev.value)
+            : typeof ev.act === "string" && ev.act.includes("=")
+              ? ev.act.slice(ev.act.indexOf("=") + 1)
+              : "";
+        const pasteNum = Number.parseInt(rawN, 10);
+        if (Number.isFinite(pasteNum)) {
+          if (this.overlay.type === "paste-preview" && this.overlay.data.paste.n === pasteNum) {
+            this.overlay = { type: "none" };
+          } else {
+            const target = this.pastedTexts.find((p) => p.n === pasteNum);
+            if (target) {
+              this.overlay = {
+                type: "paste-preview",
+                data: {
+                  paste: target,
+                  supportsDocKind: this.tsp.hasKind("doc"),
+                },
+              };
+            }
+          }
+          this.syncFocus();
+          this.scheduleRender();
+        }
         return;
       }
       if (
@@ -4278,6 +4342,10 @@ export class AgyOmpApp {
           if (target && this.editor.text.includes(target.token)) {
             const nextText = this.editor.text.split(target.token).join("");
             this.editor.setText(nextText, Math.min(this.editor.cursor, nextText.length));
+          }
+          if (this.overlay.type === "paste-preview" && this.overlay.data.paste.n === pasteNum) {
+            this.overlay = { type: "none" };
+            this.syncFocus();
           }
           this.scheduleRender();
         }
@@ -4476,6 +4544,31 @@ export class AgyOmpApp {
     }
   }
 
+  private updatePastedTextContent(pasteNum: number, nextRaw: string): void {
+    const normalized = nextRaw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    // Clearing all text mid-edit leaves the chip intact; explicit Remove or draft deletion removes it.
+    if (!normalized) return;
+    const target = this.pastedTexts.find((p) => p.n === pasteNum);
+    if (!target || target.content === normalized) return;
+
+    const lineCount = normalized.split("\n").length;
+    const charCount = normalized.length;
+    const nextToken = formatPasteToken(pasteNum, lineCount, charCount);
+    if (nextToken !== target.token && this.editor.text.includes(target.token)) {
+      const nextDraft = this.editor.text.split(target.token).join(nextToken);
+      this.editor.setText(nextDraft, Math.min(this.editor.cursor, nextDraft.length), false);
+    }
+
+    target.content = normalized;
+    target.lineCount = lineCount;
+    target.charCount = charCount;
+    target.token = nextToken;
+    if (this.overlay.type === "paste-preview" && this.overlay.data.paste.n === pasteNum) {
+      this.overlay.data.paste = target;
+    }
+    this.scheduleRender();
+  }
+
   // ---- Rendering ----
 
   private scheduleRender(): void {
@@ -4490,6 +4583,16 @@ export class AgyOmpApp {
 
   private buildRegions() {
     const now = Date.now();
+    if (this.overlay.type === "paste-preview") {
+      const previewPasteNum = this.overlay.data.paste.n;
+      const livePaste = this.pastedTexts.find((p) => p.n === previewPasteNum);
+      if (livePaste) {
+        this.overlay.data.paste = livePaste;
+      } else {
+        this.overlay = { type: "none" };
+        this.syncFocus();
+      }
+    }
     const modelLabel = this.getModelLabel();
     const modeLabel = this.getModeLabel();
     const effortLabel = this.getEffortLabel();
@@ -4539,7 +4642,7 @@ export class AgyOmpApp {
     const dock = buildDockRegion({
       draftText: this.editor.text,
       cursor: this.editor.cursor,
-      decor: this.editor.getDecorations(),
+      decor: this.editor.getDecorations(this.pastedTexts),
       ghost,
       attachedImages: this.attachedImages,
       pastedTexts: this.pastedTexts,
@@ -4554,7 +4657,7 @@ export class AgyOmpApp {
         return `${imgNote}${q.displayText ?? q.text}`.trim();
       }),
       hasPendingPermission: this.pendingPermission !== null,
-      hasModalOverlay: this.overlay.type !== "none",
+      hasModalOverlay: this.overlay.type !== "none" && this.overlay.type !== "paste-preview",
       modelLabel,
       modeLabel,
       isYoloMode: this.yoloMode,
@@ -4568,6 +4671,7 @@ export class AgyOmpApp {
       usage: this.usage,
       quota: this.quota,
       tokensPerSec: this.tokensPerSec,
+      supportsRateKind: this.tsp.hasKind("rate"),
       planEntries: this.latestPlanEntries,
       settings: this.settings,
       now,
