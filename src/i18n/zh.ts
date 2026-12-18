@@ -751,6 +751,7 @@ export const zh: Record<EnMessageKey, string> = {
   "cli.help.agent": "Antigravity 智能体配置名",
   "cli.help.sandbox": "启用终端沙盒运行 Antigravity",
   "cli.help.skipPerms": "自动批准所有工具权限请求",
+  "cli.help.version": "显示版本号",
   "cli.help.help": "显示此帮助信息",
 
   // ACP proxy
