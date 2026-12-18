@@ -9,6 +9,19 @@ import type { TranscriptContext, TranscriptItem } from "./transcript.ts";
 export interface FleetIndex {
   children: ReadonlyMap<string, readonly SubagentView[]>;
   known: ReadonlyMap<string, SubagentView | null>;
+  labels: ReadonlyMap<string, string>;
+  display: readonly SubagentView[];
+}
+
+const uuid = /[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i;
+const safeId = /^[\w-]+(?:\.[\w-]+)*$/;
+const safeRole = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}_. #+-]*$/u;
+
+function displayRole(agent: SubagentView, fallback: string): string {
+  const role = agent.role.replace(/\s+/g, " ").trim();
+  // A role becomes Markdown source, not just the text of a Tern mark.
+  if (role === agent.id || uuid.test(role) || !safeRole.test(role) || /\bwww\./i.test(role)) return fallback;
+  return role;
 }
 
 // The tracker updates views in place. Index identities once per render, never
@@ -17,29 +30,62 @@ export function fleetIndex(agents: readonly SubagentView[] | undefined): FleetIn
   if (!agents?.length) return;
   const children = new Map<string, SubagentView[]>();
   const known = new Map<string, SubagentView | null>();
+  const labels = new Map<string, string>();
+  const ordinals = new Map<string, number>();
+  function register(key: string, agent: SubagentView) {
+    const previous = known.get(key);
+    known.set(key, previous === undefined || previous === agent ? agent : null);
+  }
   for (const agent of agents) {
     if (agent.parentId) {
       const siblings = children.get(agent.parentId);
       if (siblings) siblings.push(agent);
       else children.set(agent.parentId, [agent]);
     }
-    if (agent.conversationId) known.set(`conversation://${agent.conversationId}`, agent);
-    for (const name of [agent.id, agent.role]) {
-      if (!safeId.test(name)) continue;
-      const previous = known.get(name);
-      known.set(name, previous === undefined || previous === agent ? agent : null);
+    if (agent.conversationId) {
+      const key = agent.conversationId.toLowerCase();
+      register(`conversation://${key}`, agent);
+      register(key, agent);
     }
+    if (safeId.test(agent.id)) register(agent.id, agent);
+    if (safeRole.test(agent.role)) register(agent.role, agent);
+    const role = displayRole(agent, `Agent ${labels.size + 1}`);
+    labels.set(agent.id, role);
+    ordinals.set(role, ordinals.has(role) ? 1 : 0);
   }
-  return { children, known };
+  // Some Tern versions match by literal label. Reserve even user-supplied
+  // names such as "Reviewer #1" before numbering siblings in spawn order.
+  for (const [id, role] of labels) {
+    let next = ordinals.get(role)!;
+    if (!next) continue;
+    while (ordinals.has(`${role} #${next}`)) next++;
+    labels.set(id, `${role} #${next}`);
+    ordinals.set(role, next + 1);
+  }
+  // Only project views whose public labels differ. Actions and the tracker
+  // continue to use the original records and opaque call IDs.
+  let display: SubagentView[] | undefined;
+  for (const [i, agent] of agents.entries()) {
+    const role = labels.get(agent.id)!;
+    if (agent.role !== role) (display ??= agents.slice())[i] = { ...agent, role };
+  }
+  return { children, known, labels, display: display ?? agents };
 }
 
-interface Reference { from: number; to: number; name: string; label?: string }
+interface Reference { from: number; to: number; name: string }
 const references = new WeakMap<TspNode, Reference[]>();
-const safeId = /^[\w-]+(?:\.[\w-]+)*$/;
-const mention = /(?<![\p{L}\p{N}_./:@=\\%#-])agent:\/\/([\w-]+(?:\.[\w-]+)*)(?=$|[\s,;!)*~'"。，！？、；）]|[.?:](?=$|\s))/gu;
+const proseMention = new RegExp(String.raw`agent://([\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)*)|(?:conversation://)?${uuid.source}`, "igu");
+const inlineId = new RegExp("^`(" + uuid.source + ")`$", "i");
+const conversationLink = new RegExp(String.raw`^\[[\p{L}\p{M}\p{N}_. #+-]+\]\((conversation://${uuid.source})\)$`, "iu");
 
-// Match only plain text leaves. In particular, link labels are also text
-// tokens, but their parent (like code, images and HTML) isn't prose.
+function standalone(text: string, from: number, to: number): boolean {
+  if (from && !/[\s(*~'“"‘（：，、；「]/.test(text[from - 1]!)) return false;
+  if (to === text.length || /[\s,;!)*~'”"’。，！？、；）：」]/.test(text[to]!)) return true;
+  return /[.?:]/.test(text[to]!) && (to + 1 === text.length || /\s/.test(text[to + 1]!));
+}
+
+// Do not descend into link labels, images, code or HTML. agy also emits
+// standalone conversation IDs as a single inline code span.
 function proseReferences(source: string): Reference[] {
   const refs: Reference[] = [];
   function visit(tokens: Token[], raw: string, offset: number) {
@@ -53,14 +99,22 @@ function proseReferences(source: string): Reference[] {
         if (/^<\//.test(token.raw)) html = Math.max(0, html - 1);
         else if (/^<[a-z]/i.test(token.raw) && !/\/>$/.test(token.raw)) html++;
       }
-      if (html || (!token.raw.includes("agent://") && !token.raw.includes("conversation://"))) continue;
+      if (html) continue;
       const from = offset + start;
       switch (token.type) {
         case "link": {
           // agy links a spawned child by conversation UUID. Only plain labels
           // targeting an exact locally verified conversation are eligible.
-          const link = /^\[([\p{L}\p{N}_. -]+)\]\((conversation:\/\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\)$/iu.exec(token.raw);
-          if (link) refs.push({ from, to: from + token.raw.length, name: link[2]!, label: link[1]! });
+          const link = conversationLink.exec(token.raw);
+          if (link) refs.push({ from, to: from + token.raw.length, name: link[1]!.toLowerCase() });
+          break;
+        }
+        case "codespan": {
+          const to = from + token.raw.length;
+          const code = inlineId.exec(token.raw);
+          if (code && standalone(source, from, to)) {
+            refs.push({ from, to, name: `conversation://${code[1]!.toLowerCase()}` });
+          }
           break;
         }
         case "list": visit(token.items, token.raw, from); break;
@@ -68,9 +122,12 @@ function proseReferences(source: string): Reference[] {
         case "strong": case "em": case "del": case "text":
           if (token.tokens) visit(token.tokens, token.raw, from);
           else if (token.type === "text") {
-            for (const match of token.raw.matchAll(mention)) {
+            for (const match of token.raw.matchAll(proseMention)) {
               const pos = from + match.index;
-              refs.push({ from: pos, to: pos + match[0].length, name: match[1]! });
+              const to = pos + match[0].length;
+              if (standalone(source, pos, to)) {
+                refs.push({ from: pos, to, name: match[1] ?? `conversation://${match[0].slice(-36).toLowerCase()}` });
+              }
             }
           }
       }
@@ -82,36 +139,54 @@ function proseReferences(source: string): Reference[] {
 
 // Tern emits fleet.thread=<id> from the agent:// mark itself. Only shorten
 // the displayed source, leaving the original reply and copy actions untouched.
-export function markFleetReferences(node: TspNode, known: ReadonlyMap<string, SubagentView | null>): TspNode {
+export function markFleetReferences(node: TspNode, index: FleetIndex): TspNode {
   const text = node.p?.text;
-  if (node.k !== "md" || node.p?.stream || typeof text !== "string" ||
-    (!text.includes("agent://") && !text.includes("conversation://"))) return node;
+  if (node.k !== "md" || typeof text !== "string") return node;
+  // A completed conversation link can be displayed before the paragraph
+  // ends. Don't resolve a growing agent:// prefix to a different sibling.
+  if (node.p?.stream && !uuid.test(text)) return node;
   let refs = references.get(node);
-  if (!refs) references.set(node, refs = proseReferences(text));
+  if (!refs) {
+    refs = text.includes("agent://") || uuid.test(text) ? proseReferences(text) : [];
+    references.set(node, refs);
+  }
+  if (!refs.length) return node;
   let shown = "";
   let cursor = 0;
   const marks = [];
   for (const ref of refs) {
-    const agent = known.get(ref.name);
+    if (node.p?.stream && !ref.name.startsWith("conversation://") && !uuid.test(ref.name)) continue;
+    const agent = index.known.get(ref.name);
     if (!agent || !safeId.test(agent.id)) continue;
     let before = text.slice(cursor, ref.from);
-    let label = ref.label ?? ref.name;
+    const label = index.labels.get(agent.id)!;
     let end = ref.to;
-    if (ref.label) {
-      // agy often writes **Name** ([Name](conversation://…)). Draw one chip.
-      const prefix = `**${label}** (`;
-      if (before.endsWith(prefix) && text[end] === ")") {
-        before = before.slice(0, -prefix.length);
-        end++;
+    // Collapse agy's **Role** (link) and **子代理 1 - Role**：`uuid`
+    // only when the heading agrees with this verified child.
+    // agy may put the file being examined between a bold name and its
+    // conversation link. Tern marks every matching label, even inside bold
+    // text. Place the chip at the name and keep the file link after it.
+    let after = "";
+    const title = /\*\*(?:(?:子代理|Subagent)\s*\d+\s*[-–—]\s*)?([^*\n]+)\*\*[ \t]*([（(:：])([^*\n]*)$/i.exec(before);
+    if (title && (title[1] === agent.role || title[1] === label)) {
+      const close = title[2] === "(" ? ")" : title[2] === "（" ? "）" : "";
+      const context = title[3]!.trim();
+      if (!context && (!close || text[end] === close)) {
+        before = before.slice(0, title.index);
+        end += close.length;
+      } else if (close && context.includes("](file://")) {
+        if (context.endsWith(`${close}：`) || context.endsWith(`${close}:`)) {
+          after = title[2] + context.slice(0, -1);
+        } else if (text[end] === close && context.endsWith("·")) {
+          after = title[2] + context.slice(0, -1).trimEnd();
+        }
+        if (after) before = before.slice(0, title.index);
       }
-      // Some Tern versions match marks by literal text, not offsets.
-      // Two equally named agents must not route to the same conversation.
-      if (known.get(label) === null) label = `${label} · ${agent.id}`;
     }
     shown += before;
     marks.push({ t: label, from: shown.length, to: shown.length + label.length,
       href: `agent://${agent.id}`, status: fleetStatus(agent) });
-    shown += label;
+    shown += label + after;
     cursor = end;
   }
   return cursor ? { ...node, p: { ...node.p, text: shown + text.slice(cursor), marks } } : node;
@@ -177,9 +252,10 @@ export function appendThread(nodes: TspNode[], base: string, agent: SubagentView
   nodes.push(actions(base, agent, ctx, locale, false));
 }
 
-export function buildFleetSent(item: Extract<TranscriptItem, { kind: "sent" }>, locale: Locale): TspNode {
+export function buildFleetSent(item: Extract<TranscriptItem, { kind: "sent" }>, locale: Locale, index?: FleetIndex): TspNode {
   const id = `main.${item.id}`;
-  const to = t(locale, "transcript.fleet.sent", { name: item.agent.role });
+  const name = index?.labels.get(item.agent.id) ?? displayRole(item.agent, "Agent");
+  const to = t(locale, "transcript.fleet.sent", { name });
   return {
     id, k: "row",
     p: { key: item.id, at: item.at, role: "omp.fleet.sent", ref: item.agent.id, gap: "xs", align: "baseline" },
@@ -190,8 +266,9 @@ export function buildFleetSent(item: Extract<TranscriptItem, { kind: "sent" }>, 
   };
 }
 
-export function buildFleetReceipt(item: Extract<TranscriptItem, { kind: "receipt" }>, ctx: TranscriptContext, locale: Locale): TspNode {
+export function buildFleetReceipt(item: Extract<TranscriptItem, { kind: "receipt" }>, ctx: TranscriptContext, locale: Locale, index?: FleetIndex): TspNode {
   const { agent } = item;
+  const name = index?.labels.get(agent.id) ?? displayRole(agent, "Agent");
   const id = `main.${item.id}`;
   const status = fleetStatus(agent);
   const glyph = { done: "✓", failed: "▲", stopped: "■", queued: "○", running: "●" }[status];
@@ -202,7 +279,7 @@ export function buildFleetReceipt(item: Extract<TranscriptItem, { kind: "receipt
   const line = summary.length > 240 ? `${summary.slice(0, 239)}…` : summary;
   const head: TspNode[] = [
     { id: `${id}.glyph`, k: "text", p: { key: "glyph", role: "omp.fleet.receipt.glyph", text: glyph, wrap: "none" } },
-    { id: `${id}.name`, k: "text", p: { key: "name", role: "omp.fleet.receipt.name", text: agent.role, wrap: "none" } },
+    { id: `${id}.name`, k: "text", p: { key: "name", role: "omp.fleet.receipt.name", text: name, wrap: "none" } },
     { id: `${id}.verb`, k: "text", p: { key: "verb", role: "omp.fleet.receipt.verb", text: verb, wrap: "none" } },
   ];
   if (meta) head.push({ id: `${id}.meta`, k: "text", p: { key: "meta", role: "omp.fleet.receipt.meta", spans: [{ s: "dim", t: meta }], wrap: "none" } });
@@ -210,5 +287,5 @@ export function buildFleetReceipt(item: Extract<TranscriptItem, { kind: "receipt
   if (line) c.push({ id: `${id}.line`, k: "text", p: { key: "line", role: "omp.fleet.receipt.line", text: line, wrap: "none" } });
   c.push(actions(id, agent, ctx, locale, true));
   return { id, k: "col", p: { key: item.id, role: "omp.fleet.receipt", at: item.at, ref: agent.id, status, gap: "xs",
-    aria: `${glyph} ${agent.role} ${verb}${meta ? ` · ${meta}` : ""}${line ? `, ${line}` : ""}` }, c };
+    aria: `${glyph} ${name} ${verb}${meta ? ` · ${meta}` : ""}${line ? `, ${line}` : ""}` }, c };
 }

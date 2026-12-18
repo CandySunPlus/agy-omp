@@ -2,6 +2,7 @@ import type { SubagentEvent, SubagentView } from "../acp/subagents.ts";
 import { type Locale, t } from "../i18n/index.ts";
 import type { TspNode, TspNodeProps } from "../tsp/types.ts";
 import { formatCompact, formatDuration } from "./composer.ts";
+import { taskBrief, taskModel } from "./task-brief.ts";
 import { type FleetState, fleetAddressable, fleetLive, fleetOrder, fleetStatus } from "./fleet.ts";
 
 type Status = keyof typeof GLYPHS;
@@ -106,8 +107,9 @@ function agentCard(agent: SubagentView, ctx: TrayContext, locale: Locale): TspNo
     role: "omp.tray.outcome", spans: [{ t: t(locale, "subagent.failed"), s: "error" }], wrap: "none", shrink: 0,
   }));
   const meta: TspNode[] = [];
-  if (agent.model) meta.push(node(`${id}.meta.model`, "text", {
-    role: "omp.tray.model", text: agent.model, wrap: "none", truncate: "end", grow: 1, shrink: 1,
+  const model = taskModel(agent.model);
+  if (model) meta.push(node(`${id}.meta.model`, "text", {
+    role: "omp.tray.model", text: model, wrap: "none", truncate: "end", grow: 1, shrink: 1,
   }));
   const tokens = stats(agent, locale);
   if (tokens) meta.push(node(`${id}.meta.stats`, "text", { role: "omp.tray.stats", text: tokens, wrap: "none" }));
@@ -152,7 +154,7 @@ function doneEntry(agent: SubagentView, locale: Locale): TspNode {
   const id = `dock.tray.peek.done.${Bun.hash(agent.id).toString(36)}`;
   const status = fleetStatus(agent);
   const duration = agent.endedAt !== undefined && agent.startedAt !== undefined ? formatDuration(agent.endedAt - agent.startedAt) : "";
-  const meta = [agent.model, duration, toolsText(locale, agent.toolCount)].filter(Boolean).join(" · ");
+  const meta = [taskModel(agent.model), duration, toolsText(locale, agent.toolCount)].filter(Boolean).join(" · ");
   const result = line(agent.result || agent.activities.at(-1) || "");
   const children = [dot(id, status), name(id, agent.role, false)];
   if (meta) children.push(node(`${id}.meta`, "text", { role: "omp.tray.meta", spans: [{ t: meta, s: "dim" }], wrap: "none" }));
@@ -187,7 +189,7 @@ function peek(agent: SubagentView | undefined, done: SubagentView[], doneTitle: 
   const head = [dot(h, agent ? fleetStatus(agent) : "done"), name(h, agent?.role ?? doneTitle, false)];
   const body = [node(h, "row", { role: "omp.tray.peek.head", gap: "xs", align: "center" }, head)];
   if (agent) {
-    const meta = [agent.typeName, agent.model, toolsText(locale, agent.toolCount), stats(agent, locale)].filter(Boolean).join(" · ");
+    const meta = [agent.typeName, taskModel(agent.model), toolsText(locale, agent.toolCount), stats(agent, locale)].filter(Boolean).join(" · ");
     if (meta) head.push(node(`${h}.meta`, "text", {
       role: "omp.tray.peek.meta", text: meta, wrap: "none", truncate: "end", grow: 1, shrink: 1,
     }));
@@ -204,7 +206,8 @@ function peek(agent: SubagentView | undefined, done: SubagentView[], doneTitle: 
     else if (!fleetLive(agent)) head.push(node(`${h}.dismiss`, "button", {
       text: t(locale, "tray.dismiss"), size: "sm", actions: { click: `tray.dismiss=${agent.id}` },
     }));
-    if (agent.prompt) body.push(node(`${id}.task`, "text", { role: "omp.tray.peek.task", text: line(agent.prompt), wrap: "none", truncate: "end" }));
+    const task = taskBrief(agent);
+    if (task) body.push(node(`${id}.task`, "text", { role: "omp.tray.peek.task", text: task, wrap: "none", truncate: "end" }));
     if (agent.events?.length) body.push(node(`${id}.tail`, "col", { role: "omp.tray.tail" },
       agent.events.slice(-TAIL_LIMIT).map((event, i) => eventRow(event, i, now, locale))));
   } else {

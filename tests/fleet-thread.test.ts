@@ -78,22 +78,103 @@ test("settled Markdown chips follow verified children and ambiguity without chan
   item.live = false;
   expect(body().marks).toEqual([
     { t: "Supervisor", from: 4, to: 14, href: "agent://call_top", status: "running" },
-    { t: "call_top", from: 21, to: 29, href: "agent://call_top", status: "running" },
+    { t: "Supervisor", from: 21, to: 31, href: "agent://call_top", status: "running" },
   ]);
   expect(body().text).toContain(`(conversation://${uuid})`);
   agent.conversationId = uuid;
   agent.state = "reported";
   agents.push({ ...root, id: "second" });
   const updated = body();
-  expect(updated.text).toBe(text.replace("agent://call_top.", "call_top.").replace(`[Supervisor](conversation://${uuid})`, "Supervisor · call_top"));
+  expect(updated.text).toBe(text.replace("agent://call_top.", "Supervisor #1.").replace(`[Supervisor](conversation://${uuid})`, "Supervisor #1"));
   expect(updated.marks).toMatchObject([
-    { t: "call_top", href: "agent://call_top", status: "done" },
-    { t: "Supervisor · call_top", href: "agent://call_top", status: "done" },
+    { t: "Supervisor #1", href: "agent://call_top", status: "done" },
+    { t: "Supervisor #1", href: "agent://call_top", status: "done" },
   ]);
   expect(item.text).toBe(text);
   agents.length = 0;
   expect(body().text).toBe(text);
   expect(body().marks).toBeUndefined();
+});
+
+const second = "abcdef12-aaaa-bbbb-cccc-abcd12345678";
+
+function reply(agents: SubagentView[], text: string) {
+  const ctx = context(agents);
+  ctx.items.push({ id: "answer", kind: "reply", live: false, at: 0, text });
+  return nodes(ctx).find(n => n.id === "main.answer.body")!.p!;
+}
+
+test("agy's numbered Chinese replies, conversation links and inline IDs route by verified child", () => {
+  const arch = { ...root, id: `child_${uuid}`, role: "架构分析师", conversationId: uuid };
+  const review = { ...root, id: "child_review", role: "审阅者", conversationId: second };
+  const text = `**子代理 1 - 架构分析师**：[${uuid}](conversation://${uuid})\n` +
+    `**审阅者** ([会话链接](conversation://${second}))\n` +
+    `agent://架构分析师、\`${second.toUpperCase()}\`、${uuid}。`;
+  const body = reply([arch, review], text);
+  const shown = "架构分析师\n审阅者\n架构分析师、审阅者、架构分析师。";
+  expect(body.text).toBe(shown);
+  const mark = (agent: SubagentView, from: number) => ({
+    t: agent.role, from, to: from + agent.role.length, href: `agent://${agent.id}`, status: "running",
+  });
+  expect(body.marks).toEqual([mark(arch, 0), mark(review, 6), mark(arch, 10), mark(review, 16), mark(arch, 20)]);
+});
+
+test("complete conversation references resolve while the following text is still arriving", () => {
+  const ctx = context([{ ...root, conversationId: uuid }]);
+  const text = `conversation://${uuid} · [会话](conversation://${uuid}) · agent://${uuid} · agent://Super`;
+  ctx.items.push({ id: "stream", kind: "reply", live: true, at: 1, text });
+  const shown = nodes(ctx).find(n => n.id === "main.stream.body")!.p!;
+  expect(shown.text).toBe("Supervisor · Supervisor · Supervisor · agent://Super");
+  expect(shown.marks).toMatchObject([0, 1, 2].map(() => ({ href: "agent://call_top" })));
+});
+
+test("same-role agents retain distinct targets alongside unrelated file links", () => {
+  const file = "[arch.txt](file:///tmp/sample/arch.txt)";
+  const body = reply([
+    { ...root, id: "first", role: "架构分析师", conversationId: uuid },
+    { ...root, id: "second", role: "架构分析师", conversationId: second },
+  ], `读取 ${file}：[会话链接](conversation://${second})、[${uuid}](conversation://${uuid})。`);
+  expect(body.text).toBe(`读取 ${file}：架构分析师 #2、架构分析师 #1。`);
+  expect(body.marks).toMatchObject([
+    { t: "架构分析师 #2", href: "agent://second" },
+    { t: "架构分析师 #1", href: "agent://first" },
+  ]);
+});
+
+test("agy file references keep their links without repeating each child chip", () => {
+  const file = "[arch.txt](file:///work/arch.txt)";
+  const agent = { ...root, conversationId: uuid, role: "架构分析师" };
+  const body = reply([agent], `- **架构分析师**（读取 ${file}）：[会话链接](conversation://${uuid})\n` +
+    `- **架构分析师**（${file} · [会话](conversation://${uuid})）：已完成`);
+  expect(body.text).toBe(`- 架构分析师（读取 ${file}）\n- 架构分析师（${file}）：已完成`);
+});
+
+test("chip names are unique even when roles contain ordinals, IDs, or injected Markdown", () => {
+  const agents = ["Reviewer", "Reviewer", "Reviewer #1", `child_${uuid}`, "[click](https://example.org)"]
+    .map((role, i) => ({ ...root, id: `call_${i}`, role }));
+  const body = reply(agents, agents.map(a => `agent://${a.id}`).join(", "));
+  expect(body.text).toBe("Reviewer #2, Reviewer #3, Reviewer #1, Agent 4, Agent 5");
+});
+
+test("duplicate conversation IDs and unsafe routing IDs cannot produce clickable marks", () => {
+  const text = `agent://Supervisor ${uuid} [会话](conversation://${uuid}) \`${second}\``;
+  const body = reply([
+    { ...root, conversationId: uuid },
+    { ...root, id: "other", conversationId: uuid },
+    { ...root, id: "unsafe/query", conversationId: second },
+  ], text);
+  expect(body.text).toBe(text);
+  expect(body.marks).toBeUndefined();
+});
+
+test("only standalone verified UUIDs become chips, never URL fragments, identifiers, links, HTML or code", () => {
+  const text = `path/${uuid} ${uuid}.ts #${uuid} x_${uuid} ${uuid}-suffix ${second} \`${second}\` ` +
+    `https://example.org/?id=${uuid} [${uuid}](https://example.org) [x](conversation://${uuid}/more) ` +
+    `<b>${uuid} \`${uuid}\`</b> \`cat ${uuid}\` path/\`${uuid}\` \`${uuid}\`.ts\n\n` +
+    `\`\`\`\n${uuid}\n\`\`\``;
+  const body = reply([{ ...root, conversationId: uuid }], text);
+  expect(body.text).toBe(text);
+  expect(body.marks).toBeUndefined();
 });
 
 test("receipts preserve the prior report while follow-up eligibility uses the current child", () => {

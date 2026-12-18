@@ -1,5 +1,6 @@
 import type { SubagentView } from "../acp/subagents.ts";
 import { fleetLive } from "./fleet.ts";
+import { taskBatchEnd } from "./task-batch.ts";
 import type { TranscriptItem } from "./transcript.ts";
 
 type Receipt = Extract<TranscriptItem, { kind: "receipt" }>;
@@ -39,7 +40,8 @@ export class FleetHistory {
         // ACP replays all the prompts before the asynchronous local records arrive.
         const call = items.findIndex(item => item.kind === "tool" && item.data.toolCallId === root.id);
         if (call !== -1) {
-          index = call + 1;
+          // Keep the same task batch intact when receipts arrive out of order.
+          index = taskBatchEnd(items, call);
           while (items[index]?.kind === "receipt" && items[index]!.at <= receipt.at) index++;
         }
       } else {

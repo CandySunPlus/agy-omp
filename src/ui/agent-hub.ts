@@ -5,6 +5,7 @@ import type { KeyEvent, TspEvent, TspNode } from "../tsp/types.ts";
 import { formatCompact, formatDuration } from "./composer.ts";
 import { fleetAddressable, fleetLive, fleetOrder, fleetStatus, type FleetState } from "./fleet.ts";
 import { findSubstringHits } from "./log-viewer.ts";
+import { taskBrief, taskModel } from "./task-brief.ts";
 
 const HUB = "layer.agents";
 const CHILD = "layer.agents.child";
@@ -407,9 +408,9 @@ function item(row: Row, locale: Locale, now: number, query: string) {
   }
   const duration = elapsed(agent, now);
   return {
-    id, label: agent.role, depth: row.depth, title: agent.id, node: "marker",
+    id, label: agent.role, depth: row.depth, node: "marker",
     hits: findSubstringHits(agent.role, query), dot: tones[fleetStatus(agent)],
-    detail: oneLine(agent.prompt ?? agent.typeName ?? agent.model ?? ""),
+    detail: taskBrief(agent) ?? agent.typeName ?? taskModel(agent.model) ?? "",
     badges: [{ text: t(locale, `subagent.${agent.state}`), tone: tones[fleetStatus(agent)] }],
     facts: { time: duration == null ? "" : formatDuration(duration), req: agent.requests ?? "",
       tools: agent.toolCount ?? agent.activities.length, tok: agent.inputTokens + agent.outputTokens },
@@ -419,7 +420,7 @@ function item(row: Row, locale: Locale, now: number, query: string) {
 function preview(agent: SubagentView, agents: Agents, locale: Locale, now: number, page?: ChildPage, selected?: Row): TspNode[] {
   const base = page ? CHILD : HUB;
   const parent = agent.parentId && agents.find(a => a.id === agent.parentId);
-  const items = [{ k: t(locale, "hub.reference"), v: agent.id }];
+  const items = [{ k: t(locale, "hub.reference"), v: `#${agents.indexOf(agent) + 1}` }];
   if (agent.model) items.push({ k: t(locale, "context.kv.model"), v: agent.model });
   if (parent) items.push({ k: t(locale, "hub.parent"), v: parent.role });
   const nodes: TspNode[] = [
@@ -513,7 +514,7 @@ export function buildAgentHub(state: AgentHubState, agents: Agents, locale: Loca
     id: agentHubFocus(state), k: "picker",
     p: {
       key: page ? "child" : "agents", role: "omp.hub", icon: page ? "message" : "users", size: "lg", focus: "list",
-      title: page ? `${owner?.role ?? page.id} · ${t(locale, "hub.readOnly")}` : t(locale, "hub.title"),
+      title: page ? `${owner?.role ?? t(locale, "transcript.tool.agent")} · ${t(locale, "hub.readOnly")}` : t(locale, "hub.title"),
       subtitle: summary(owner ? [owner] : agents, locale, now),
       noun: t(locale, events || page ? "hub.events" : "hub.title"),
       tabs: page ? undefined : [{ id: "agents", label: t(locale, "hub.title") }, { id: "activity", label: t(locale, "hub.activity") }],

@@ -145,6 +145,7 @@ import { buildDiffHunks } from "./ui/diff-util.ts";
 import { agentConversation, agentHubEvent, agentHubFocus, agentHubKey, createAgentHub } from "./ui/agent-hub.ts";
 import { createFleet, fleetAddressable, fleetLive } from "./ui/fleet.ts";
 import { FleetHistory } from "./ui/fleet-history.ts";
+import { fleetIndex } from "./ui/fleet-thread.ts";
 import {
   type ActiveOverlay,
   buildLayerRegion,
@@ -4596,7 +4597,7 @@ export class AgyOmpApp {
   }
 
   private openAgents(id?: string, activity = false): void {
-    const state = createAgentHub(this.subagents?.all ?? [], id);
+    const state = createAgentHub(fleetIndex(this.subagents?.all)?.display ?? [], id);
     if (activity) state.tab = "activity";
     this.fleet.peek = undefined;
     this.overlay = { type: "agents", state };
@@ -5817,7 +5818,7 @@ export class AgyOmpApp {
         });
         return;
       }
-      const action = agentHubKey(selection, this.subagents?.all ?? [], key);
+      const action = agentHubKey(selection, fleetIndex(this.subagents?.all)?.display ?? [], key);
       if (action) this.handleFleetAction(action);
       else this.scheduleRender();
       return;
@@ -7187,7 +7188,7 @@ export class AgyOmpApp {
         return;
       }
       if (this.overlay.type === "agents") {
-        const action = agentHubEvent(this.overlay.state, this.subagents?.all ?? [], ev);
+        const action = agentHubEvent(this.overlay.state, fleetIndex(this.subagents?.all)?.display ?? [], ev);
         if (action) this.handleFleetAction(action);
         else this.scheduleRender();
         return;
@@ -8932,9 +8933,11 @@ export class AgyOmpApp {
           break;
       }
     }
-    // Tern settles main children, not individual calls inside an exploration group.
+    // Settle only a whole top-level group once all its calls have settled.
     for (const node of main.c ?? []) {
-      if (node.id.startsWith("main.activity:") && node.c?.every(child =>
+      if (node.id.startsWith("main.tasks:")) {
+        if (node.c?.[0]?.c?.every(row => settleIds.has(row.id))) settleIds.add(node.id);
+      } else if (node.id.startsWith("main.activity:") && node.c?.every(child =>
         settleIds.has(child.id) || (child.id.endsWith(".reads") && child.c?.every(call => settleIds.has(call.id))),
       )) {
         settleIds.add(node.id);
@@ -9061,7 +9064,8 @@ export class AgyOmpApp {
       };
     }
 
-    const subagents = this.subagents?.all;
+    const agentIndex = fleetIndex(this.subagents?.all);
+    const subagents = agentIndex?.display;
     const caps = subagents?.length ? this.acp.getInitializeResult?.()?.agentCapabilities : undefined;
     this.fleet.canTape = !!subagents?.length && this.tsp.hasFeature("tray");
     this.fleet.canAddress = !this.busy && !this.connecting && !this.connectionError &&
@@ -9072,6 +9076,7 @@ export class AgyOmpApp {
     // Never hide an inline approval in the parked document.
     const reader = !this.pendingPermission && ((sideReader && this.tsp.hasFeature("inline")) || reading);
     const main = buildMainRegion({
+      agentIndex,
       reader: reader ? (reading ? agentConversation(reading, locale, this.tsp.hasKind("md"), now) : []) : undefined,
       agentName: this.agentName,
       agentVersion: this.agentVersion,

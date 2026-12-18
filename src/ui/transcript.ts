@@ -27,6 +27,8 @@ import { formatDiffStat, getToolDiff } from "./diff-util.ts";
 import { isWebTool, type McpCall, mcpCall, type ReadLocation, readLocation, record } from "./tool-input.ts";
 import { argumentSummary, jsonResult, outputValue, readExcerpt, searchResults, toolErrorText, webResults } from "./tool-results.ts";
 import { buildJobWait } from "./jobs.ts";
+import { buildTaskBatch, taskBatchEnd, taskState } from "./task-batch.ts";
+import { agentTool, taskBrief, taskModel } from "./task-brief.ts";
 import { replyFigures, writtenFigure } from "./reply-figures.ts";
 import { shellCwd, shellInput, shellOutput, shellText } from "./shell.ts";
 import type { FleetState } from "./fleet.ts";
@@ -161,6 +163,7 @@ export interface TranscriptContext {
   supportsAnsiKind?: boolean;
   supportsCodeKind?: boolean;
   fleet?: FleetState;
+  agentIndex?: FleetIndex;
   subagents?: readonly SubagentView[];
   agentName: string;
   agentVersion: string;
@@ -203,7 +206,7 @@ export function buildMainRegion(ctx: TranscriptContext): TspNode {
   const children = ctx.reader ?? [buildWelcomeCard(ctx, locale)];
 
   let seenMedia: Set<string> | undefined;
-  const index = fleetIndex(ctx.subagents);
+  const index = ctx.agentIndex ?? fleetIndex(ctx.subagents);
   const renderTool = (tool: ToolBlock) => buildToolNode(tool, ctx, index);
   let promptId: string | undefined;
   let plan: Extract<TranscriptItem, { kind: "plan" }> | undefined;
@@ -227,6 +230,14 @@ export function buildMainRegion(ctx: TranscriptContext): TspNode {
         children.push(buildTurnFooter(`main.${item.id}`, item.durationMs, item.turn, ctx, locale));
         break;
       case "tool": {
+        if (item.data.subagent && ctx.supportsAgentKind) {
+          const end = taskBatchEnd(ctx.items, i);
+          if (end > i + 1) {
+            children.push(buildTaskBatch(ctx.items, i, end, locale, ctx.now, renderTool));
+            i = end - 1;
+            break;
+          }
+        }
         const activity = buildActivity(ctx.items, i, locale, renderTool);
         children.push(activity?.node ?? renderTool(item.data));
         if (activity || item.data.media) {
@@ -240,10 +251,10 @@ export function buildMainRegion(ctx: TranscriptContext): TspNode {
         children.push(assistantMediaNode(item, ctx, locale));
         break;
       case "sent":
-        children.push(buildFleetSent(item, locale));
+        children.push(buildFleetSent(item, locale, index));
         break;
       case "receipt":
-        children.push(buildFleetReceipt(item, ctx, locale));
+        children.push(buildFleetReceipt(item, ctx, locale, index));
         break;
       case "reply":
         children.push(buildTextReplyNode(item, ctx, locale, promptId, index));
@@ -813,7 +824,7 @@ function buildPlanToolNode(
 export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: FleetIndex): TspNode {
   const locale = localeFromSettings(ctx.settings, ctx.locale);
   const baseId = `main.tool:${tool.toolCallId}`;
-  if (tool.subagent) return buildTaskNode(baseId, tool, tool.subagent, ctx, locale, index ?? fleetIndex(ctx.subagents));
+  if (tool.subagent) return buildTaskNode(baseId, tool, tool.subagent, ctx, locale, index ?? fleetIndex(ctx.subagents ?? [tool.subagent]));
   if (tool.jobWait?.length && !tool.pendingApproval && !tool.media?.length && tool.status !== "failed" && tool.status !== "cancelled") {
     return buildJobWait(baseId, tool, tool.jobWait, ctx, locale);
   }
@@ -1091,20 +1102,18 @@ function buildTaskNode(
   index: FleetIndex | undefined,
   depth = 0,
 ): TspNode {
-  const state = tool?.status === "failed" || tool?.approved === "denied"
-    ? "failed"
-    : tool?.status === "cancelled" ? "stopped" : agent.state;
+  const state = taskState(agent, tool);
   const thread = ctx.fleet?.thread === agent.id;
-  const current = state === "running" ? agent.events?.findLast(event =>
-    event.kind === "tool" && event.state === "run" && event.endedAt === undefined) : undefined;
-  const label = t(locale, `subagent.${state}`);
+  const current = state === "running" ? agentTool(agent, ctx.now) : null;
+  const recent = state === "running" && !current ? agent.activities.at(-1) : undefined;
   const age = state === "running" && agent.startedAt !== undefined
     ? Math.max(0, ctx.now - agent.startedAt) : undefined;
   const took = state !== "running" && agent.startedAt !== undefined && agent.endedAt !== undefined
     ? Math.max(0, agent.endedAt - agent.startedAt) : undefined;
   const tokens = agent.inputTokens + agent.outputTokens;
-  const brief = agent.prompt?.replace(/^Complete assignment thoroughly:\s*/i, "").replace(/\s+/g, " ").trim();
-  const summary = brief && brief.length > 160 ? `${brief.slice(0, 159)}…` : brief;
+  const name = index?.labels.get(agent.id) ?? agent.role;
+  const summary = taskBrief(agent, tool);
+  const model = taskModel(agent.model);
   const assignment = agent.prompt
     ? { k: "md", p: { role: "omp.task.assignment", text: agent.prompt } }
     : undefined;
@@ -1183,14 +1192,22 @@ function buildTaskNode(
       k: "agent",
       p: {
         ...common,
-        name: agent.role,
+        name,
         status: AGENT_STATUS[state],
         ...(agent.typeName ? { agent: agent.typeName } : {}),
         ...(depth ? { depth } : {}),
-        tool: current ? { name: current.tool ?? current.text, age: Math.max(0, ctx.now - current.at) } : null,
-        ...(summary ? { task: summary } : {}),
-        ...(agent.model ? { model: agent.model } : {}),
-        badges: [{ text: label }],
+        tool: current,
+        task: recent && recent !== summary ? [
+          ...(summary ? [{ t: summary }] : []), { t: summary ? ` · ${recent}` : recent, s: "muted" },
+        ] : summary,
+        ...(model ? { model } : {}),
+        actions: {
+          click: `fleet.thread=${agent.id}`,
+          menu: [
+            { id: `fleet.thread=${agent.id}`, label: t(locale, "hub.thread") },
+            { id: `tray.open=${agent.id}`, label: t(locale, "hub.open") },
+          ],
+        },
         stats: {
           ...(agent.toolCount ? { tools: agent.toolCount } : {}),
           ...(agent.requests ? { requests: agent.requests } : {}),
@@ -1210,12 +1227,12 @@ function buildTaskNode(
       name: "task",
       role: "omp.tool.task",
       title: t(locale, "transcript.tool.agent"),
-      target: summary ? `${agent.role}: ${summary}` : agent.role,
+      target: summary ? `${name}: ${summary}` : name,
       targetKind: "text",
       frame: "card",
       preview: "none",
       status: state === "delegated" ? mapToolStatus(tool?.status ?? "pending") : TASK_STATUS[state],
-      meta: [agent.model, label, usage].filter(Boolean),
+      meta: [model, t(locale, `subagent.${state}`), usage].filter(Boolean),
       ...(age !== undefined ? { age } : {}),
       ...(took !== undefined ? { took } : {}),
       ...(tool?.approved ? { approved: tool.approved } : {}),
@@ -1397,7 +1414,7 @@ function buildTextReplyNode(
   const figures = replyFigures(item, ctx);
   const children: TspNode[] = [];
   for (const part of figures) {
-    const node = index ? markFleetReferences(part, index.known) : part;
+    const node = index ? markFleetReferences(part, index) : part;
     // Keep live block IDs at their original depth until streaming ends.
     const previous = children.at(-1);
     if (!item.live && previous && isGraphic(node)) {

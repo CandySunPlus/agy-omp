@@ -365,7 +365,7 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       model: "Neon",
       status: "running",
       collapsed: true,
-      task: "Check totals and tax",
+      task: [{ t: "Check totals and tax" }, { s: "muted", t: " · Search VAT" }],
       stats: { tokens: 48, age: 1500 },
     });
     expect(live.p?.stats).not.toHaveProperty("done");
@@ -387,7 +387,8 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(JSON.stringify(fallback)).not.toContain("private reasoning");
 
     const delegated = buildToolNode({ ...tool, subagent: { ...agent, state: "delegated" } }, ctx);
-    expect(delegated.p).toMatchObject({ status: "pending", badges: [{ text: "Delegated" }] });
+    expect(delegated.p?.status).toBe("pending");
+    expect(delegated.p?.badges).toBeUndefined();
     expect(delegated.p?.stats).not.toHaveProperty("took");
     expect(buildToolNode({ ...tool, status: "failed" }, ctx).p?.status).toBe("failed");
     expect(buildToolNode({ ...tool, status: "cancelled" }, ctx).p?.status).toBe("aborted");
