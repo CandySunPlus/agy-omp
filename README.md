@@ -13,7 +13,7 @@ Uses Tern's native `omp.editor`, `omp.working`, `omp.welcome`, `omp.user`, `omp.
 ## Installation (Cross-Platform)
 
 ```sh
-git clone https://github.com/LinhDangDev/agy-omp.git
+git clone https://github.com/CandySunPlus/agy-omp.git
 cd agy-omp
 bun link
 ```
@@ -70,7 +70,7 @@ What the proxy adds on top of `agy acp`:
 Run `agy-omp` directly in any Tern terminal, or install the Luau launcher & session-recovery plugin (`host.luau` + `window.luau`; requires `bun`, `agy`, and `agy-omp` on `PATH`):
 
 ```sh
-tern plugin install github.com/LinhDangDev/agy-omp/plugin
+tern plugin install github.com/CandySunPlus/agy-omp/plugin
 ```
 
 Features & Command Palette (`Ctrl+Shift+P` / `Cmd+K`) commands:
@@ -111,6 +111,11 @@ cd agy-omp
 bun test
 ```
 
+### Branching & Releases
+
+- All active development happens on `dev`.
+- `main` is the release branch, updated from `dev` when publishing releases.
+
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) — originally forked from [LinhDangDev/agy-omp](https://github.com/LinhDangDev/agy-omp) and now maintained independently.
