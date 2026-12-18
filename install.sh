@@ -317,6 +317,45 @@ EOF
   chmod 0755 "$shim_path"
 }
 
+json_escape() {
+  local val="$1"
+  local out=""
+  local i=0
+  local len="${#val}"
+  local ch=""
+  while [ "$i" -lt "$len" ]; do
+    ch="${val:$i:1}"
+    case "$ch" in
+      '\') out="${out}\\\\" ;;
+      '"') out="${out}\\\"" ;;
+      *) out="${out}${ch}" ;;
+    esac
+    i=$((i + 1))
+  done
+  printf '%s' "$out"
+}
+
+write_install_meta() {
+  local install_dir="$1"
+  local bin_dir="$2"
+  local repo="$3"
+  local no_plugin="$4"
+  local tern_plugin_dir="$5"
+  local no_plugin_json="false"
+  if [ "$no_plugin" = "1" ]; then
+    no_plugin_json="true"
+  fi
+  cat > "$install_dir/install-meta.json" <<EOF
+{
+  "installDir": "$(json_escape "$install_dir")",
+  "binDir": "$(json_escape "$bin_dir")",
+  "repo": "$(json_escape "$repo")",
+  "noPlugin": ${no_plugin_json},
+  "ternPluginDir": "$(json_escape "$tern_plugin_dir")"
+}
+EOF
+}
+
 copy_plugin_files() {
   local src_dir="$1"
   local dest_dir="$2"
@@ -632,6 +671,7 @@ main() {
 
     write_shim "$bin_dir/agy-omp" "$install_dir" "agy-omp.js"
     write_shim "$bin_dir/agy-acp-omp" "$install_dir" "agy-acp-omp.js"
+    write_install_meta "$install_dir" "$bin_dir" "$repo" "$no_plugin" "$tern_plugin_dir"
     log_info "Installed agy-omp and agy-acp-omp to $bin_dir"
   fi
 

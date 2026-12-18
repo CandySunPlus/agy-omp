@@ -537,6 +537,15 @@ function Invoke-AgyOmpInstaller {
 
             Write-Shims -TargetBinDir $BinDir -TargetAppDir $appDir -Name "agy-omp" -EntryFile "agy-omp.js"
             Write-Shims -TargetBinDir $BinDir -TargetAppDir $appDir -Name "agy-acp-omp" -EntryFile "agy-acp-omp.js"
+            $metaObj = @{
+                installDir = $InstallDir
+                binDir = $BinDir
+                repo = $Repo
+                noPlugin = [bool]$NoPlugin
+                ternPluginDir = $TernPluginDir
+            }
+            $metaJson = ($metaObj | ConvertTo-Json -Depth 2) + "`n"
+            [System.IO.File]::WriteAllText((Join-Path $InstallDir "install-meta.json"), $metaJson, (New-Object System.Text.UTF8Encoding($false)))
             Write-Host "Installed agy-omp and agy-acp-omp to $BinDir"
 
             if (-not $NoModifyPath) {

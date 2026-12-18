@@ -3,6 +3,13 @@ import { resolve } from "node:path";
 import { readSavedLanguage } from "./acp/omp-settings.ts";
 import { AgyOmpApp, type AppLaunchOptions } from "./app.ts";
 import { type Locale, normalizeLanguagePreference, resolveLocale, t } from "./i18n/index.ts";
+import {
+  DEFAULT_UPDATE_REPO,
+  detectInstallContext,
+  parseUpdateArgs,
+  performUpdate,
+  type UpdateCliOptions,
+} from "./updater.ts";
 import { AGY_OMP_VERSION } from "./version.ts";
 
 function parseArgs(argv: string[]): { opts: AppLaunchOptions; showHelp: boolean; showVersion: boolean } {
@@ -75,11 +82,176 @@ function printHelp(locale: Locale): void {
       `  -v, --version                   ${t(locale, "cli.help.version")}`,
       `  -h, --help                      ${t(locale, "cli.help.help")}`,
       "",
+      t(locale, "cli.help.commands"),
+      `  update [check] [options]        ${t(locale, "cli.help.updateCmd")}`,
+      "",
     ].join("\n"),
   );
 }
 
-const { opts, showHelp, showVersion } = parseArgs(process.argv.slice(2));
+function printUpdateHelp(locale: Locale): void {
+  process.stdout.write(
+    [
+      t(locale, "cli.update.tagline"),
+      "",
+      t(locale, "cli.update.usage"),
+      "",
+      t(locale, "cli.update.options"),
+      `  check, -c, --check              ${t(locale, "cli.update.optCheck")}`,
+      `  -v, --version <ver>             ${t(locale, "cli.update.optVersion")}`,
+      `  -f, --force                     ${t(locale, "cli.update.optForce")}`,
+      `  --no-plugin                     ${t(locale, "cli.update.optNoPlugin")}`,
+      `  --plugin-only                   ${t(locale, "cli.update.optPluginOnly")}`,
+      `  --bin-dir <dir>                 ${t(locale, "cli.update.optBinDir")}`,
+      `  --install-dir <dir>             ${t(locale, "cli.update.optInstallDir")}`,
+      `  --tern-plugin-dir <dir>         ${t(locale, "cli.update.optTernPluginDir")}`,
+      `  --repo <owner/repo>             ${t(locale, "cli.update.optRepo")}`,
+      `  --archive <path>                ${t(locale, "cli.update.optArchive")}`,
+      `  --json                          ${t(locale, "cli.update.optJson")}`,
+      `  -h, --help                      ${t(locale, "cli.update.optHelp")}`,
+      "",
+    ].join("\n"),
+  );
+}
+
+async function runUpdateCommand(argv: string[]): Promise<number> {
+  let updateOpts: UpdateCliOptions;
+  try {
+    updateOpts = parseUpdateArgs(argv);
+  } catch (err) {
+    const locale = resolveLocale(readSavedLanguage());
+    const msg = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`${t(locale, "cli.update.failed", { error: msg })}\n`);
+    return 1;
+  }
+
+  const locale = resolveLocale(updateOpts.language ?? readSavedLanguage());
+  if (updateOpts.showHelp) {
+    printUpdateHelp(locale);
+    return 0;
+  }
+
+  const context = detectInstallContext();
+  const repo = updateOpts.repo ?? context.repo ?? DEFAULT_UPDATE_REPO;
+
+  try {
+    const result = await performUpdate({
+      repo,
+      targetVersion: updateOpts.targetVersion,
+      checkOnly: updateOpts.checkOnly,
+      force: updateOpts.force,
+      ...(updateOpts.noPlugin ? { noPlugin: true } : {}),
+      pluginOnly: updateOpts.pluginOnly,
+      binDir: updateOpts.binDir,
+      installDir: updateOpts.installDir,
+      ternPluginDir: updateOpts.ternPluginDir,
+      archivePath: updateOpts.archivePath,
+      installerPath: updateOpts.installerPath,
+      onStage: updateOpts.json
+        ? undefined
+        : (stage) => {
+            if (stage === "checking") {
+              process.stdout.write(`${t(locale, "cli.update.checking", { repo })}\n`);
+            } else if (stage === "downloading") {
+              process.stdout.write(`${t(locale, "cli.update.downloading")}\n`);
+            } else if (stage === "installing") {
+              process.stdout.write(`${t(locale, "cli.update.installing")}\n`);
+            }
+          },
+    });
+
+    if (updateOpts.json) {
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      return result.action === "source_checkout" ? 1 : 0;
+    }
+
+    if (result.action === "checked" && result.check) {
+      const check = result.check;
+      process.stdout.write(
+        `${t(locale, "cli.update.currentVersion", { version: `v${check.currentVersion}` })}\n`,
+      );
+      process.stdout.write(
+        `${t(locale, updateOpts.targetVersion ? "cli.update.targetRelease" : "cli.update.latestRelease", {
+          tag: check.targetTag,
+        })}\n`,
+      );
+
+      if (check.status === "update_available") {
+        process.stdout.write(
+          `${t(locale, "cli.update.statusAvailable", {
+            current: `v${check.currentVersion}`,
+            target: check.targetTag,
+          })}\n`,
+        );
+        process.stdout.write(`${t(locale, "cli.update.runHint")}\n`);
+      } else if (check.status === "up_to_date") {
+        process.stdout.write(
+          `${t(locale, "cli.update.statusUpToDate", { version: `v${check.currentVersion}` })}\n`,
+        );
+      } else if (check.status === "ahead") {
+        process.stdout.write(
+          `${t(locale, "cli.update.statusAhead", {
+            current: `v${check.currentVersion}`,
+            target: check.targetTag,
+          })}\n`,
+        );
+      } else if (check.status === "target_pinned") {
+        process.stdout.write(
+          `${t(locale, "cli.update.statusPinned", {
+            target: check.targetTag,
+            current: `v${check.currentVersion}`,
+          })}\n`,
+        );
+        process.stdout.write(`${t(locale, "cli.update.runHint")}\n`);
+      }
+
+      process.stdout.write(`${check.releaseUrl}\n`);
+      return 0;
+    }
+
+    if (result.action === "up_to_date") {
+      process.stdout.write(
+        `${t(locale, "cli.update.alreadyUpToDate", { version: `v${result.previousVersion}` })}\n`,
+      );
+      return 0;
+    }
+
+    if (result.action === "source_checkout") {
+      process.stderr.write(
+        `${t(locale, "cli.update.sourceCheckout", {
+          root: result.sourceRoot ?? process.cwd(),
+          installDir: result.installDir,
+        })}\n`,
+      );
+      return 1;
+    }
+
+    process.stdout.write(
+      `${t(locale, "cli.update.updated", {
+        previous: `v${result.previousVersion}`,
+        installed: `v${result.installedVersion ?? result.previousVersion}`,
+        installDir: result.installDir,
+      })}\n`,
+    );
+    return 0;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (updateOpts.json) {
+      process.stderr.write(`${JSON.stringify({ error: msg }, null, 2)}\n`);
+    } else {
+      process.stderr.write(`${t(locale, "cli.update.failed", { error: msg })}\n`);
+    }
+    return 1;
+  }
+}
+
+const rawArgv = process.argv.slice(2);
+if (rawArgv[0] === "update") {
+  const exitCode = await runUpdateCommand(rawArgv.slice(1));
+  process.exit(exitCode);
+}
+
+const { opts, showHelp, showVersion } = parseArgs(rawArgv);
 if (showVersion) {
   process.stdout.write(`agy-omp ${AGY_OMP_VERSION}\n`);
   process.exit(0);

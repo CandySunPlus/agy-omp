@@ -10,6 +10,7 @@ import {
   computeInlineArgHint,
 } from "../src/ui/overlays.ts";
 import { buildMainRegion, type TranscriptItem, type UiSettings } from "../src/ui/transcript.ts";
+import { AGY_OMP_VERSION } from "../src/version.ts";
 
 const SETTINGS: UiSettings = {
   diffMode: "auto",
@@ -60,9 +61,30 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(lockup?.c?.find((n) => n.id === "main.e0.lockup.logo")?.p?.blob).toBe("sha256-test");
     const mark = lockup?.c?.find((n) => n.id === "main.e0.lockup.mark");
     expect(mark?.c?.find((n) => n.id === "main.e0.lockup.mark.version")?.p?.spans).toEqual([
-      { t: "1.5.30", s: "dim mono" },
+      { t: `agy 1.5.30 · agy-omp ${AGY_OMP_VERSION}`, s: "dim mono" },
     ]);
     expect(welcome?.c?.some((n) => n.id === "main.e0.tip")).toBe(true);
+
+    const noAgentMain = buildMainRegion({
+      agentName: "Google Antigravity",
+      agentVersion: "",
+      appVersion: "9.9.9",
+      cwd: "/workspace",
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLabel: null,
+      connecting: false,
+      connectionError: null,
+      items: [],
+      settings: SETTINGS,
+      now: 1000,
+    });
+    const noAgentMark = noAgentMain.c?.[0]?.c?.[1]?.c
+      ?.find((n) => n.id === "main.e0.lockup")
+      ?.c?.find((n) => n.id === "main.e0.lockup.mark");
+    expect(noAgentMark?.c?.find((n) => n.id === "main.e0.lockup.mark.version")?.p?.spans).toEqual([
+      { t: "agy-omp 9.9.9", s: "dim mono" },
+    ]);
   });
 
   test("renders flat main children for prompts, thoughts, todo plan, bash, edit, read, reply, and notices", () => {
@@ -1000,6 +1022,8 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
         data: {
           sessionId: "sess-123",
           cwd: "D:/Vsense/Light/platform",
+          agentVersion: "1.5.32",
+          appVersion: AGY_OMP_VERSION,
           modelLabel: "Orchestrator (Neon)",
           effortLabel: "High",
           modeLabel: "Default",
@@ -1023,6 +1047,10 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(ctxBody?.c?.some((n) => n.id === "layer.context.body.meter" && n.k === "meter")).toBe(true);
     const kvNode = ctxBody?.c?.find((n) => n.id === "layer.context.body.kv");
     expect(kvNode?.k).toBe("kv");
+    expect(kvNode?.p?.items).toContainEqual({
+      k: "Version",
+      v: `agy 1.5.32 · agy-omp ${AGY_OMP_VERSION}`,
+    });
     expect(kvNode?.p?.items).toContainEqual({ k: "Orchestrator", v: "Neon H -> Hydrogen H" });
 
     // Quota bar segment in dock + omp.overlay.usage modal

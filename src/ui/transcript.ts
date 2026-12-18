@@ -17,6 +17,7 @@ import {
   t,
 } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
+import { AGY_OMP_VERSION } from "../version.ts";
 import { buildDiffHunks, formatDiffStat } from "./diff-util.ts";
 
 export const ANTIGRAVITY_LOGO_SVG = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -120,6 +121,7 @@ export interface ToastData {
 export interface TranscriptContext {
   agentName: string;
   agentVersion: string;
+  appVersion?: string;
   cwd: string;
   modelLabel: string;
   modeLabel: string;
@@ -194,6 +196,31 @@ export function buildMainRegion(ctx: TranscriptContext): TspNode {
   };
 }
 
+export function formatWelcomeVersion(opts: {
+  connecting: boolean;
+  agentVersion: string;
+  appVersion?: string;
+  locale: Locale;
+}): string {
+  const appVer = (opts.appVersion ?? AGY_OMP_VERSION).trim().replace(/^v/, "");
+  const agentVer = opts.agentVersion.trim().replace(/^v/, "");
+  if (opts.connecting) {
+    return appVer
+      ? `${t(opts.locale, "common.connecting")} · agy-omp ${appVer}`
+      : t(opts.locale, "common.connecting");
+  }
+  if (agentVer && appVer) {
+    return `agy ${agentVer} · agy-omp ${appVer}`;
+  }
+  if (agentVer) {
+    return `agy ${agentVer}`;
+  }
+  if (appVer) {
+    return `agy-omp ${appVer}`;
+  }
+  return "";
+}
+
 function buildWelcomeCard(ctx: TranscriptContext, locale: Locale): TspNode {
   const lockupChildren: TspNode[] = [];
 
@@ -225,9 +252,12 @@ function buildWelcomeCard(ctx: TranscriptContext, locale: Locale): TspNode {
     },
   ];
 
-  const versionText = ctx.connecting
-    ? t(locale, "common.connecting")
-    : ctx.agentVersion.trim();
+  const versionText = formatWelcomeVersion({
+    connecting: ctx.connecting,
+    agentVersion: ctx.agentVersion,
+    appVersion: ctx.appVersion,
+    locale,
+  });
   if (versionText) {
     markChildren.push({
       id: "main.e0.lockup.mark.version",

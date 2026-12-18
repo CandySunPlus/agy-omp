@@ -135,6 +135,8 @@ import {
   type TranscriptItem,
   type UiSettings,
 } from "./ui/transcript.ts";
+import { performUpdate } from "./updater.ts";
+import { AGY_OMP_VERSION } from "./version.ts";
 
 export interface AppLaunchOptions {
   cwd: string;
@@ -362,6 +364,7 @@ export class AgyOmpApp {
   private paneStateDir?: string;
   private agentName = "Antigravity";
   private agentVersion = "";
+  private updateInProgress = false;
   private logoBlobId: string | null = null;
   private connecting = true;
   private connectionError: string | null = null;
@@ -2176,6 +2179,10 @@ export class AgyOmpApp {
         this.syncFocus();
         return true;
 
+      case "update":
+        void this.runSlashUpdate(arg);
+        return true;
+
       case "quit":
       case "exit":
         this.shutdown(false);
@@ -3140,10 +3147,154 @@ export class AgyOmpApp {
     return job;
   }
 
+  private async runSlashUpdate(rawArg: string): Promise<void> {
+    const tokens = rawArg.trim() ? rawArg.trim().split(/\s+/) : [];
+    let hasCheckFlag = false;
+    let hasApplyTrigger = false;
+    let force = false;
+    let noPlugin: boolean | undefined;
+    let pluginOnly = false;
+    let targetVersion: string | undefined;
+
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i]!;
+      if (tok === "check" || tok === "--check" || tok === "-c" || tok === "status") {
+        hasCheckFlag = true;
+      } else if (
+        tok === "apply" ||
+        tok === "now" ||
+        tok === "install" ||
+        tok === "run" ||
+        tok === "--apply"
+      ) {
+        hasApplyTrigger = true;
+      } else if (tok === "--force" || tok === "-f") {
+        force = true;
+        hasApplyTrigger = true;
+      } else if (tok === "--no-plugin") {
+        noPlugin = true;
+        hasApplyTrigger = true;
+      } else if (tok === "--plugin-only") {
+        pluginOnly = true;
+        hasApplyTrigger = true;
+      } else if ((tok === "--version" || tok === "-v") && i + 1 < tokens.length) {
+        targetVersion = tokens[++i]!;
+        hasApplyTrigger = true;
+      } else {
+        this.addNotice("warning", this.t("notice.updateUsage"));
+        return;
+      }
+    }
+
+    if (noPlugin && pluginOnly) {
+      this.addNotice("warning", this.t("notice.updateUsage"));
+      return;
+    }
+
+    const checkOnly = tokens.length === 0 || hasCheckFlag || !hasApplyTrigger;
+    if (this.updateInProgress) {
+      this.showToast("info", this.t("toast.updateInProgress"));
+      return;
+    }
+
+    this.updateInProgress = true;
+    this.showToast(
+      "info",
+      checkOnly ? this.t("toast.updateChecking") : this.t("toast.updating"),
+    );
+
+    try {
+      const res = await performUpdate({
+        checkOnly,
+        force,
+        ...(noPlugin !== undefined ? { noPlugin } : {}),
+        pluginOnly,
+        targetVersion,
+      });
+
+      if (res.action === "checked" && res.check) {
+        if (res.check.status === "update_available" || res.check.status === "target_pinned") {
+          this.addNotice(
+            "info",
+            this.t("notice.updateAvailable.title", { target: res.check.targetTag }),
+            this.t("notice.updateAvailable.body", {
+              current: `v${res.check.currentVersion}`,
+              url: res.check.releaseUrl,
+            }),
+          );
+        } else if (res.check.status === "up_to_date") {
+          this.addNotice(
+            "info",
+            this.t("notice.updateUpToDate.title", { current: `v${res.check.currentVersion}` }),
+            this.t("notice.updateUpToDate.body", {
+              target: res.check.targetTag,
+              url: res.check.releaseUrl,
+            }),
+          );
+        } else {
+          this.addNotice(
+            "info",
+            this.t("notice.updateAhead.title", {
+              current: `v${res.check.currentVersion}`,
+              target: res.check.targetTag,
+            }),
+            this.t("notice.updateAhead.body", {
+              target: res.check.targetTag,
+              url: res.check.releaseUrl,
+            }),
+          );
+        }
+        return;
+      }
+
+      if (res.action === "up_to_date") {
+        this.showToast("info", this.t("toast.updateUpToDate", { version: `v${res.previousVersion}` }));
+        return;
+      }
+
+      if (res.action === "source_checkout") {
+        this.addNotice(
+          "warning",
+          this.t("notice.updateSourceCheckout.title"),
+          this.t("notice.updateSourceCheckout.body", {
+            root: res.sourceRoot ?? this.opts.cwd,
+            installDir: res.installDir,
+          }),
+        );
+        return;
+      }
+
+      const nextVer = `v${res.installedVersion ?? res.previousVersion}`;
+      this.showToast(
+        "success",
+        this.t("toast.updateSuccess.title", { version: nextVer }),
+        this.t("toast.updateSuccess.sub"),
+      );
+      this.addNotice(
+        "info",
+        this.t("notice.updateDone.title", { version: nextVer }),
+        this.t("notice.updateDone.body", {
+          previous: `v${res.previousVersion}`,
+          installDir: res.installDir,
+        }),
+      );
+    } catch (err) {
+      this.addNotice(
+        "error",
+        this.t("notice.updateFailed"),
+        err instanceof Error ? err.message : String(err),
+      );
+    } finally {
+      this.updateInProgress = false;
+    }
+  }
+
   private openContextPanel(): void {
     const data: ContextPanelData = {
       sessionId: this.sessionId,
       cwd: this.opts.cwd,
+      agentVersion: this.agentVersion,
+      appVersion: AGY_OMP_VERSION,
       modelLabel: this.getModelLabel(),
       effortLabel: this.getEffortLabel(),
       modeLabel: this.getModeLabel(),
@@ -5651,6 +5802,7 @@ export class AgyOmpApp {
     const main = buildMainRegion({
       agentName: this.agentName,
       agentVersion: this.agentVersion,
+      appVersion: AGY_OMP_VERSION,
       cwd: this.opts.cwd,
       modelLabel,
       modeLabel,

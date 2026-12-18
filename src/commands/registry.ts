@@ -92,6 +92,7 @@ export const BUILTIN_COMMANDS: Array<{
   { name: "usage", detail: "Show 5-hour & weekly Google Antigravity account quota usage", icon: "chart", instant: true, aliases: ["quota"], shortcut: ["alt", "u"] },
   { name: "settings", detail: "Open Antigravity & Orchestrator settings", icon: "gear", instant: true, aliases: ["config"] },
   { name: "lang", detail: "Switch UI language (Auto / English / 中文)", icon: "globe", instant: true, aliases: ["language"] },
+  { name: "update", detail: "Check for updates or update agy-omp and its Tern plugin", icon: "refresh", instant: true },
   { name: "help", detail: "Show commands, skills, and keyboard shortcuts", icon: "help", instant: true, shortcut: ["?"] },
   { name: "quit", detail: "Exit agy-omp cleanly", icon: "log-out", instant: true, aliases: ["exit"] },
 ];
@@ -112,6 +113,7 @@ const BUILTIN_DETAIL_KEYS: Record<string, MessageKey> = {
   usage: "cmd.usage.detail",
   settings: "cmd.settings.detail",
   lang: "cmd.lang.detail",
+  update: "cmd.update.detail",
   help: "cmd.help.detail",
   quit: "cmd.quit.detail",
 };
@@ -247,6 +249,12 @@ export const COMMAND_FLAGS: Record<string, CommandFlagDef[]> = {
     { flag: "en", detail: "Switch UI language to English" },
     { flag: "zh", detail: "Switch UI language to Simplified Chinese (简体中文)" },
   ],
+  update: [
+    { flag: "--check", detail: "Check GitHub Releases without installing", recommended: true },
+    { flag: "--force", detail: "Reinstall even if already up to date or on a source checkout" },
+    { flag: "--no-plugin", detail: "Skip updating the Tern Luau plugin" },
+    { flag: "--version", detail: "Install a specific release version (e.g. v0.2.0)" },
+  ],
 };
 
 const FLAG_DETAIL_KEYS: Record<string, Record<string, MessageKey>> = {
@@ -348,6 +356,12 @@ const FLAG_DETAIL_KEYS: Record<string, Record<string, MessageKey>> = {
     auto: "flag.lang.auto",
     en: "flag.lang.en",
     zh: "flag.lang.zh",
+  },
+  update: {
+    "--check": "flag.update.check",
+    "--force": "flag.update.force",
+    "--no-plugin": "flag.update.noPlugin",
+    "--version": "flag.update.version",
   },
 };
 

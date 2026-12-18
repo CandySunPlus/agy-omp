@@ -308,6 +308,21 @@ describe("release build & install.sh end-to-end", () => {
       expect(proxyShimOut.exitCode).toBe(0);
       expect(proxyShimOut.stdout.toString().trim()).toBe(`agy-acp-omp ${builtVersion}`);
 
+      const installMeta = JSON.parse(readFileSync(join(installDir, "install-meta.json"), "utf8")) as {
+        installDir: string;
+        binDir: string;
+        repo: string;
+        noPlugin: boolean;
+        ternPluginDir: string;
+      };
+      expect(installMeta).toEqual({
+        installDir,
+        binDir,
+        repo: "CandySunPlus/agy-omp",
+        noPlugin: false,
+        ternPluginDir: "",
+      });
+
       const ternLog = readFileSync(logFile, "utf8");
       expect(ternLog).toContain(`plugin install ${join(installDir, "plugin")} --force`);
       expect(ternLog).toContain("plugin reload");

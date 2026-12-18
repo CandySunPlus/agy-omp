@@ -122,6 +122,16 @@ describe("CommandRegistry (OMP-style skills & slash commands)", () => {
     // /sessions maps to resume and /copy resolves as instant builtin
     expect(reg.getByName("sessions")?.name).toBe("resume");
     expect(reg.getByName("copy")?.instant).toBe(true);
+
+    // /update is registered as an instant builtin session command with expected flags
+    const updateEntry = reg.getByName("update");
+    expect(updateEntry?.name).toBe("update");
+    expect(updateEntry?.category).toBe("session");
+    expect(updateEntry?.isBuiltin).toBe(true);
+    expect(updateEntry?.instant).toBe(true);
+    expect(updateEntry?.icon).toBe("refresh");
+    const updateFlags = reg.getFlagsForCommand("update").map((f) => f.flag);
+    expect(updateFlags).toEqual(["--check", "--force", "--no-plugin", "--version"]);
   });
 
   test("collapseSkills hides skill items on empty query while preserving Recent & valid Tern icons", () => {

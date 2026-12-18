@@ -52,6 +52,17 @@ With options (pinned version, skip plugin, or uninstall):
 
 Both installers set up `agy-omp`, `agy-acp-omp`, and the Tern Luau plugin (`plugin/`).
 
+### Updating
+
+Check whether a newer release is available or update your installation (bundles + Tern plugin) directly via CLI:
+
+```sh
+agy-omp update --check
+agy-omp update
+```
+
+Or run `/update` (checks for updates) / `/update apply` inside the `agy-omp` TUI.
+
 ### Install from Source (Development)
 
 ```sh
@@ -141,6 +152,7 @@ You can bind any preferred shortcuts to these commands in **Settings › Keyboar
 | `/sessions` (`/resume`) / `/fork` | Browse & resume previous sessions (with folder scope toggle), or fork current conversation |
 | `/new` / `/copy` / `/clear` | Start a new session / Copy last answer (OSC 52) / Clear visible transcript |
 | `/config` (`/settings`) | Open unified settings & ACP config picker (`Ctrl+O` toggles all tool outputs, `Ctrl+T` toggles to-do) |
+| `/update` | Check for updates (`/update` or `/update check`) or install the latest release + Tern plugin (`/update apply`) |
 | `/help` or `?` (empty prompt) | Show commands, skills & shortcuts modal (`Esc` twice clears draft; `Alt+Up` / `Shift+Up` or clicking a queued item edits it before dispatch) |
 | `/`, `--`, or `@` in composer | Caret-anchored inline autocomplete (`Tab` accepts ghost completion without sending, `/skill:` opens skills inline) |
 | `Ctrl+V` / `Alt+V` (or drag-drop) | Paste clipboard images, copied/dropped image files (PNG/JPEG/GIF/WebP/BMP), or auto-collapse large pastes (`Ctrl+Shift+V` pastes raw text) |
