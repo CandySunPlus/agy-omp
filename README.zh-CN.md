@@ -1,0 +1,184 @@
+# agy-omp
+
+[English](README.md) | 简体中文
+
+面向 **Google Antigravity**（`agy acp --process-per-session`）的 OMP 风格 **Tern Surface Protocol (TSP)** 界面客户端与透明 **ACP stdio 代理**。
+
+基于 Tern 原生 TSP 角色构建（`omp.editor`、`omp.working`、`omp.welcome`、`omp.user`、`omp.assistant`、`omp.thinking`、`omp.run`、`omp.overlay.permission`、`omp.autocomplete`、`omp.overlay.hotkeys`），与 `tern acp` 布局保持一致，支持折叠工具输出（Fold Work）、折叠思考过程（Fold Thinking）、`+A -R` 差异审阅、输入框锚定选择器、OSC 7501/9;4 状态上报、SVG 图标上传以及原生输入法（IME）编辑。
+
+## 环境要求
+
+- `PATH` 中已安装 [Bun](https://bun.sh/)
+- `PATH` 中已安装 Google Antigravity CLI（`agy`）
+- [Tern](https://stencil.so/tern) 终端
+
+## 安装
+
+### 快速安装（发布版）
+
+> 需要本机已安装 [Bun](https://bun.sh/)。如果尚未安装 `bun`，安装脚本会提示对应的 Bun 安装命令（Linux/macOS 上为 `curl -fsSL https://bun.sh/install | bash`，Windows 上为 `powershell -c "irm bun.sh/install.ps1 | iex"`）。
+
+#### Linux / macOS
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.sh | bash
+```
+
+或直接从最新的 GitHub Release 资源安装：
+
+```sh
+curl -fsSL https://github.com/CandySunPlus/agy-omp/releases/latest/download/install.sh | bash
+```
+
+安装指定版本、跳过 Tern 插件或卸载：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.sh | bash -s -- --version v1.0.0
+curl -fsSL https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.sh | bash -s -- --no-plugin
+curl -fsSL https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.sh | bash -s -- --uninstall
+```
+
+#### Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1 | iex
+```
+
+带参数运行（指定版本、跳过插件或卸载）：
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1))) -Version v1.0.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1))) -NoPlugin
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1))) -Uninstall
+```
+
+两种安装脚本都会同时配置 `agy-omp`、`agy-acp-omp` 以及 Tern Luau 插件（`plugin/`）。
+
+### 更新
+
+通过 CLI 检查是否有新版本，或直接更新已安装的程序包与 Tern 插件：
+
+```sh
+agy-omp update --check
+agy-omp update
+```
+
+也可以在 `agy-omp` 界面中运行 `/update`（检查更新）或 `/update apply`（执行更新）。
+
+### 从源码安装（开发模式）
+
+```sh
+git clone https://github.com/CandySunPlus/agy-omp.git
+cd agy-omp
+bun link
+```
+
+这会将 `agy-omp`（独立 TSP 前端）和 `agy-acp-omp`（透明 ACP stdio 代理）同时链接到你的 `PATH` 中。
+
+## 两种使用方式
+
+### 1. 作为 Tern 内置 ACP 对话的透明代理（`agy-acp-omp`）
+
+在 Tern 中将 `agy-acp-omp` 添加为自定义智能体（**Settings › Agents › Custom agents**，或编辑 `settings.json`）：
+
+```json
+{
+  "agents": {
+    "custom": [
+      {
+        "id": "agy-omp",
+        "name": "Antigravity (OMP)",
+        "command": "agy-acp-omp",
+        "args": []
+      }
+    ]
+  }
+}
+```
+
+或者不执行 `bun link`，直接调用源码入口：
+
+```json
+{
+  "agents": {
+    "custom": [
+      {
+        "id": "agy-omp",
+        "name": "Antigravity (OMP)",
+        "command": "bun",
+        "args": ["run", "/path/to/agy-omp/src/acp-proxy.ts"]
+      }
+    ]
+  }
+}
+```
+
+代理在原生 `agy acp` 之上增强了以下能力：
+- **Orchestrator 配置下拉框**：在 Tern 原生 ACP 界面中直接展示 `Planner`（规划器）、`Worker / Executor`（执行器）和 `Presets`（预设），以原子方式同步至 `~/.gemini/antigravity-cli/settings.json` 并支持透明重载工作进程。
+- **默认模型与执行模式自动同步**：在 `session/new` 时自动与 `agy` 的 `settings.json` 同步默认模型，并在 `${XDG_CONFIG_HOME:-~/.config}/agy-omp/settings.json` 中记住你选择的执行模式 `defaultMode`（包含虚拟 `YOLO` 模式），跨新建与恢复会话持续生效。
+- **虚拟 YOLO 模式**：在 Tern 的 Mode 下拉列表中提供 `YOLO` 选项，并新增 `/yolo`（`[on | off | status]`）命令；开启后将底层 ACP 模式切换为 `auto`，并由代理自动批准 `session/request_permission` 权限请求。
+- **清爽的 `/` 命令补全**：自动去重 `ck:*` / `ck-*` 技能，将多行描述精简为单行提示，补全 `--flag` 参数提示，并合并本地技能目录（`~/.omp/agent/skills`、`.claude/skills`、`.agents/skills`）。
+- **项目级 MCP 配置（`.agents/mcp_config.json`）**：自动发现仓库内的 `.agents/mcp_config.json`（以及 `.agents/mcp_config.local.json` 和 `--mcp-config <path>`），在 `session/new|load|resume|fork` 及工作进程重载时向 `agy acp` 注入受信任的项目级 MCP 服务器；同时支持通过 `/mcp list` 统一查看项目、全局（`~/.gemini/config/mcp_config.json`）与插件 MCP。
+- **零 Token 本地命令**：`/orch`、`/skills`、`/mcp`、`/usage`（实时 5 小时与每周 Antigravity 配额表）以及 `/yolo` 均在代理本地直接执行，不消耗模型 Token。
+
+### 2. 独立 OMP 风格 TSP 界面（`agy-omp`）+ Tern 启动插件
+
+可在任意 Tern 终端中直接运行 `agy-omp`，或安装 Luau 启动与会话恢复插件（`host.luau` + `window.luau`；要求 `PATH` 中存在 `bun`、`agy` 与 `agy-omp`）：
+
+```sh
+tern plugin install github.com/CandySunPlus/agy-omp/plugin
+```
+
+功能与命令面板（`Ctrl+Shift+P` / `Cmd+K`）命令：
+- **新建 Antigravity (OMP 界面) 标签页**（`New Antigravity (OMP UI) tab`）
+- **在右侧打开 Antigravity (OMP 界面)**（`Open Antigravity (OMP UI) beside`）
+- **继续最近的 Antigravity (OMP 界面) 会话**（`Continue latest Antigravity (OMP UI) session`）
+- **恢复中断的 Antigravity (OMP 界面) 会话**（`Restore interrupted Antigravity (OMP UI) sessions`）（重启后可选择单个或一键恢复全部中断会话）
+- **切换 Antigravity (OMP 界面) 自动恢复**（`Toggle Antigravity (OMP UI) auto-resume`）（在 Tern 守护进程或机器重启后自动恢复中断的 `agy-omp` 窗格；当远程主机守护进程也安装了插件时，同样支持远程主机）
+- **退出恢复提示**：退出活动中的 `agy-omp` 会话时，会在终端滚动区打印对应的 `agy-omp --resume <sessionId>` 恢复命令
+
+你可以在 **Settings › Keyboard** 中为以上命令自由绑定快捷键。
+
+## 斜杠命令与快捷键（`agy-omp`）
+
+| 命令 / 快捷键 | 功能说明 |
+| --- | --- |
+| `/model` 或 `Alt+P` / `Ctrl+M` | 切换 Antigravity 模型与思考强度滑块（Orchestrator、Gemini 4、Claude）——自动与 `agy` `settings.json` 同步 |
+| `/orchestrator`（`/orch`）或 `Alt+O` | 配置 Orchestrator **规划器（Planner）** 与 **执行器（Worker / Executor）** 模型、预设组合及实时重载 ACP 工作进程 |
+| `/skills`（`/skill`）或 `Alt+S` / `Ctrl+K` | 打开支持搜索的完整技能浏览器弹窗（最近使用、项目、ClaudeKit `ck:*`、OMP、Antigravity 插件） |
+| `/mcp`（`/mcp list`） | 查看并管理项目（`.agents/mcp_config.json`）、全局（`~/.gemini/config/mcp_config.json`）与插件 MCP 服务器（支持 `reload`、`trust`、`enable`、`disable`；CLI 命令：`agy-omp mcp list`） |
+| `/skill:<name>` 或 `/<skill>` | 在句首或提示词行内调用技能（自动去重 `ck:*`/`ck-*`，解析本地/OMP 的 `SKILL.md`） |
+| 斜杠命令后输入 `--<flag>` | OMP 风格的技能参数自动补全（例如 `/ck:cook --tdd --fast`、`/ck:plan --hard --html`） |
+| `/mode` 或 `Alt+M` | 切换/循环执行模式（`Default`、`Accept edits`、`Auto`、`Plan`、`YOLO`）——保存在 `${XDG_CONFIG_HOME:-~/.config}/agy-omp/settings.json` 并跨会话生效 |
+| `/yolo` | 开关虚拟 **YOLO** 模式（`on` / `off` / `status`）——自动批准所有工具权限请求 |
+| `/effort` 或 `Shift+Tab` / `Alt+T` | 循环切换或选择思考/推理强度档位（`Low`、`Medium`、`High`、`Extra`） |
+| `/usage`（`/quota`）或 `Alt+U` | 查看 Google Antigravity 账号 5 小时与每周配额用量（启动时、每轮结束后及在输入栏定期自动刷新） |
+| `/sessions`（`/resume`） / `/fork` | 浏览并恢复历史会话（支持切换目录范围筛选），或分叉当前对话 |
+| `/new` / `/copy` / `/clear` | 开启新会话 / 复制上一条回复（OSC 52） / 清空当前可见对话记录 |
+| `/config`（`/settings`） | 打开统一设置与 ACP 配置面板（`Ctrl+O` 展开/折叠全部工具输出，`Ctrl+T` 展开/折叠待办列表） |
+| `/update` | 检查更新（`/update` 或 `/update check`）或安装最新发布版与 Tern 插件（`/update apply`） |
+| `/help` 或空输入框按 `?` | 显示命令、技能与快捷键帮助弹窗（连按两次 `Esc` 清空草稿；`Alt+Up` / `Shift+Up` 或点击排队项可在发送前编辑） |
+| 在输入框中输入 `/`、`--` 或 `@` | 光标锚定的行内自动补全（`Tab` 接受补全建议但不立即发送，`/skill:` 行内唤起技能列表） |
+| `Ctrl+V` / `Alt+V`（或拖放） | 粘贴剪贴板图片、复制/拖入的图片文件（PNG/JPEG/GIF/WebP/BMP），或自动折叠大段文本粘贴（`Ctrl+Shift+V` 粘贴原始文本） |
+| `Enter` / `Alt+Enter` / `Ctrl+Enter` / `Ctrl+Q` / `Esc` | 发送提示词（忙碌时按 `/config` 中的 `queuedMessages` 设置执行排队 `Queue` 或引导 `Steer`） / 临时切换提交方式（`引导 ↔ 排队`） / 始终排队（`Ctrl+Q`） / 关闭弹窗、中止当前轮次（并将排队消息还原回输入框）或拒绝权限请求 |
+
+## 开发与测试
+
+```sh
+cd agy-omp
+bun test
+```
+
+### 分支与发布流程
+
+- 所有日常开发均在 `dev` 分支进行。
+- `main` 为发布分支。推送至 `main` 会自动运行测试、构建发布归档包（`agy-omp-v<version>.tar.gz`、`agy-omp-v<version>.zip`、`install.sh`、`install.ps1`、`SHA256SUMS.txt`）、在 Linux/macOS/Windows 上验证安装脚本，并在对应 `v<version>` 标签尚不存在时自动发布 GitHub Release。
+- 将 `dev` 合并至 `main` 准备发布新版本前，请先同步递增 `package.json` 与 `plugin/plugin.toml` 中的版本号：
+
+```sh
+bun run release:bump patch   # 或 minor | major | X.Y.Z
+```
+
+## 许可证
+
+[MIT](LICENSE) — 最初分叉自 [LinhDangDev/agy-omp](https://github.com/LinhDangDev/agy-omp)，现独立维护。
