@@ -79,7 +79,7 @@ describe("exit resume hint helpers", () => {
         { cwd: "/tmp/proj" },
         { currentCwd: "/tmp/proj", isTTY: false, platform: "linux" },
       ),
-    ).toBe("Resume this session with:\nagy-omp --resume sess-99\n");
+    ).toBe("\nResume this session with:\nagy-omp --resume sess-99\n");
 
     expect(
       formatExitResumeHint(
@@ -87,7 +87,7 @@ describe("exit resume hint helpers", () => {
         { cwd: "/tmp/proj" },
         { currentCwd: "/tmp/proj", isTTY: true, platform: "linux" },
       ),
-    ).toBe("\x1b[2mResume this session with:\x1b[0m\n\x1b[2magy-omp --resume sess-99\x1b[0m\n");
+    ).toBe("\n\x1b[2mResume this session with:\x1b[0m\n\x1b[2magy-omp --resume sess-99\x1b[0m\n");
 
     expect(
       formatExitResumeHint(
@@ -95,7 +95,7 @@ describe("exit resume hint helpers", () => {
         { cwd: "/tmp/proj" },
         { currentCwd: "/tmp/proj", isTTY: false, platform: "linux", locale: "zh" },
       ),
-    ).toBe("可通过以下命令恢复此会话：\nagy-omp --resume sess-99\n");
+    ).toBe("\n可通过以下命令恢复此会话：\nagy-omp --resume sess-99\n");
   });
 });
 

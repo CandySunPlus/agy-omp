@@ -386,9 +386,9 @@ export function formatExitResumeHint(
   if (!cmd) return null;
   const label = t(env?.locale ?? "en", "cli.resumeHint");
   if (env?.isTTY) {
-    return `\x1b[2m${label}\x1b[0m\n\x1b[2m${cmd}\x1b[0m\n`;
+    return `\n\x1b[2m${label}\x1b[0m\n\x1b[2m${cmd}\x1b[0m\n`;
   }
-  return `${label}\n${cmd}\n`;
+  return `\n${label}\n${cmd}\n`;
 }
 
 export const QUOTA_TURN_MIN_INTERVAL_MS = 15_000;
