@@ -180,15 +180,17 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
   const queuedMode =
     ctx.settings.queuedMessages === "send-immediately" ? "send-immediately" : "queue";
 
-  // 1. Active working status row (`dock.hud` -> `omp.working`)
+  // Keep the status and todo in the same native activity row across turns.
+  const activity: TspNode[] = [];
   if (ctx.busy && ctx.turnStartedAt !== null) {
-    dockChildren.push({
+    activity.push({
       id: "dock.hud",
       k: "col",
       p: {
         key: "hud",
         role: "omp.hud.status",
         chatPart: "working",
+        grow: 1,
       },
       c: [
         {
@@ -278,6 +280,37 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           ],
         },
       ],
+    });
+  }
+
+  if (ctx.settings.showTodoHud !== false && ctx.planEntries?.length) {
+    if (!activity.length) {
+      activity.push({ id: "dock.todo.fill", k: "spacer", p: { grow: 1, key: "fill" } });
+    }
+    activity.push({
+      id: "dock.todo.checklist",
+      k: "checklist",
+      p: {
+        key: "todo",
+        mode: "hud",
+        role: "omp.hud.todo",
+        phases: [{
+          id: "plan",
+          items: ctx.planEntries.map((entry, idx) => ({
+            id: `p${idx}`,
+            text: entry.content,
+            status: entry.status === "completed" ? "done" : entry.status === "in_progress" ? "active" : "pending",
+          })),
+        }],
+      },
+    });
+  }
+  if (activity.length) {
+    dockChildren.push({
+      id: "dock.activity",
+      k: "row",
+      p: { key: "activity", role: "omp.hud.activity", chatPart: "hud", align: "center", gap: "sm" },
+      c: activity,
     });
   }
 
@@ -376,47 +409,6 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
 
   if (ctx.subagents?.length) {
     dockChildren.push(buildSubagentHud(ctx.subagents, locale, ctx.now, ctx.supportsAgentHistory !== false));
-  }
-
-  // 2b. Todo HUD pill (`dock.todo` -> `checklist` in `hud` mode)
-  if (ctx.settings.showTodoHud !== false && ctx.planEntries && ctx.planEntries.length > 0) {
-    dockChildren.push({
-      id: "dock.todo",
-      k: "row",
-      p: {
-        key: "todo-hud-row",
-        role: "omp.hud",
-        chatPart: "hud",
-        align: "center",
-      },
-      c: [
-        { id: "dock.todo.fill", k: "spacer", p: { grow: 1, key: "fill" } },
-        {
-          id: "dock.todo.checklist",
-          k: "checklist",
-          p: {
-            key: "todo-hud",
-            mode: "hud",
-            role: "omp.hud.todo",
-            phases: [
-              {
-                id: "plan",
-                items: ctx.planEntries.map((entry, idx) => ({
-                  id: `p${idx}`,
-                  text: entry.content,
-                  status:
-                    entry.status === "completed"
-                      ? "done"
-                      : entry.status === "in_progress"
-                        ? "active"
-                        : "pending",
-                })),
-              },
-            ],
-          },
-        },
-      ],
-    });
   }
 
   // 3. Composer card (`dock.composer`, role = "omp.editor", composerPart = "composer")
@@ -790,6 +782,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         p: {
           key: "usage",
           role: "omp.composer.usage",
+          composerPart: "usage",
           text: seg.text,
           wrap: "none",
           ...(seg.tone ? { tone: seg.tone } : {}),

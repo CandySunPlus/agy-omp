@@ -484,9 +484,9 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     });
 
     expect(dock.id).toBe("dock");
-    expect(dock.c?.map((n) => n.id)).toEqual(["dock.hud", "dock.queue", "dock.composer"]);
+    expect(dock.c?.map((n) => n.id)).toEqual(["dock.activity", "dock.queue", "dock.composer"]);
 
-    const hud = dock.c?.[0];
+    const hud = dock.c?.[0]?.c?.[0];
     expect(hud?.p?.role).toBe("omp.hud.status");
     expect(hud?.c?.[0]?.p?.role).toBe("omp.working");
 
@@ -966,7 +966,7 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       now: 1000,
     });
 
-    const todoRow = dock.c?.find((n) => n.id === "dock.todo");
+    const todoRow = dock.c?.find((n) => n.id === "dock.activity");
     expect(todoRow?.k).toBe("row");
     const checklist = todoRow?.c?.find((n) => n.id === "dock.todo.checklist");
     expect(checklist?.k).toBe("checklist");
@@ -1966,9 +1966,11 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       settings: SETTINGS,
       now: 2000,
     });
-    expect(dockParts.c?.find((n) => n.id === "dock.hud")?.p?.chatPart).toBe("working");
+    const activity = dockParts.c?.find(n => n.p?.role === "omp.hud.activity");
+    expect(activity).toMatchObject({ k: "row", p: { align: "center", chatPart: "hud" } });
+    expect(activity?.c?.[0]?.p?.chatPart).toBe("working");
+    expect(activity?.c?.at(-1)).toMatchObject({ k: "checklist", p: { mode: "hud" } });
     expect(dockParts.c?.find((n) => n.id === "dock.queue")?.p?.chatPart).toBe("queue");
-    expect(dockParts.c?.find((n) => n.id === "dock.todo")?.p?.chatPart).toBe("hud");
 
     // Image preview with and without annotate feature
     const img = {

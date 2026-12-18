@@ -411,7 +411,7 @@ describe("agy task progress", () => {
     const { main, dock } = internal.buildRegions();
     const card = main.c?.find((n) => n.p?.role === "omp.tool.todo");
     expect(card?.p?.target).toBe("1/3");
-    const hud = dock.c?.find((n) => n.id === "dock.todo")?.c?.find((n) => n.k === "checklist");
+    const hud = dock.c?.find((n) => n.id === "dock.activity")?.c?.find((n) => n.k === "checklist");
     expect(hud?.p?.phases).toMatchObject([{ items: [
       { text: "Read", status: "done" },
       { text: "Compare", status: "active" },
@@ -428,7 +428,7 @@ describe("agy task progress", () => {
     send({ ...snapshot, toolCallId: "next", status: "completed" });
     expect(internal.items.map((item) => item.kind)).toEqual(["plan", "prompt", "plan"]);
     send({ ...snapshot, toolCallId: "clear", status: "completed", rawInput: { steps: [] } });
-    expect(internal.buildRegions().dock.c?.some((n) => n.id === "dock.todo")).toBe(false);
+    expect(internal.buildRegions().dock.c?.some((n) => n.c?.some(child => child.k === "checklist"))).toBe(false);
     expect(internal.items.map((item) => item.kind)).toEqual(["plan", "prompt"]);
   });
 

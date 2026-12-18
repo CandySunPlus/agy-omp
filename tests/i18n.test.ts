@@ -272,7 +272,8 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
       settings: zhSettings,
       now: 2000,
     });
-    expect(dock.c?.[0]?.c?.[0]?.c?.find((n) => n.id === "dock.hud.working.stop")?.c?.[1]?.p?.text).toBe("停止");
+    const working = dock.c?.[0]?.c?.[0]?.c?.find(n => n.p?.role === "omp.working");
+    expect(working?.c?.find(n => n.id === "dock.hud.working.stop")?.c?.[1]?.p?.text).toBe("停止");
     const composer = dock.c?.[2];
     const editor = composer?.c?.find((n) => n.id === "dock.composer.line")?.c?.[0];
     expect(editor?.p?.placeholder).toContain("排队后续消息");
