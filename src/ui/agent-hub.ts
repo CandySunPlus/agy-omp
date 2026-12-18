@@ -121,6 +121,42 @@ function entries(agent: SubagentView, transcript: boolean, limit = Infinity): Ro
   return rows;
 }
 
+/** Public entries only, including earlier tool summaries and follow-ups. */
+export function agentConversation(agent: SubagentView, locale: Locale, markdown: boolean, now: number): TspNode[] {
+  const rows = entries(agent, true);
+  const nodes: TspNode[] = [{ id: "main.agent.title", k: "row", p: {
+    role: "omp.hub.title", align: "center", gap: "sm", actions: { click: `tray.open=${agent.id}` },
+  }, c: [
+    { id: "main.agent.role", k: "text", p: { text: agent.role, grow: 1, truncate: "end" } },
+    { id: "main.agent.status", k: "text", p: { text: t(locale, `subagent.${agent.state}`), tone: "muted" } },
+  ] }];
+  for (const { id: ref, entry } of rows) {
+    if (!entry) continue;
+    const id = `main.agent.${ref}`;
+    const at = entry.at;
+    if (entry.kind === "tool") {
+      const active = fleetLive(agent) && entry.state === "run" && !entry.endedAt;
+      const error = entry.state === "failed" || entry.state === "stopped";
+      nodes.push({ id, k: "tool", p: {
+        key: ref, role: "omp.tool.task", name: "task", frame: "inline", at, title: entry.tool ?? entry.text,
+        ...(entry.tool && entry.tool !== entry.text ? { target: entry.text } : {}),
+        status: active ? "running" : error ? "error" : "done",
+        ...(active && at !== undefined ? { age: Math.max(0, now - at) } : {}),
+        ...(at !== undefined && entry.endedAt !== undefined ? { took: Math.max(0, entry.endedAt - at) } : {}),
+      } });
+    } else {
+      const prompt = entry.kind === "assignment";
+      const error = entry.kind === "error";
+      nodes.push({ id, k: "col", p: {
+        key: ref, role: prompt ? "omp.user" : "omp.assistant", chatPart: prompt ? "prompt" : "reply", at,
+      }, c: [{ id: `${id}.body`, k: markdown && !prompt && !error ? "md" : "text", p: {
+        key: "body", text: entry.text, wrap: "word", ...(error ? { tone: "error" } : {}),
+      } }] });
+    }
+  }
+  return nodes;
+}
+
 function activity(state: AgentHubState, agents: Agents): Row[] {
   const query = state.search.activity.text.trim().toLowerCase();
   const members = new Set([state.agent]);

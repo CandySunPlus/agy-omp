@@ -569,6 +569,10 @@ describe("fleet session isolation", () => {
     action("tray.open=worker");
     expect(internal.buildRegions().layer.c?.[0]?.id).toBe("layer.agents.child");
     action("fleet.thread", "worker");
+    const reader = internal.buildRegions().main.c;
+    expect(reader?.[0]?.p?.role).toBe("omp.hub.title");
+    expect(JSON.stringify(reader)).toContain("First report");
+    internal.tsp.hasFeature = f => f !== "inline";
     expect(internal.buildRegions().main.c?.find(n => n.k === "agent")?.p?.open).toBe(true);
     internal.handleKey(keyEvt("escape"));
     expect(internal.buildRegions().main.c?.find(n => n.k === "agent")?.p?.open).toBeUndefined();

@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { daysAgo, localDay, UsageHistory } from "../src/usage-history.ts";
 import { AgyOmpApp } from "../src/app.ts";
-import type { KeyEvent, TspEvent } from "../src/tsp/types.ts";
-import type { ActiveOverlay } from "../src/ui/overlays.ts";
-import { buildActivity, contextFacts, sessionUsage } from "../src/ui/usage-dashboard.ts";
+import type { KeyEvent, TspEvent, TspNode } from "../src/tsp/types.ts";
+import type { ActiveOverlay, UsagePanelData } from "../src/ui/overlays.ts";
+import { buildActivity, buildUsageOverlay, contextFacts, sessionUsage } from "../src/ui/usage-dashboard.ts";
 import { buildLayerRegion } from "../src/ui/overlays.ts";
 import type { TranscriptItem } from "../src/ui/transcript.ts";
 import { TurnTrace } from "../src/ui/turn.ts";
@@ -54,7 +54,7 @@ test("daily model totals reload with zero distinct from unavailable and no turn 
   store.record(now, "Gemini Pro", counters);
   store.record(now, "Gemini Pro", { inputTokens: 2, cachedReadTokens: 19, totalTokens: 123 });
   store.record(now, "user@private.invalid");
-  store.record(daysAgo(now, 365).getTime(), "Gemini Pro", { inputTokens: 900 });
+  store.record(daysAgo(now, 371).getTime(), "Gemini Pro", { inputTokens: 900 });
   expect(new UsageHistory(path).read(now)).toEqual([
     { day: "2024-03-10", model: "", turns: 1 },
     { day: "2024-03-10", model: "Gemini Pro", turns: 2, inputTokens: 302, thoughtTokens: 11, cachedReadTokens: 19, cachedWriteTokens: 0, totalTokens: 123 },
@@ -74,22 +74,114 @@ test("concurrent panes cannot overwrite each other's daily increments", async ()
   expect(new UsageHistory(path).read(now)).toEqual([{ day: localDay(new Date(now)), model: "Flash", turns: 16, outputTokens: 80 }]);
 });
 
-test("the rolling year covers exactly 365 local days with leap day, weekday padding and 30-day model shares", () => {
+function nodes(tree: TspNode[]): TspNode[] {
+  return tree.flatMap(node => [node, ...nodes(node.c ?? [])]);
+}
+
+test("the 53-week Monday calendar preserves leap day and the 30-day model boundary", () => {
   const rows = [364, 30, 29, 10, 0].map((ago, i) => ({
     day: localDay(daysAgo(now, ago)), model: ago >= 30 ? "Older" : "Current", turns: i + 1,
   }));
   const activity = buildActivity(rows, now, "en", true, false);
-  const heatmap = activity.overview.find(node => node.p?.kind === "heatmap")!.p!;
+  const overview = nodes(activity.overview);
+  const heatmap = overview.find(node => node.p?.kind === "heatmap")!.p!;
   const cells = (heatmap.cells as (number | null)[][]).flat();
-  expect(cells.filter(n => n !== null)).toHaveLength(365);
+  expect(cells.filter(n => n !== null)).toHaveLength(371);
+  expect(overview.find(node => node.p?.key === "scale")?.p?.cells).toEqual([[0, 0.25, 0.5, 0.75, 1]]);
+  const series = nodes(activity.stats).find(node => node.p?.kind === "spark")?.p?.series as { value: number }[];
+  expect(series).toHaveLength(30);
+  expect(series[0]?.value).toBe(3);
   expect(cells.filter(n => n)).toHaveLength(5);
   expect((heatmap.tips as (string | null)[][])[3]!.at(-2)).toContain("2024-02-29 · Turns 4");
   expect((heatmap.cells as number[][])[6]!.at(-1)).toBe(1);
   expect(JSON.stringify(activity.details)).toContain("12 (100%)");
   expect(JSON.stringify(activity.details)).not.toContain("Older");
   const fallback = buildActivity(rows, now, "zh", false, false);
-  expect(fallback.overview.some(n => n.k === "chart")).toBe(false);
+  expect(nodes([...fallback.overview, ...fallback.stats]).some(n => n.k === "chart")).toBe(false);
   expect(JSON.stringify(fallback.overview)).toContain("12 (100%)");
+});
+
+test("future days are blank, duplicate model dates count once and consecutive local days form a streak", () => {
+  const monday = new Date(2024, 2, 11, 1).getTime();
+  const rows = [370, 364, 2, 1, 0, 0, -1].map((ago, i) => ({
+    day: localDay(daysAgo(monday, ago)), model: `Model ${i}`, turns: 1, inputTokens: 10,
+  }));
+  const activity = buildActivity(rows, monday, "en", true, false);
+  const overview = nodes(activity.overview);
+  const cells = overview.find(node => node.p?.kind === "heatmap")?.p?.cells as (number | null)[][];
+  expect(cells.map(row => row.at(-1))).toEqual([1, null, null, null, null, null, null]);
+  expect(JSON.stringify(overview)).toContain("4 active days · Longest streak: 3 days");
+  expect(JSON.stringify(activity.details)).toContain("5 · Input 50");
+  expect(JSON.stringify(activity.details)).not.toContain("Model 6");
+});
+
+test("details expose every quota, and native and fallback windows agree about pressure and unknown resets", () => {
+  const buckets = [100, 40, 30, 20, 0].map((remainingPct, i) => ({
+    name: `Quota ${i}`, id: `q${i}`, window: i === 4 ? "weekly" : i === 2 ? "5h" : `q${i}`,
+    remainingPct, usedPct: 100 - remainingPct, remainingFraction: remainingPct / 100, usedFraction: 1 - remainingPct / 100,
+    resetTime: i === 2 ? new Date(now + 3600000).toISOString() : null,
+  }));
+  const data: UsagePanelData = {
+    now, activeModelLabel: "Gemini", sessionUsage: null, loading: false, turnCount: 0,
+    snapshot: { groups: [{ name: "Gemini", buckets }], fetchedAt: now },
+  };
+  const overview = nodes([buildUsageOverlay(data, "en")]);
+  expect(overview.filter(node => node.p?.role === "omp.usage.window")).toHaveLength(4);
+  expect(overview.filter(node => node.k === "meter").map(node => node.p?.tone)).toEqual(["accent", "accent", "warning", "error"]);
+  expect(JSON.stringify(overview.find(node => node.p?.key === "quota"))).toContain("0% left");
+  expect(JSON.stringify(overview)).not.toContain("Full");
+  const details = nodes([buildUsageOverlay({ ...data, tab: "details", supportsTableKind: true }, "en")]);
+  const rows = details.find(node => node.k === "table")?.p?.rows as { cells: { limit: string; reset: string } }[];
+  expect(rows).toHaveLength(5);
+  expect(rows[2]?.cells).toMatchObject({ limit: "Five Hour", reset: "1h" });
+  expect(rows[4]?.cells).toMatchObject({ limit: "Weekly", reset: "—" });
+  const fallback = nodes([buildUsageOverlay({ ...data, tab: "details" }, "en")]);
+  expect(fallback.filter(node => node.p?.role === "omp.usage.window")).toHaveLength(5);
+  expect(fallback.some(node => node.k === "table")).toBe(false);
+});
+
+test("throughput uses only reported output over timed turns and falls back to readable text", () => {
+  const data: UsagePanelData = {
+    now, activeModelLabel: "Gemini", sessionUsage: null, loading: false, turnCount: 3, tab: "details", snapshot: null,
+    session: {
+      turnCount: 3, totals: { turns: 3, outputTokens: 60 },
+      turns: [
+        { model: "Gemini", at: now, durationMs: 2000, usage: { outputTokens: 50 }, tools: 2 },
+        { model: "Gemini", at: now, durationMs: 0, usage: { outputTokens: 10 }, tools: 0 },
+        { model: "Gemini", at: now, durationMs: 3000, tools: 1 },
+      ],
+    },
+  };
+  const native = nodes([buildUsageOverlay({ ...data, supportsRateKind: true }, "en")]);
+  expect(native.filter(node => node.k === "rate").map(node => node.p?.value)).toEqual([25]);
+  const fallback = nodes([buildUsageOverlay(data, "en")]);
+  expect(fallback.some(node => node.k === "rate")).toBe(false);
+  expect(fallback.find(node => node.p?.key === "rate")?.p?.text).toBe("25.0 tok/s");
+});
+
+test("waiting for telemetry is distinct from a reported full context", () => {
+  const context = buildLayerRegion({ completion: null, permission: null, overlay: { type: "context", data: {
+    sessionId: null, cwd: ".", modelLabel: "Gemini", modeLabel: "default", effortLabel: null,
+    isOrchestrator: false, orchestratorSummary: "", usage: { used: 100, size: 100 },
+    toolCount: 0, turnCount: 1, skillCount: 0, touchedFiles: ["src/index.ts"],
+  } } });
+  const all = nodes([context]);
+  expect(all.find(node => node.p?.role === "omp.context.room")?.p?.text).toBe("0 free");
+  expect(all.find(node => node.k === "meter")?.p?.parts).toMatchObject([{ value: 1 }, { value: 0 }]);
+  expect(JSON.stringify(context)).toContain("src/index.ts");
+});
+
+test("empty dashboard does not invent activity or conceal storage errors", () => {
+  const data: UsagePanelData = {
+    now, activeModelLabel: "Gemini", sessionUsage: null, loading: false, turnCount: 0, snapshot: null,
+    activity: buildActivity([], now, "en", true, false),
+  };
+  const empty = nodes([buildUsageOverlay(data, "en")]);
+  expect(empty.some(n => n.p?.role === "omp.usage.empty")).toBe(true);
+  expect(empty.some(n => n.k === "chart")).toBe(false);
+  const error = buildUsageOverlay({ ...data, activity: buildActivity(null, now, "en", true, true) }, "en");
+  expect(JSON.stringify(error)).toContain("Local usage history unavailable");
+  expect(JSON.stringify(error)).not.toContain("No usage yet");
 });
 
 test("final snapshots alone feed details during quota or history failures; steers and replay supply no extra counters", () => {

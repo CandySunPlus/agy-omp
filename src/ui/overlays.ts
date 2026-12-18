@@ -1,10 +1,6 @@
 import { isOrchestratorModelId } from "../acp/agy-settings.ts";
-import {
-  type AgyQuotaSnapshot,
-  formatResetCountdown,
-  selectActiveQuotaGroup,
-} from "../acp/agy-usage.ts";
-import { type Activity, contextFacts, sessionNodes, type SessionUsage } from "./usage-dashboard.ts";
+import type { AgyQuotaSnapshot } from "../acp/agy-usage.ts";
+import { buildContextOverlay, buildUsageOverlay, type Activity, type SessionUsage } from "./usage-dashboard.ts";
 import type { McpInventorySnapshot } from "../acp/project-mcp.ts";
 import type { SubagentView } from "../acp/subagents.ts";
 import { type AgentHubState, buildAgentHub } from "./agent-hub.ts";
@@ -21,7 +17,6 @@ import type { TspNode } from "../tsp/types.ts";
 import {
   buildActionButton,
   DRAFT_EDITOR_ID,
-  formatCompact,
   normalizeEffortLevel,
   wrapButtonsGroup,
 } from "./composer.ts";
@@ -112,6 +107,9 @@ export interface UsagePanelData {
   session?: SessionUsage;
   supportsTabsKind?: boolean;
   supportsChartKind?: boolean;
+  supportsTableKind?: boolean;
+  supportsRateKind?: boolean;
+  supportsElapsedKind?: boolean;
   supportsRuleKind?: boolean;
   supportsButtonKind?: boolean;
   supportsButtonsKind?: boolean;
@@ -233,6 +231,8 @@ export function buildNormalizedEffortBar(
 }
 
 export type ModalPickerKind =
+  | "blocks"
+  | "links"
   | "model"
   | "mode"
   | "effort"
@@ -331,6 +331,17 @@ export type ActiveOverlay =
   | { type: "help" };
 
 export interface LayerContext {
+  supportsAside?: boolean;
+  supportsEl?: boolean;
+  supportsStyles?: boolean;
+  supportsTableKind?: boolean;
+  supportsCodeKind?: boolean;
+  supportsImageKind?: boolean;
+  supportsIconKind?: boolean;
+  supportsKvKind?: boolean;
+  sendBlob?: (mime: string, data: Uint8Array) => string;
+  columns?: number;
+  rows?: number;
   overlay: ActiveOverlay;
   subagents?: readonly SubagentView[];
   fleet?: FleetState;
@@ -419,13 +430,17 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
       ),
     );
   } else if (ctx.overlay.type === "prefs" && ctx.prefsContext) {
-    children.push(buildPrefsNode(ctx.overlay.state, { ...ctx.prefsContext, locale }));
+    const prefs = buildPrefsNode(ctx.overlay.state, { ...ctx.prefsContext, locale });
+    // Only a direct child of layer participates in Tern's docked settings sheet.
+    children.push(ctx.supportsAside === false ? {
+      id: "layer.settings", k: "overlay", p: { role: "omp.app.screen", size: "full", modal: true }, c: [prefs],
+    } : prefs);
   } else if (ctx.overlay.type === "context") {
-    children.push(buildContextOverlay(ctx.overlay.data, locale));
+    children.push(buildContextOverlay(ctx.overlay.data, locale, buildFileTreeNodes));
   } else if (ctx.overlay.type === "usage") {
     children.push(buildUsageOverlay(ctx.overlay.data, locale));
   } else if (ctx.overlay.type === "ask") {
-    children.push(buildAskOverlay(ctx.overlay.state, locale, ctx.supportsButtonKind));
+    children.push(buildAskOverlay(ctx.overlay.state, locale, ctx.supportsButtonKind, ctx));
   } else if (ctx.overlay.type === "paste-preview") {
     children.push(buildPastePreviewOverlay(ctx.overlay.data, locale));
   } else if (ctx.overlay.type === "image-preview") {
@@ -453,11 +468,12 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
   } else if (ctx.overlay.type === "mcp-viewer") {
     const { state, snapshot } = ctx.overlay;
     children.push(state.wizard
-      ? buildMcpAddWizard(state.wizard, snapshot, locale, ctx.supportsButtonKind)
+      ? buildMcpAddWizard(state.wizard, snapshot, locale, ctx.supportsButtonKind, ctx)
       : buildMcpViewerOverlay(state, snapshot, locale));
   } else if (ctx.overlay.type === "git-app") {
     children.push(
       buildGitAppOverlay(ctx.overlay.state, {
+        columns: ctx.columns, rows: ctx.rows,
         supportsMediaKind: ctx.supportsMediaKind,
         supportsTabsKind: ctx.supportsTabsKind,
         supportsButtonKind: ctx.supportsButtonKind,
@@ -466,7 +482,9 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
       }),
     );
   } else if (ctx.overlay.type === "picker") {
-    children.push(buildModalPicker(ctx.overlay.state, locale));
+    const graph = ctx.supportsEl && ctx.supportsStyles
+      ? ctx.overlay.state.browser?.graphOverlay(ctx.supportsButtonKind) : undefined;
+    children.push(graph ?? buildModalPicker(ctx.overlay.state, locale));
   } else if (ctx.overlay.type === "help") {
     children.push(
       buildHelpOverlay(
@@ -873,7 +891,7 @@ function buildCompletionOverlay(
         k: "col",
         p: {
           key: "select",
-          role: "omp.select",
+          role: comp.trigger.kind === "file" ? "omp.mention-picker" : "omp.select",
         },
         c: selectChildren,
       },
@@ -1072,7 +1090,7 @@ function buildModalPicker(state: ModalPickerState, locale: Locale): TspNode {
     placeholder: view ? t(locale, "picker.sessions.search") : t(locale, "picker.searchPlaceholder", { noun: state.noun }),
     layout: state.browser?.inGraph ? "tree" : isSessions ? "cards" : "rows",
     ...(view?.window ? { window: view.window } : {}),
-    ...(view ? { role: "omp.picker.sessions" } : {}),
+    ...(view ? { role: "omp.picker.sessions" } : state.kind === "links" ? { role: "omp.overlay.linkBrowser" } : {}),
     state: state.loading ? "loading" : state.error ? "error" : "ready",
     ...(state.error ? { message: state.error } : {}),
     items,
@@ -1117,366 +1135,6 @@ function buildModalPicker(state: ModalPickerState, locale: Locale): TspNode {
     ...(hasPreview && state.previewChildren && state.previewChildren.length > 0
       ? { c: state.previewChildren }
       : {}),
-  };
-}
-
-function buildUsageGroupCard(
-  group: NonNullable<UsagePanelData["snapshot"]>["groups"][number],
-  gIdx: number,
-  isAct: boolean,
-  now: number,
-  locale: Locale,
-): TspNode {
-  const cardChildren: TspNode[] = [];
-  if (group.description) {
-    cardChildren.push({
-      id: `layer.usage.body.group.${gIdx}.desc`,
-      k: "text",
-      p: {
-        key: "desc",
-        role: "omp.usage.label",
-        text: group.description,
-        tone: "muted",
-        size: "xs",
-      },
-    });
-  }
-
-  group.buckets.forEach((b, bIdx) => {
-    const reset = formatResetCountdown(b.resetTime, now, locale);
-    const resetText = reset
-      ? t(locale, "usage.resetsInTitle", { time: reset })
-      : t(locale, "usage.full");
-    const winTitle =
-      b.window === "5h"
-        ? t(locale, "usage.window.5h")
-        : b.window === "weekly"
-          ? t(locale, "usage.window.weekly")
-          : b.name;
-    cardChildren.push({
-      id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}`,
-      k: "col",
-      p: { gap: "xs", key: `bucket-${bIdx}`, role: "omp.usage.window" },
-      c: [
-        {
-          id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.head`,
-          k: "row",
-          p: { align: "center", gap: "sm", key: "head" },
-          c: [
-            {
-              id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.name`,
-              k: "text",
-              p: { key: "name", text: winTitle, weight: "medium" },
-            },
-            {
-              id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.fill`,
-              k: "spacer",
-              p: { grow: 1, key: "fill" },
-            },
-            {
-              id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.reset`,
-              k: "text",
-              p: { key: "reset", role: "omp.usage.reset", text: resetText, tone: "muted", size: "xs" },
-            },
-          ],
-        },
-        {
-          id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.meter`,
-          k: "meter",
-          p: {
-            key: "meter",
-            role: "omp.usage.limits",
-            style: "bar",
-            value: b.usedFraction,
-            label: t(locale, "usage.leftPct", { pct: b.remainingPct }),
-            thresholds: { warn: 0.75, bad: 0.9 },
-          },
-        },
-      ],
-    });
-  });
-
-  const headRuns: Array<{ t: string; s?: string }> = [{ t: group.name, s: "strong" }];
-  if (isAct) headRuns.push({ t: `  ${t(locale, "common.active")}`, s: "accent" });
-
-  return {
-    id: `layer.usage.body.group.${gIdx}`,
-    k: "card",
-    p: {
-      key: `group-${gIdx}`,
-      role: "omp.usage.provider",
-      head: headRuns,
-    },
-    c: cardChildren,
-  };
-}
-
-function buildUsageOverlay(data: UsagePanelData, locale: Locale): TspNode {
-  const snap = data.snapshot;
-  const activeGroup = snap ? selectActiveQuotaGroup(snap, data.activeModelLabel) : null;
-  const bodyChildren: TspNode[] = [];
-  const activeTab = data.tab ?? "overview";
-  const tabs = [
-    { id: "overview", label: t(locale, "usage.tab.overview") },
-    { id: "details", label: t(locale, "usage.tab.details") },
-  ];
-  bodyChildren.push(data.supportsTabsKind ? {
-    id: "layer.usage.body.tabs",
-    k: "tabs",
-    p: { key: "tabs", variant: "segmented", active: activeTab, items: tabs },
-  } : {
-    id: "layer.usage.body.switch",
-    k: "text",
-    p: {
-      key: "switch", text: tabs.map(tab => tab.id === activeTab ? `[${tab.label}]` : tab.label).join(" · ") + "  Tab",
-      actions: { click: "toggle-usage" },
-    },
-  });
-  if (data.session) bodyChildren.push(...sessionNodes(data.session, data.sessionUsage, activeTab === "details", locale));
-  if (data.activity && (activeTab === "details" || !snap?.groups.length)) bodyChildren.push(...data.activity[activeTab]);
-
-  if (data.loading && (!snap || snap.groups.length === 0)) {
-    bodyChildren.push({
-      id: "layer.usage.body.loading",
-      k: "row",
-      p: { align: "center", gap: "sm", key: "loading" },
-      c: [
-        {
-          id: "layer.usage.body.loading.spin",
-          k: "spinner",
-          p: { key: "spin", label: t(locale, "usage.loading") },
-        },
-      ],
-    });
-  } else if (snap?.error && snap.groups.length === 0) {
-    bodyChildren.push({
-      id: "layer.usage.body.error",
-      k: "notice",
-      p: {
-        key: "error",
-        tone: "error",
-        title: t(locale, "usage.errorTitle"),
-        body: snap.error,
-      },
-    });
-  } else if (snap && snap.groups.length > 0) {
-    if (activeTab === "overview") {
-      const b5h = activeGroup?.buckets.find((b) => b.window === "5h");
-      const bWeekly = activeGroup?.buckets.find((b) => b.window === "weekly");
-      const ctxUsed =
-        data.sessionUsage && data.sessionUsage.size > 0
-          ? `${Math.min(100, Math.round((Math.max(0, data.sessionUsage.used) / data.sessionUsage.size) * 100))}%`
-          : "—";
-      const ctxSub =
-        data.sessionUsage && data.sessionUsage.size > 0
-          ? `${formatCompact(Math.max(0, data.sessionUsage.used))} / ${formatCompact(data.sessionUsage.size)}`
-          : data.activeModelLabel;
-
-      const reset5h = b5h ? formatResetCountdown(b5h.resetTime, data.now, locale) : "";
-      const resetWeekly = bWeekly ? formatResetCountdown(bWeekly.resetTime, data.now, locale) : "";
-
-      const statItems: Array<{ label: string; value: string; sub?: string; tone?: string }> = [
-        {
-          label: t(locale, "usage.stat.5h"),
-          value: b5h ? `${b5h.remainingPct}%` : "—",
-          ...(b5h
-            ? {
-                sub: reset5h
-                  ? t(locale, "usage.resetsInInline", { time: reset5h })
-                  : t(locale, "usage.full"),
-                ...(b5h.remainingPct <= 10 ? { tone: "error" } : b5h.remainingPct <= 25 ? { tone: "warning" } : {}),
-              }
-            : { sub: activeGroup?.name ?? "Antigravity" }),
-        },
-        {
-          label: t(locale, "usage.stat.weekly"),
-          value: bWeekly ? `${bWeekly.remainingPct}%` : "—",
-          ...(bWeekly
-            ? {
-                sub: resetWeekly
-                  ? t(locale, "usage.resetsInInline", { time: resetWeekly })
-                  : t(locale, "usage.full"),
-                ...(bWeekly.remainingPct <= 10 ? { tone: "error" } : bWeekly.remainingPct <= 25 ? { tone: "warning" } : {}),
-              }
-            : { sub: activeGroup?.name ?? "Antigravity" }),
-        },
-        {
-          label: t(locale, "usage.stat.contextUsed"),
-          value: ctxUsed,
-          sub: ctxSub,
-        },
-        {
-          label: t(locale, "usage.stat.turns"),
-          value: String(data.turnCount),
-          sub: activeGroup ? activeGroup.name : data.activeModelLabel,
-        },
-      ];
-
-      bodyChildren.push({
-        id: "layer.usage.body.stats",
-        k: "stats",
-        p: { key: "stats", items: statItems },
-      });
-      if (data.activity) bodyChildren.push(...data.activity.overview);
-
-      if (data.supportsChartKind) {
-        const series = snap.groups.flatMap((group) => {
-          const shortGroup = group.name.split(/\s+/)[0] ?? group.name;
-          return group.buckets.map((b) => {
-            const winShort =
-              b.window === "5h"
-                ? t(locale, "usage.window.short.5h")
-                : b.window === "weekly"
-                  ? t(locale, "usage.window.short.weekly")
-                  : b.name;
-            return {
-              label: `${shortGroup} ${winShort}`,
-              value: b.usedPct,
-              ...(b.usedPct >= 90
-                ? { tone: "error" }
-                : b.usedPct >= 75
-                  ? { tone: "warning" }
-                  : {}),
-              title: t(locale, "usage.chart.tooltip", {
-                group: group.name,
-                bucket: b.name,
-                used: b.usedPct,
-                rem: b.remainingPct,
-              }),
-            };
-          });
-        });
-        if (series.length > 0) {
-          bodyChildren.push({
-            id: "layer.usage.body.chart",
-            k: "chart",
-            p: {
-              key: "chart",
-              kind: "bars",
-              size: "sm",
-              min: 0,
-              max: 100,
-              marks: [
-                { value: 75, tone: "warning", title: t(locale, "usage.chart.warn75") },
-                { value: 90, tone: "error", title: t(locale, "usage.chart.crit90") },
-              ],
-              series,
-              summary: t(locale, "usage.chart.summary"),
-            },
-          });
-        }
-      }
-
-      if (data.supportsRuleKind) {
-        bodyChildren.push({
-          id: "layer.usage.body.rule",
-          k: "rule",
-          p: { key: "rule", label: t(locale, "usage.rule.groups") },
-        });
-      }
-
-      snap.groups.forEach((group, gIdx) => {
-        const isAct = activeGroup?.name === group.name;
-        bodyChildren.push(buildUsageGroupCard(group, gIdx, isAct, data.now, locale));
-      });
-    } else {
-      snap.groups.forEach((group, gIdx) => {
-        if (gIdx > 0 && data.supportsRuleKind) {
-          bodyChildren.push({
-            id: `layer.usage.body.rule.${gIdx}`,
-            k: "rule",
-            p: { key: `rule-${gIdx}` },
-          });
-        }
-        const isAct = activeGroup?.name === group.name;
-        bodyChildren.push(buildUsageGroupCard(group, gIdx, isAct, data.now, locale));
-      });
-    }
-
-    const updatedStr = new Date(snap.fetchedAt).toTimeString().slice(0, 8);
-    bodyChildren.push({
-      id: "layer.usage.body.meta",
-      k: "text",
-      p: {
-        key: "meta",
-        role: "omp.usage.footnote",
-        text: data.loading
-          ? t(locale, "usage.refreshing")
-          : t(locale, "usage.updatedAt", { time: updatedStr }),
-        tone: "muted",
-        size: "xs",
-      },
-    });
-  }
-
-  const footButtons: TspNode[] = [
-    buildActionButton({
-      id: "layer.usage.foot.refresh",
-      key: "refresh",
-      label: t(locale, "common.refresh"),
-      act: "refresh-usage",
-      keys: ["r"],
-      icon: "refresh",
-      variant: "default",
-      title: t(locale, "usage.refreshTitle"),
-      supportsButtonKind: data.supportsButtonKind,
-    }),
-    buildActionButton({
-      id: "layer.usage.foot.close",
-      key: "close",
-      label: t(locale, "common.close"),
-      act: "close-overlay",
-      keys: ["escape"],
-      variant: "primary",
-      tone: "accent",
-      title: t(locale, "picker.action.closeTitle"),
-      supportsButtonKind: data.supportsButtonKind,
-    }),
-  ];
-
-  const footChildren: TspNode[] = [
-    {
-      id: "layer.usage.foot.fill",
-      k: "spacer",
-      p: { grow: 1, key: "fill" },
-    },
-    ...wrapButtonsGroup(
-      "layer.usage.foot.buttons",
-      "buttons",
-      footButtons,
-      data.supportsButtonsKind,
-      t(locale, "usage.actionsLabel"),
-      "toolbar",
-    ),
-  ];
-
-  return {
-    id: "layer.usage",
-    k: "overlay",
-    p: {
-      key: "usage",
-      role: "omp.overlay.usage",
-      anchor: "center",
-      size: "lg",
-      modal: true,
-      lightDismiss: true,
-      head: t(locale, "usage.head"),
-      foot: "layer.usage.foot",
-    },
-    c: [
-      {
-        id: "layer.usage.body",
-        k: "col",
-        p: { gap: "md", key: "body" },
-        c: bodyChildren,
-      },
-      {
-        id: "layer.usage.foot",
-        k: "row",
-        p: { align: "center", gap: "sm", key: "foot", role: "omp.actions" },
-        c: footChildren,
-      },
-    ],
   };
 }
 
@@ -1540,228 +1198,6 @@ export function buildFileTreeNodes(paths: readonly string[]): FileTreeNode[] {
   };
 
   return toNodes(root, "");
-}
-
-function buildContextOverlay(data: ContextPanelData, locale: Locale): TspNode {
-  const used = data.usage ? Math.max(0, data.usage.used) : 0;
-  const size = data.usage ? Math.max(0, data.usage.size) : 0;
-  const ratio = size > 0 ? Math.min(1, used / size) : 0;
-  const pct = size > 0 ? Math.min(100, Math.round(ratio * 100)) : 0;
-
-  const statItems: Array<{ label: string; value: string; sub?: string; tone?: string }> = [
-    {
-      label: t(locale, "context.stat.used"),
-      value: size > 0 ? formatCompact(used) : "—",
-      ...(size > 0
-        ? { sub: t(locale, "context.stat.usedSub", { size: formatCompact(size) }) }
-        : { sub: t(locale, "context.stat.waiting") }),
-    },
-    {
-      label: t(locale, "context.stat.window"),
-      value: size > 0 ? formatCompact(size) : "—",
-      sub: data.modelLabel,
-    },
-    {
-      label: t(locale, "context.stat.usagePct"),
-      value: size > 0 ? `${pct}%` : "—",
-      ...(pct >= 85 ? { tone: "error" } : pct >= 60 ? { tone: "warning" } : {}),
-      sub: data.effortLabel
-        ? t(locale, "context.stat.effortSub", { effort: data.effortLabel })
-        : data.modeLabel,
-    },
-    {
-      label: t(locale, "context.stat.turns"),
-      value: String(data.turnCount),
-      sub: t(locale, "context.stat.turnsSub", {
-        tools: data.toolCount,
-        skills: data.skillCount,
-      }),
-    },
-  ];
-
-  const bodyChildren: TspNode[] = [
-    {
-      id: "layer.context.body.stats",
-      k: "stats",
-      p: {
-        key: "stats",
-        items: statItems,
-      },
-    },
-  ];
-
-  if (size > 0) {
-    bodyChildren.push({
-      id: "layer.context.body.meter",
-      k: "meter",
-      p: {
-        key: "meter",
-        style: "bar",
-        value: ratio,
-        label: `${pct}%`,
-        total: formatCompact(size),
-        thresholds: { warn: 0.6, bad: 0.85 },
-      },
-    });
-  } else if (data.supportsProgressKind) {
-    bodyChildren.push({
-      id: "layer.context.body.progress",
-      k: "progress",
-      p: {
-        key: "progress",
-        value: null,
-        label: t(locale, "context.waitingTelemetry"),
-      },
-    });
-  }
-
-  if (data.supportsRuleKind) {
-    bodyChildren.push({
-      id: "layer.context.body.rule",
-      k: "rule",
-      p: {
-        key: "rule",
-        label: t(locale, "context.rule.details"),
-      },
-    });
-  }
-
-  const agentVer = (data.agentVersion ?? "").trim().replace(/^v/, "");
-  const appVer = (data.appVersion ?? "").trim().replace(/^v/, "");
-  const versionStr =
-    agentVer && appVer
-      ? `agy ${agentVer} · agy-omp ${appVer}`
-      : agentVer
-        ? `agy ${agentVer}`
-        : appVer
-          ? `agy-omp ${appVer}`
-          : "";
-
-  const kvItems: Array<{ k: string; v: string }> = [
-    { k: t(locale, "context.kv.model"), v: data.modelLabel },
-    ...contextFacts(data.usage, data.session, locale),
-    ...(versionStr ? [{ k: t(locale, "context.kv.version"), v: versionStr }] : []),
-    ...(data.effortLabel ? [{ k: t(locale, "context.kv.effort"), v: data.effortLabel }] : []),
-    { k: t(locale, "context.kv.mode"), v: data.modeLabel },
-    ...(data.isOrchestrator
-      ? [{ k: t(locale, "context.kv.orchestrator"), v: data.orchestratorSummary }]
-      : []),
-    { k: t(locale, "context.kv.sessionId"), v: data.sessionId ?? t(locale, "common.connecting") },
-    { k: t(locale, "context.kv.workspace"), v: data.cwd },
-    {
-      k: t(locale, "context.kv.skills"),
-      v: t(locale, "context.kv.skillsVal", { count: data.skillCount }),
-    },
-    {
-      k: t(locale, "context.kv.tools"),
-      v: t(locale, "context.kv.toolsVal", { count: data.toolCount }),
-    },
-  ];
-
-  bodyChildren.push({
-    id: "layer.context.body.kv",
-    k: "kv",
-    p: {
-      key: "kv",
-      items: kvItems,
-    },
-  });
-
-  if (data.supportsTreeKind && data.touchedFiles && data.touchedFiles.length > 0) {
-    const treeNodes = buildFileTreeNodes(data.touchedFiles);
-    if (treeNodes.length > 0) {
-      bodyChildren.push({
-        id: "layer.context.body.files",
-        k: "section",
-        p: {
-          key: "files",
-          head: t(locale, "context.filesHead", { count: data.touchedFiles.length }),
-          collapsible: true,
-          collapsed: false,
-        },
-        c: [
-          {
-            id: "layer.context.body.files.tree",
-            k: "tree",
-            p: {
-              key: "tree",
-              nodes: treeNodes,
-            },
-          },
-        ],
-      });
-    }
-  }
-
-  const footButtons: TspNode[] = [
-    buildActionButton({
-      id: "layer.context.foot.settings",
-      key: "settings",
-      label: t(locale, "common.settings"),
-      act: "open-settings",
-      keys: ["s"],
-      icon: "gear",
-      variant: "default",
-      title: t(locale, "context.btn.settingsTitle"),
-      supportsButtonKind: data.supportsButtonKind,
-    }),
-    buildActionButton({
-      id: "layer.context.foot.close",
-      key: "close",
-      label: t(locale, "common.close"),
-      act: "close-overlay",
-      keys: ["escape"],
-      variant: "primary",
-      tone: "accent",
-      title: t(locale, "context.btn.closeTitle"),
-      supportsButtonKind: data.supportsButtonKind,
-    }),
-  ];
-
-  const footChildren: TspNode[] = [
-    {
-      id: "layer.context.foot.fill",
-      k: "spacer",
-      p: { grow: 1, key: "fill" },
-    },
-    ...wrapButtonsGroup(
-      "layer.context.foot.buttons",
-      "buttons",
-      footButtons,
-      data.supportsButtonsKind,
-      t(locale, "context.actionsLabel"),
-      "toolbar",
-    ),
-  ];
-
-  return {
-    id: "layer.context",
-    k: "overlay",
-    p: {
-      key: "context",
-      role: "omp.overlay.context",
-      anchor: "center",
-      size: "md",
-      modal: true,
-      lightDismiss: true,
-      head: t(locale, "context.head"),
-      foot: "layer.context.foot",
-    },
-    c: [
-      {
-        id: "layer.context.body",
-        k: "col",
-        p: { gap: "md", key: "body" },
-        c: bodyChildren,
-      },
-      {
-        id: "layer.context.foot",
-        k: "row",
-        p: { align: "center", gap: "sm", key: "foot", role: "omp.actions" },
-        c: footChildren,
-      },
-    ],
-  };
 }
 
 function buildPastePreviewOverlay(data: PastePreviewData, locale: Locale): TspNode {

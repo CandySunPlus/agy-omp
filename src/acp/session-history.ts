@@ -31,13 +31,25 @@ function passage(line: string): Passage | undefined {
     role = "prompt";
     // agy may append editor state and system metadata outside the prompt envelope.
     const prompt = /<(USER_INPUT|USER_REQUEST)>([\s\S]*?)<\/\1>/i.exec(text);
-    text = prompt?.[2] ?? text.split(/<(?:ADDITIONAL_METADATA|SYSTEM_MESSAGE|EPHEMERAL_MESSAGE)>/i, 1)[0]!;
+    text = prompt?.[2] ?? text;
   } else if (row.type === "PLANNER_RESPONSE") {
     role = "reply";
-    text = text.replace(/<(think|thinking|thought)>[\s\S]*?(?:<\/\1>|$)/gi, "");
+    text = text.replace(/<(think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, "");
   } else return;
-  text = publicText(text);
+  // Some transcript versions wrap even a visible message together with private editor context.
+  text = publicText(text.split(/<(?:ADDITIONAL_METADATA|SYSTEM_MESSAGE|EPHEMERAL_MESSAGE)\b/i, 1)[0]!);
   if (text) return { role, text };
+}
+
+/** ACP links identify the parent but not the turn. Only label a fork with a prompt shared by all its branches. */
+export function sharedForkPrompt(parent: Passage[], children: (Passage[] | undefined)[]): string | undefined {
+  let prompt: string | undefined;
+  for (let i = 0; i < parent.length; i++) {
+    const entry = parent[i]!;
+    if (children.some(child => child?.[i]?.role !== entry.role || child[i]!.text !== entry.text)) break;
+    if (entry.role === "prompt") prompt = entry.text;
+  }
+  return prompt;
 }
 
 /** Only read the standard transcript of a listed session. Never load it via ACP (which changes the active session). */

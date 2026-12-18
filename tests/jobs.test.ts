@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { ShellJobs } from "../src/acp/jobs.ts";
-import { buildJobLines, buildJobsSheet, jobsEvent, jobsKey, type JobsState } from "../src/ui/jobs.ts";
+import type { TspNode } from "../src/tsp/types.ts";
+import { buildJobLines, buildJobsSheet, buildJobWait, jobsEvent, jobsKey, type JobsState, toggleJobOutput } from "../src/ui/jobs.ts";
 import type { ToolBlock } from "../src/ui/transcript.ts";
 
 function tool(id: string, overrides: Partial<ToolBlock> = {}): ToolBlock {
@@ -105,4 +106,153 @@ test("two newest job lines plus overflow, tab selection, arrow navigation and ol
   expect(fallback).not.toContain("jobs.cancel");
   expect(jobsKey(state, "escape")).toBe("close");
   expect(jobsEvent(state, { ev: "action", id: "layer.jobs", act: "jobs.close" })).toBe("close");
+});
+
+test("large overviews select the reported process without losing the tile fallback", () => {
+  const jobs = new ShellJobs(() => {});
+  for (let i = 0; i < 6; i++) jobs.observe(tool(String(i)), 200, true);
+  const state = { ...sheet(jobs), table: true, overview: true };
+  const draw = () => buildJobsSheet(state, "en", 300, true);
+  const table = find(draw(), "omp.tool.proc.table")!;
+  const last = jobs.list().at(-1)!;
+  jobsEvent(state, { ev: "select", id: table.id, item: last.id });
+  expect(state.selected).toBe(last.id);
+  expect(find(draw(), "omp.jobs.command")?.p?.text).toBe(last.command);
+  state.table = false;
+  expect(find(draw(), "omp.job.tiles")?.c?.at(-1)?.p?.mark).toBe("pick");
+  jobs.reset();
+});
+
+function find(node: TspNode, role: string): TspNode | undefined {
+  if (node.p?.role === role) return node;
+  for (const child of node.c ?? []) {
+    const match = find(child, role);
+    if (match) return match;
+  }
+}
+
+function poll(commandId: string, rawOutput: unknown): ToolBlock {
+  return tool(`poll-${commandId}`, { name: "command_status", rawInput: { CommandId: commandId }, rawOutput });
+}
+
+test("the HUD prioritizes retained calls, distinguishes an explicit queue and previews reported output", () => {
+  const jobs = new ShellJobs(() => {});
+  jobs.observe(tool("held", { status: "in_progress", rawOutput: { command_id: "H", status: "QUEUED" } }), 110, true);
+  jobs.observe(tool("other"), 120, true);
+  jobs.observe(tool("new"), 130, true);
+  const hud = () => buildJobLines(jobs.live, 500, true, "en").c![0]!;
+  expect(hud().p).toMatchObject({ ref: "held", status: "queued", aria: "echo held, Queued" });
+  expect(find(hud(), "omp.hud.job.dot.queued")).toBeDefined();
+  jobs.observe(poll("H", { status: "RUNNING", output: "old\n1\n2\n3\n4\nnew" }), 200, true);
+  expect(hud().p).toMatchObject({ status: "running", aria: "echo held, new" });
+  expect(JSON.stringify(hud().p?.hovercard)).toContain("1\\n2\\n3\\n4\\nnew");
+  expect(JSON.stringify(hud().p?.hovercard)).not.toContain("old");
+  jobs.observe(tool("held", { status: "failed", rawOutput: { stderr: "bad launch" } }), 220, true);
+  expect(jobs.get("held")).toMatchObject({ status: "failed", output: "bad launch" });
+  expect(hud().p?.ref).toBe("other");
+});
+
+test("source selection pins observed streams, follow resumes, and old tab actions cannot change the next job", () => {
+  const jobs = new ShellJobs(() => {});
+  jobs.observe(tool("a"), 110, true);
+  jobs.observe(tool("b"), 120, true);
+  jobs.observe(poll("cmd-a", { status: "RUNNING", stdout: "ok", stderr: "warn" }), 140, true);
+  const state = { ...sheet(jobs), menu: true };
+  const draw = () => buildJobsSheet(state, "en", 500, true, true);
+  const source = find(draw(), "omp.jobs.source")!.c![0]!;
+  expect(source.k).toBe("menu");
+  expect(find(draw(), "omp.jobs.output")?.p).toMatchObject({ follow: true, text: "ok\nwarn" });
+  expect(jobsEvent(state, { ev: "action", id: source.id, act: "source:stderr" })).toBe("select");
+  expect(find(draw(), "omp.jobs.output")?.p).toMatchObject({ follow: false, text: "warn" });
+  jobs.observe(poll("cmd-a", { status: "RUNNING", stdout: "done", stderr: "warn 2" }), 150, true);
+  expect(find(draw(), "omp.jobs.output")?.p?.text).toBe("warn 2");
+  const follow = find(draw(), "omp.jobs.source")!.c!.find(n => n.p?.key === "follow")!;
+  jobsEvent(state, { ev: "action", id: follow.id, act: "follow" });
+  expect(find(draw(), "omp.jobs.output")?.p).toMatchObject({ follow: true, text: "done\nwarn 2" });
+  jobsEvent(state, { ev: "action", id: source.id, act: "source:stdout" });
+  jobsEvent(state, { ev: "action", id: "layer.jobs.overview", act: "jobs.overview" });
+  const next = find(draw(), "omp.job.tiles")!.c![1]!;
+  jobsEvent(state, { ev: "action", id: next.id, act: "jobs.select=b" });
+  expect(state.selected).toBe("b");
+  expect(state.source).toBeUndefined();
+  expect(jobsEvent(state, { ev: "action", id: source.id, act: "source:out" })).toBeUndefined();
+  expect(find(draw(), "omp.job.tiles")!.c![1]!.p?.mark).toBe("pick");
+});
+
+test("text-only sheets pause the displayed log and resume at the newest replacement snapshot", () => {
+  const jobs = new ShellJobs(() => {});
+  jobs.observe(tool("a"), 110, true);
+  jobs.observe(poll("cmd-a", { status: "RUNNING", output: "before" }), 120, true);
+  const state = { ...sheet(jobs), ansi: false };
+  const draw = () => buildJobsSheet(state, "en", 500, false, false);
+  const id = find(draw(), "omp.jobs.follow")!.id;
+  jobsEvent(state, { ev: "action", id, act: "source:out" });
+  jobs.observe(poll("cmd-a", { status: "RUNNING", output: "after" }), 160, true);
+  expect(find(draw(), "omp.jobs.output")?.p?.text).toBe("before");
+  jobsEvent(state, { ev: "action", id, act: "follow" });
+  expect(find(draw(), "omp.jobs.output")?.p?.text).toBe("after");
+});
+
+test("wait cards sort only correlated jobs, toggle a console, and keep the original snapshot after later updates", () => {
+  const jobs = new ShellJobs(() => {});
+  for (const id of ["a", "b", "c"]) jobs.observe(tool(id), 120, true);
+  const wait = tool("batch", {
+    name: "manage_task", rawInput: { Action: "wait" }, rawOutput: { jobs: [
+      { command_id: "cmd-a", status: "DONE", output: "successful" },
+      { command_id: "cmd-b", status: "FAILED", exit_code: 7, stderr: "broken" },
+      { command_id: "cmd-c", status: "RUNNING", output: "working" },
+    ] },
+  });
+  jobs.observe(wait, 200, true);
+  const draw = () => buildJobWait("main.tool:batch", wait, wait.jobWait!, { now: 550, supportsAnsiKind: true, supportsCodeKind: true }, "en");
+  expect(draw().p?.title).toEqual([
+    { t: "waiting on 1 of 3 jobs", s: "toolTitle strong" }, { t: " 1 done", s: "success" }, { t: " 1 failed", s: "error" },
+  ]);
+  expect(find(draw(), "omp.job.tiles")?.c?.map(n => n.p?.actions)).toEqual([
+    { click: "job.output=c" }, { click: "job.output=b" }, { click: "job.output=a" },
+  ]);
+  expect(toggleJobOutput(wait, "missing")).toBe(false);
+  expect(toggleJobOutput(wait, "b")).toBe(true);
+  expect(find(draw(), "omp.wait.command")?.p?.text).toBe("echo b");
+  expect(find(draw(), "omp.wait.output")?.p).toMatchObject({ text: "broken", preview: { lines: 10 } });
+  expect(find(draw(), "omp.run.state")?.p?.spans).toEqual([{ t: "exit 7" }]);
+  toggleJobOutput(wait, "b");
+  expect(find(draw(), "omp.run")).toBeUndefined();
+  const single = poll("cmd-c", { status: "DONE", output: "finished" });
+  jobs.observe(single, 500, true);
+  toggleJobOutput(wait, "c");
+  expect(find(draw(), "omp.wait.output")?.p?.text).toBe("working");
+  expect(find(draw(), "omp.run.time")?.p?.stopped).toBe(100);
+  const result = buildJobWait("main.tool:single", single, single.jobWait!, { now: 600 }, "en");
+  expect(result.p).toMatchObject({ title: "echo c", preview: "none" });
+  expect(find(result, "omp.job.tiles")).toBeUndefined();
+  expect(find(result, "omp.wait.output")).toMatchObject({ k: "text", p: { text: "finished" } });
+});
+
+test("a mixed batch with unknown handles does not alter observed jobs or replace the native result", () => {
+  const jobs = new ShellJobs(() => {});
+  jobs.observe(tool("a"), 100, true);
+  const mixed = tool("mixed", { name: "manage_task", rawInput: { Action: "list" },
+    rawOutput: { tasks: [{ TaskId: "cmd-a", status: "done" }, { TaskId: "unknown", status: "running" }] } });
+  jobs.observe(mixed, 200, true);
+  expect(mixed.jobWait).toBeUndefined();
+  expect(jobs.live[0]?.id).toBe("a");
+});
+
+test("the selected job survives recent-history eviction until selection moves", () => {
+  const jobs = new ShellJobs(() => {});
+  const finish = (id: string) => {
+    jobs.observe(tool(id), 110, true);
+    jobs.observe(poll(`cmd-${id}`, { exit_code: 0, output: `log ${id}` }), 120, true);
+  };
+  finish("first");
+  const state = sheet(jobs);
+  const draw = () => buildJobsSheet(state, "en", 600, true);
+  draw();
+  for (let i = 0; i < 32; i++) finish(String(i));
+  expect(jobs.get("first")).toBeUndefined();
+  expect(find(draw(), "omp.jobs.output")?.p?.text).toBe("log first");
+  jobsKey(state, "right");
+  expect(find(draw(), "omp.jobs.output")?.p?.text).toBe("log 31");
+  expect(JSON.stringify(draw())).not.toContain("cmd-first");
 });

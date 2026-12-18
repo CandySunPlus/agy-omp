@@ -123,7 +123,9 @@ function cards(token: DirectiveToken, id: string, ctx: Context): TspNode {
 }
 
 export function renderDirective(token: Token, id: string, ctx: Context): TspNode | undefined {
-  if (!isDirective(token)) return;
+  // An incomplete list can still acquire children, prose, or another card.
+  // Keep its source in the streaming Markdown until the outer block closes.
+  if (!isDirective(token) || !token.closed) return;
   if (token.name === "cards") return cards(token, id, ctx);
   if (token.name !== "stats" && token.name !== "steps" && token.name !== "tree") return;
 

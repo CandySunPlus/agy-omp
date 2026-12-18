@@ -31,6 +31,10 @@ export interface GitHeadCommit {
   shortHash: string;
   subject: string;
   author: string;
+  authorEmail?: string;
+  authorDate?: string;
+  body?: string;
+  parents?: string[];
   relativeTime: string;
   files: GitChangedFile[];
 }
@@ -408,11 +412,11 @@ export function buildSingleHunkPatch(diff: GitFileDiff, hunkIndex: number): stri
 
 function loadHeadCommit(repoRoot: string): GitHeadCommit | null {
   const logRes = runGitCli(
-    ["log", "-1", "--format=%H%x00%h%x00%s%x00%an%x00%cr"],
+    ["log", "-1", "--format=%H%x00%h%x00%s%x00%an%x00%cr%x00%ae%x00%aI%x00%P%x00%b"],
     repoRoot,
   );
   if (!logRes.ok || !logRes.stdout.trim()) return null;
-  const [hash, shortHash, subject, author, relativeTime] = logRes.stdout
+  const [hash, shortHash, subject, author, relativeTime, authorEmail, authorDate, parents, body] = logRes.stdout
     .trimEnd()
     .split("\0");
   if (!hash || !shortHash) return null;
@@ -467,6 +471,10 @@ function loadHeadCommit(repoRoot: string): GitHeadCommit | null {
     shortHash,
     subject: subject ?? "(no subject)",
     author: author ?? "",
+    authorEmail,
+    authorDate,
+    parents: parents ? parents.split(" ") : [],
+    body: body?.trim(),
     relativeTime: relativeTime ?? "",
     files,
   };

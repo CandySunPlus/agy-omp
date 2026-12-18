@@ -93,6 +93,34 @@ describe("MCP add", () => {
     }]);
   });
 
+  test("review reports local checks without probing, masks invalid bindings and revalidates on confirmation", () => {
+    const snapshot = inventory();
+    const wizard = new McpAddWizard(true, draft.name);
+    const enter = () => wizard.key(key("enter"), snapshot);
+    enter();
+    enter();
+    wizard.paste(draft.command);
+    enter();
+    const optional = buildMcpAddWizard(wizard, snapshot, "en");
+    expect(JSON.stringify(optional)).toContain("Optional");
+    enter();
+    wizard.paste(draft.env);
+    enter();
+    const review = buildMcpAddWizard(wizard, snapshot, "en", true, { supportsIconKind: true, supportsKvKind: true });
+    const rows = review.c![0].c!;
+    expect(rows.find(n => n.p?.role === "omp.mcpAdd.checks")?.c?.map(n => n.p?.tone)).toEqual(["success", "success"]);
+    expect(rows.find(n => n.k === "kv")?.p?.items).toContainEqual({ k: "Environment", v: [{ s: "mono", t: draft.env }] });
+    expect(JSON.stringify(review)).not.toContain("sample-value");
+    wizard.draft.env = "KEY=unsafe-value";
+    const fallback = buildMcpAddWizard(wizard, snapshot, "en");
+    expect(JSON.stringify(fallback)).not.toContain("unsafe-value");
+    expect(fallback.c![0].c!.some(n => n.k === "kv")).toBe(false);
+    expect(enter()).toBeUndefined();
+    expect(wizard.step).toBe("env");
+    expect(wizard.error).toBe("mcp.add.badBindings");
+    expect(existsSync(file)).toBe(false);
+  });
+
   test("unsupported transports are disclosed and never injected", () => {
     const snapshot = inventory("always");
     const wizard = new McpAddWizard(false, draft.name);

@@ -41,7 +41,17 @@ export class McpAddWizard {
   }
 
   private next(snapshot: McpInventorySnapshot): Result {
-    if (this.step === "review") return "save";
+    if (this.step === "review") {
+      for (const field of mcpFields(this.draft.transport)) {
+        const error = mcpFieldError(this.draft, field, snapshot);
+        if (error) {
+          this.move(field);
+          this.error = error;
+          return;
+        }
+      }
+      return "save";
+    }
     if (this.error === "mcp.add.secret") return;
     this.error = mcpFieldError(this.draft, this.step, snapshot);
     if (this.error) return;
@@ -112,7 +122,8 @@ export class McpAddWizard {
   }
 }
 
-export function buildMcpAddWizard(wizard: McpAddWizard, snapshot: McpInventorySnapshot, locale: Locale, supportsButtonKind?: boolean): TspNode {
+export function buildMcpAddWizard(wizard: McpAddWizard, snapshot: McpInventorySnapshot, locale: Locale, supportsButtonKind?: boolean,
+  host: { supportsIconKind?: boolean; supportsKvKind?: boolean } = {}): TspNode {
   const { draft, step, focus } = wizard;
   const fields = mcpFields(draft.transport);
   const steps: Step[] = [...fields, "review"];
@@ -121,26 +132,55 @@ export function buildMcpAddWizard(wizard: McpAddWizard, snapshot: McpInventorySn
   const text = (role: string, label: string, tone?: string): TspNode => ({
     id: `${ROOT}.${role}`, k: "text", p: { role: `omp.mcpAdd.${role}`, text: label, wrap: "word", tone },
   });
+  const optional = step === "args" || step === "env" || step === "headers";
   const children: TspNode[] = [
     { id: `${ROOT}.progress`, k: "row", p: { role: "omp.mcpAdd.progress", gap: "xs" },
-      c: steps.map((field, index) => ({ id: `${ROOT}.phase.${field}`, k: "text", p: {
-        role: "omp.mcpAdd.phase", text: title(field), tone: index === current ? "accent" : index < current ? "success" : "muted",
-      } })) },
-    text("title", title(step)),
-    text("lead", t(locale, `mcp.add.${step}.lead`)),
+      c: steps.map((field, index) => ({ id: `${ROOT}.phase.${field}`, k: "col", p: {
+        key: field, role: "omp.mcpAdd.phase", tone: index === current ? "accent" : index > current ? "muted"
+          : field !== "review" && !draft[field].trim() ? "neutral" : "success",
+      }, c: [{ id: `${ROOT}.phase.${field}.label`, k: "text", p: { text: title(field) } }] })) },
+    { id: `${ROOT}.head`, k: "col", p: { role: "omp.mcpAdd.head", gap: "xs" }, c: [
+      { id: `${ROOT}.heading`, k: "row", p: { gap: "sm", align: "center" }, c: [
+        text("title", title(step)), ...(optional ? [text("tag", t(locale, "mcp.add.optional"))] : []),
+      ] },
+      text("lead", t(locale, `mcp.add.${step}.lead`)),
+    ] },
   ];
   const unsupported = (transport: McpDraft["transport"]) => transport === "sse" || (transport === "http" && !wizard.httpSupported);
   if (step === "transport") {
     children.push({ id: focus!, k: "list", p: { role: "omp.mcpAdd.choices", selected: `${focus}.${draft.transport}` },
       c: transports.map(choice => ({ id: `${focus}.${choice}`, k: "item", p: {
-        key: choice, label: choice, detail: unsupported(choice) ? t(locale, "mcp.add.unsupported") : t(locale, `mcp.add.${choice}`),
+        key: choice, label: choice, icon: choice === "stdio" ? "terminal" : "globe",
+        detail: unsupported(choice) ? t(locale, "mcp.add.unsupported") : t(locale, `mcp.add.${choice}`),
       } })) });
   } else if (step === "review") {
-    const items = fields.map(field => ({ k: title(field), v: draft[field].trim() || "—" }));
+    const checks: TspNode[] = [];
+    function status(key: MessageKey, tone: "success" | "error" | "warning") {
+      const id = `${ROOT}.check.${key}`;
+      const icon = tone === "success" ? "check" : tone === "warning" ? "warn" : "x-circle";
+      checks.push({ id, k: "row", p: { key, role: "omp.mcpAdd.status", gap: "sm", align: "center", tone }, c: [
+        host.supportsIconKind ? { id: id + ".icon", k: "icon", p: { name: icon, tone } }
+          : { id: id + ".icon", k: "text", p: { text: tone === "success" ? "✓" : "!", tone } },
+        { id: id + ".label", k: "text", p: { text: t(locale, key), wrap: "word" } },
+      ] });
+    }
+    let error: MessageKey | undefined;
+    const items = fields.map(field => {
+      const invalid = mcpFieldError(draft, field, snapshot);
+      error ??= invalid;
+      return { k: title(field), v: invalid ? "—" : draft[field].trim() || "—" };
+    });
     items.push({ k: t(locale, "mcp.pv.source"), v: `${snapshot.projectRoot}/${MCP_LOCAL_FILE}` });
-    children.push({ id: `${ROOT}.summary`, k: "kv", p: { role: "omp.mcpAdd.summary", items } });
-    if (unsupported(draft.transport)) children.push(text("status", t(locale, "mcp.add.unsupported"), "warning"));
-    else if (snapshot.mode === "off") children.push(text("status", t(locale, "mcp.warn.disabledBySetting"), "warning"));
+    status(error ?? "mcp.add.valid", error ? "error" : "success");
+    status("mcp.add.noProbe", "success");
+    if (unsupported(draft.transport)) status("mcp.add.unsupported", "warning");
+    if (snapshot.mode === "off") status("mcp.warn.disabledBySetting", "warning");
+    children.push({ id: `${ROOT}.checks`, k: "col", p: { role: "omp.mcpAdd.checks", gap: "sm" }, c: checks });
+    children.push(host.supportsKvKind
+      ? { id: `${ROOT}.summary`, k: "kv", p: { role: "omp.mcpAdd.summary", items: items.map(({ k, v }) => ({ k, v: [{ s: "mono", t: v }] })) } }
+      : { id: `${ROOT}.summary`, k: "col", p: { role: "omp.mcpAdd.summary", gap: "xs" }, c: items.map(({ k, v }, i) => ({
+        id: `${ROOT}.entry.${i}`, k: "text", p: { wrap: "word", spans: [{ s: "muted", t: `${k}  ` }, { s: "mono", t: v }] },
+      })) });
   } else {
     const value = draft[step];
     // Only show complete, validated references. Partial values may be pasted credentials.
@@ -156,13 +196,15 @@ export function buildMcpAddWizard(wizard: McpAddWizard, snapshot: McpInventorySn
     } else if (step === "args" && /(?:token|secret|password|passwd|api[-_]?key|authorization|credential|bearer)/i.test(value)) {
       shown = "•".repeat(value.length);
     }
-    children.push({ id: `${ROOT}.field`, k: "col", p: { role: "omp.mcpAdd.field" }, c: [
+    children.push({ id: `${ROOT}.field`, k: "col", p: { role: "omp.mcpAdd.field", gap: "xs", tone: wizard.error ? "error" : undefined }, c: [
       { id: focus!, k: "input", p: { prompt: "> ", text: shown, cursor: wizard.cursor, placeholder: hints[step], sendable: false } },
+      ...(wizard.error ? [text("note", t(locale, wizard.error), "error")] : []),
     ] });
   }
-  if (wizard.error) children.push(text("error", t(locale, wizard.error), "error"));
+  if (wizard.error && (step === "transport" || step === "review")) children.push(text("error", t(locale, wizard.error), "error"));
   const button = (act: string, label: MessageKey, keys: string[], tone?: string) => buildActionButton({
     id: `${ROOT}.${act}`, key: act, act: `mcp-add-${act}`, label: t(locale, label), keys, tone, supportsButtonKind,
+    title: `${t(locale, label)}  ${keys.join("+")}`,
   });
   children.push({ id: `${ROOT}.actions`, k: "row", p: { role: "omp.actions", gap: "sm", align: "center" }, c: [
     button("cancel", "common.cancel", step === "name" ? ["esc"] : ["ctrl", "c"]),

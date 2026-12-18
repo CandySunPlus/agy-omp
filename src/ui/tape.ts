@@ -28,6 +28,12 @@ export function buildTape(agents: readonly SubagentView[], locale: Locale, now: 
           label: event.text.split("\n", 1)[0]!.slice(0, 180), target,
           ...(event.tool ? { tool: event.tool } : {}),
         },
+        ...(event.tool === "run_command" && event.text !== event.tool ? { c: [{
+          id: `${id}.cmd.${spans.length}`, k: "row", p: { role: "omp.tape.cmd", t0: event.at,
+            ...(!run ? { t1: Math.max(event.at, event.endedAt ?? event.at) } : {}),
+            state: run ? "run" : failed ? "err" : "ok", label: event.text.split("\n", 1)[0]!.slice(0, 180),
+          },
+        }] } : {}),
       });
     }
     if (!spans.length && agent.startedAt !== undefined && end !== undefined) {

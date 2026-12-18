@@ -12,7 +12,7 @@ function render(source: string, supportsWebKind = true) {
 test("a standalone page uses the native web caption or an actionable link", () => {
   const source = `<iframe title=' A &amp; B ' src="https://example.org?a=1&amp;b=2"></iframe>`;
   const url = "https://example.org/?a=1&b=2";
-  expect(render(source)).toEqual({ id: "answer.frame", k: "web", p: { key: "answer.frame", url, title: "A & B" } });
+  expect(render(source)).toEqual({ id: "answer.frame", k: "web", p: { key: "answer.frame", role: "omp.embed", url, title: "A & B" } });
   expect(render(source, false)).toMatchObject({ k: "text", p: { spans: [{ t: "A & B", href: url }] } });
   expect(render("<IFRAME SRC=http://localhost:3000/app/>")?.p?.url).toBe("http://localhost:3000/app/");
 });
@@ -73,6 +73,11 @@ test("streaming holds only the final unfinished embed line", () => {
     expect(holdPartialEmbed(before + tag.slice(0, 12))).toBe(before);
     expect(holdPartialEmbed(before + tag)).toBe(before + tag);
   }
+  const frame = before + '<iframe src="page.html">';
+  for (let i = 1; i < "</iframe>".length; i++) {
+    expect(holdPartialEmbed(frame + "</iframe>".slice(0, i))).toBe(frame);
+  }
+  expect(holdPartialEmbed(frame + "not a standalone frame")).toBe(before);
   const prose = "Explain <iframe src=";
   expect(holdPartialEmbed(prose)).toBe(prose);
 });

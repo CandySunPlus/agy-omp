@@ -246,7 +246,7 @@ function preview(media: MediaBlock, id: string, ctx: TranscriptContext, locale: 
     return {
       id, k: "md",
       p: {
-        cwd: ctx.cwd, title, text: `<img src="${src}" width="160" height="128" alt="${alt}">`,
+        role: "omp.tool.read.image", cwd: ctx.cwd, title, text: `<img src="${src}" width="160" height="128" alt="${alt}">`,
         hovercard: { k: "md", p: { cwd: ctx.cwd, text: `<img src="${src}" width="560" alt="${alt}">` } },
       },
     };

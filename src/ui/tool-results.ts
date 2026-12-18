@@ -201,7 +201,10 @@ export function searchResults(tool: ToolBlock, name: string, cwd: string, locale
   const nodes: TspNode[] = [];
   for (const spans of groups.values()) {
     const key = `hits.${nodes.length}`;
-    nodes.push({ id: `${id}.${key}`, k: "text", p: {
+    const base = `${id}.${key}`;
+    nodes.push(name === "find" ? { id: base, k: "col", p: { key, role: "omp.tool.find.hit", gap: "xs" },
+      c: [{ id: `${base}.path`, k: "text", p: { key: "path", spans, wrap: "word" } }],
+    } : { id: base, k: "text", p: {
       key, role: name === "grep" ? "omp.tool.search.file" : "omp.tool.files", spans,
     } });
   }

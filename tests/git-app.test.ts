@@ -31,6 +31,7 @@ import {
   GIT_SUMMARY_LIMIT,
   GIT_UNSTAGED_LIST_ID,
   GIT_VIEW_TABS_ID,
+  gitSidebarKey,
   orderedGitFiles,
 } from "../src/ui/git-app.ts";
 
@@ -275,6 +276,11 @@ describe("git client real repo workflow", () => {
     const toStage = getGitSnapshot(repo).unstaged.find((f) => f.path === "src/demo.ts")!;
     expect(stageFile(repo, toStage).ok).toBe(true);
     expect(commitChanges(repo, "fix: update line1", "body line").ok).toBe(true);
+    const head = getGitSnapshot(repo).headCommit;
+    expect(head).toMatchObject({
+      body: "body line", author: "Test User", authorEmail: "test@example.com", parents: [cleanSnap.headCommit!.hash],
+    });
+    expect(Number.isNaN(Date.parse(head!.authorDate!))).toBe(false);
     expect(commitChanges(repo, "fix: amended subject", "", true).ok).toBe(true);
 
     const afterAmend = getGitSnapshot(repo);
@@ -424,6 +430,40 @@ describe("git-app UI builder", () => {
     );
   });
 
+  test("stacked layout preserves selected input and skips folded files during keyboard navigation", () => {
+    const state = createInitialGitAppState(sampleSnap, sampleDiff);
+    const key = (name: string) => gitSidebarKey(state, { name, ctrl: false, shift: false, alt: false, meta: false });
+    key("up");
+    expect(state.focusArea).toBe("staged");
+    expect(key("enter")).toMatchObject({ act: "git-fold-staged" });
+    state.foldedSections.staged = true;
+    const narrow = buildGitAppOverlay(state, { columns: 99 });
+    expect(narrow.c?.[0]).toMatchObject({ k: "col", p: { role: "omp.app.git-narrow" } });
+    expect(findNode(narrow, n => n.p?.role === "omp.app.git.sechead.on")?.id).toBe("layer.git.side.staged.head");
+    expect(findNode(narrow, n => n.id === "layer.git.bar.wrap")).toBeUndefined();
+    expect(key("b")).toMatchObject({ act: "git-toggle-ws" });
+    key("down");
+    expect(state.focusArea).toBe("unstaged");
+    expect(key("down")).toMatchObject({ id: GIT_UNSTAGED_LIST_ID, item: "unstaged:src/ui/git-app.ts" });
+    state.editingField = "summary";
+    state.summary = "work in progress";
+    state.summaryCursor = 4;
+    for (const columns of [99, 100]) {
+      const overlay = buildGitAppOverlay(state, { columns });
+      expect(findNode(overlay, n => n.id === GIT_SUMMARY_INPUT_ID)?.p).toMatchObject({ text: "work in progress", cursor: 4 });
+      expect(overlay.c?.[0]?.k).toBe(columns === 99 ? "col" : "row");
+    }
+  });
+
+  test("empty repository has no editable commit fields", () => {
+    const state = createInitialGitAppState({ ...sampleSnap, staged: [], unstaged: [] }, null);
+    const overlay = buildGitAppOverlay(state);
+    expect(JSON.stringify(overlay)).toContain("No commits yet");
+    expect(JSON.stringify(overlay)).toContain("The working tree is clean.");
+    expect(findNode(overlay, n => n.id === GIT_SUMMARY_INPUT_ID)).toBeUndefined();
+    expect(gitSidebarKey(state, { name: "tab", ctrl: false, alt: false, shift: false, meta: false })).toBe(true);
+  });
+
   test("renders clean repository HEAD commit inspector and Chinese localization", () => {
     const cleanSnap = {
       isRepo: true,
@@ -438,7 +478,10 @@ describe("git-app UI builder", () => {
         hash: "0123456789abcdef",
         shortHash: "0123456",
         subject: "feat: release parity",
-        author: "Dev",
+        author: "张 Dev Person",
+        authorEmail: "dev@example.com",
+        body: "First\n\nSecond",
+        parents: ["0123456789abcdef", "abcdef0123456789"],
         relativeTime: "2 minutes ago",
         files: [
           { path: "README.md", area: "head" as const, kind: "modified" as const, additions: 3, deletions: 1 },
@@ -451,6 +494,9 @@ describe("git-app UI builder", () => {
     const overlay = buildGitAppOverlay(state, { locale: "zh", supportsButtonKind: true });
     expect(findNode(overlay, (n) => n.id === GIT_HEAD_LIST_ID)).toBeDefined();
     expect(findNode(overlay, (n) => n.p?.role === "omp.app.git.subject")).toBeDefined();
+    expect(findNode(overlay, n => n.p?.role === "omp.app.git.avatar")?.p).toMatchObject({ text: "张D", title: "dev@example.com" });
+    expect(findNode(overlay, n => n.p?.role === "omp.app.git.message")?.p?.text).toBe("First\n\nSecond");
+    expect(JSON.stringify(findNode(overlay, n => n.k === "kv"))).toContain("01234567 abcdef01");
     expect(findNode(overlay, (n) => n.p?.role === "omp.app.git.help")).toBeDefined();
     expect(findNode(overlay, (n) => n.id === `${GIT_APP_OVERLAY_ID}.commit`)).toBeUndefined();
     expect(JSON.stringify(findNode(overlay, (n) => n.id === `${GIT_APP_OVERLAY_ID}.side.headBar.count`)?.p?.spans)).toContain("1 个文件");

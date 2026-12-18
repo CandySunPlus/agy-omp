@@ -473,6 +473,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       id: `${id}.label`, k: "text",
       p: {
         key: "label", grow: 1, truncate: "end", tone: side ? "accent" : "muted",
+        ...(side && side.kind === "btw" ? { role: "omp.btw.composer" } : {}),
         text: sideTag ? t(locale, "side.target", { tag: sideTag }) : t(locale, "side.active", { count: ctx.side!.count }),
       },
     }];
@@ -725,7 +726,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     modelChildren.push({
       id: "dock.composer.bar.model.icon",
       k: "icon",
-      p: { name: "cpu", key: "icon" },
+      p: { name: "cpu", key: "icon", role: "omp.composer.model.provider", title: ctx.modelLabel },
     });
   }
   modelChildren.push({

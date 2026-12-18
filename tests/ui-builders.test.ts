@@ -14,6 +14,14 @@ import {
 import { buildMainRegion, buildToolNode, type ToolBlock, type TranscriptItem, type UiSettings } from "../src/ui/transcript.ts";
 import { AGY_OMP_VERSION } from "../src/version.ts";
 
+function descendant(node: import("../src/tsp/types.ts").TspNode | undefined, id: string): import("../src/tsp/types.ts").TspNode | undefined {
+  if (node?.id === id) return node;
+  for (const child of node?.c ?? []) {
+    const match = descendant(child, id);
+    if (match) return match;
+  }
+}
+
 const SETTINGS: UiSettings = {
   diffMode: "auto",
   foldThinking: false,
@@ -1409,10 +1417,9 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     const usageOverlay = usageLayer.c?.find((n) => n.id === "layer.usage");
     expect(usageOverlay?.p?.role).toBe("omp.overlay.usage");
     const usageBody = usageOverlay?.c?.find((n) => n.id === "layer.usage.body");
-    expect(usageBody?.c?.some((n) => n.id === "layer.usage.body.stats" && n.k === "stats")).toBe(true);
-    expect(usageBody?.c?.some((n) => n.id === "layer.usage.body.group.0" && n.k === "card")).toBe(true);
-    const usageFoot = usageOverlay?.c?.find((n) => n.id === "layer.usage.foot");
-    expect(usageFoot?.c?.some((n) => n.id === "layer.usage.foot.refresh")).toBe(true);
+    expect(descendant(usageBody, "layer.usage.body.stats")?.p?.role).toBe("omp.usage.stats");
+    expect(descendant(usageBody, "layer.usage.body.group.0")?.p?.role).toBe("omp.usage.provider");
+    expect(descendant(usageOverlay, "layer.usage.foot.refresh")?.p?.actions).toBeDefined();
 
     // YOLO mode renders warning tone and bolt icon in the composer mode chip
     const yoloDock = buildDockRegion({
@@ -2038,9 +2045,9 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       permission: null,
     });
     const usageBody = usageNativeLayer.c?.[0]?.c?.find((n) => n.id === "layer.usage.body");
-    expect(usageBody?.c?.find((n) => n.id === "layer.usage.body.tabs")?.k).toBe("tabs");
-    expect(usageBody?.c?.find((n) => n.id === "layer.usage.body.chart")?.k).toBe("chart");
-    expect(usageBody?.c?.find((n) => n.id === "layer.usage.body.rule")?.k).toBe("rule");
+    expect(descendant(usageBody, "layer.usage.body.tabs")?.k).toBe("tabs");
+    expect(descendant(usageBody, "layer.usage.body.chart")?.k).toBe("chart");
+    expect(descendant(usageBody, "layer.usage.body.rule")?.k).toBe("rule");
     const usageFoot = usageNativeLayer.c?.[0]?.c?.find((n) => n.id === "layer.usage.foot");
     expect(usageFoot?.c?.find((n) => n.id === "layer.usage.foot.buttons")?.k).toBe("buttons");
 

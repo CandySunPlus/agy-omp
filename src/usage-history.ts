@@ -23,6 +23,12 @@ export function daysAgo(now: number, days: number): Date {
   return date;
 }
 
+// The native calendar starts on Monday, 52 full weeks before this week.
+// Use local dates, not multiples of 24 hours across daylight-saving changes.
+export function calendarStart(now: number): Date {
+  return daysAgo(now, 52 * 7 + (new Date(now).getDay() + 6) % 7);
+}
+
 export function modelName(label: string): string {
   const name = label.trim();
   return /^[\p{L}\p{N}][\p{L}\p{N} ._:()+-]{0,95}$/u.test(name) && !detectSecretsInText(name).length ? name : "";
@@ -73,7 +79,7 @@ export class UsageHistory {
       db = new Database(this.path, { readonly: true });
       db.exec("PRAGMA busy_timeout = 1500");
       const rows = db.query<DailyUsage, [string, string]>("SELECT * FROM daily WHERE day BETWEEN ? AND ? ORDER BY day, model")
-        .all(localDay(daysAgo(now, 364)), localDay(new Date(now)));
+        .all(localDay(calendarStart(now)), localDay(new Date(now)));
       for (const row of rows) {
         row.model = modelName(row.model);
         for (const key of counters) if (!reported(row[key])) delete row[key];

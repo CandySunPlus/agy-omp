@@ -10,7 +10,9 @@ export interface SideTurn {
   startedAt: number;
   endedAt?: number;
   denied?: boolean;
-  tools: Map<string, { kind: AcpToolKind; status: AcpToolStatus }>;
+  copied?: boolean;
+  injected?: boolean;
+  tools: Map<string, { kind: AcpToolKind; status: AcpToolStatus; startedAt: number }>;
 }
 export interface SideThread {
   id: number;
@@ -25,6 +27,7 @@ interface Run {
   client: Worker;
   session?: string;
   turn: SideTurn;
+  hiddenTools?: Set<string>;
 }
 
 function publicText(text: string): string {
@@ -36,7 +39,46 @@ function publicText(text: string): string {
 export class SideTurns {
   readonly threads = new Map<number, SideThread>();
   focused?: number;
-  history?: SideKind;
+  private historyKind?: SideKind;
+  records: SideThread[] = [];
+  selected = 0;
+  reading = false;
+  scroll?: { by: "line-up" | "line-down" | "page-up" | "page-down" | "start" | "end"; n: number };
+
+  get history(): SideKind | undefined { return this.historyKind; }
+
+  set history(kind: SideKind | undefined) {
+    this.historyKind = kind;
+    this.records.length = 0;
+    this.selected = 0;
+    this.scroll = undefined;
+    if (!kind) return;
+    this.focused = undefined;
+    for (const thread of this.threads.values()) {
+      if (thread.kind === kind) this.records.push(thread);
+    }
+    this.records.reverse();
+    this.reading = this.records.length === 1;
+  }
+
+  pick(id: number): boolean {
+    const index = this.records.findIndex(thread => thread.id === id);
+    if (index < 0) return false;
+    if (index !== this.selected) {
+      this.selected = index;
+      this.scroll = { by: "start", n: (this.scroll?.n ?? 0) + 1 };
+    }
+    this.reading = this.records.length === 1;
+    this.changed();
+    return true;
+  }
+
+  navigate(target: boolean | NonNullable<SideTurns["scroll"]>["by"]): void {
+    if (typeof target === "boolean") this.reading = target || this.records.length === 1;
+    else this.scroll = { by: target, n: (this.scroll?.n ?? 0) + 1 };
+    this.changed();
+  }
+
   private next = 0;
   private readonly runs = new Map<number, Run>();
 
@@ -94,8 +136,19 @@ export class SideTurns {
       // Titles, arguments and results may contain credentials or private reasoning.
       const prior = turn.tools.get(update.toolCallId);
       const kind = update.kind ?? prior?.kind ?? "other";
-      if (kind === "think") return;
-      turn.tools.set(update.toolCallId, { kind, status: update.status ?? prior?.status ?? "pending" });
+      if (run.hiddenTools?.has(update.toolCallId)) return;
+      if (kind === "think") {
+        (run.hiddenTools ??= new Set()).add(update.toolCallId);
+        if (turn.tools.delete(update.toolCallId)) this.changed();
+        return;
+      }
+      // ACP peers can supply extension strings; never render them as public activity.
+      const safeKind = /^(read|edit|delete|move|search|execute|fetch|switch_mode|other)$/.test(kind) ? kind : "other";
+      const status = update.status ?? prior?.status ?? "pending";
+      turn.tools.set(update.toolCallId, {
+        kind: safeKind, status: /^(pending|in_progress|completed|failed)$/.test(status) ? status : "pending",
+        startedAt: prior?.startedAt ?? Date.now(),
+      });
     } else return;
     this.changed();
   }
@@ -119,7 +172,7 @@ export class SideTurns {
       }
       thread.session = run.session = sessionId;
       const instruction = thread.kind === "btw"
-        ? "Answer this independent question conversationally. Do not use tools, inspect the workspace or change files."
+        ? "Answer this independent question conversationally. Do not use tools, inspect the workspace or change files. If asked to draft a request for the main agent, put only that request in one <inject>...</inject> block."
         : "Work independently on this task. Do not access credentials, request elevated permissions or interfere with other work. Report the result.";
       // On agents without load, carry only the previous public exchange from this thread.
       const previous = !resume && thread.turns.at(-2);

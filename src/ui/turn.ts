@@ -4,6 +4,7 @@ import type { TspNode } from "../tsp/types.ts";
 import { toolCancelled, toolDenied, toolFailed } from "./activity.ts";
 import { buildActionButton, formatCompact, formatDuration } from "./composer.ts";
 import { getToolDiff } from "./diff-util.ts";
+import { fleetLive } from "./fleet.ts";
 import type { ToolBlock, TranscriptContext } from "./transcript.ts";
 
 export const QUIET_MS = 20_000;
@@ -268,6 +269,12 @@ export function buildWaitingNode(trace: TurnTrace, ctx: TranscriptContext, local
     id, k: ctx.supportsSectionKind ? "section" : "col",
     p: { key: id, role: "omp.assistant.request", ...(ctx.supportsSectionKind ? { head: head.id, collapsible: true, collapsed: gap < WARNING_MS } : {}) },
     c: [head,
+      ...(ctx.subagents?.filter(fleetLive).map(agent => ({
+        id: `${id}.agent.${agent.id}`, k: "text", p: {
+          role: "omp.wait.agent", truncate: "end", text: `${agent.role} · ${t(locale, `subagent.${agent.state}`)}`,
+          actions: { click: `fleet.thread=${agent.id}` },
+        },
+      })) ?? []),
       { id: `${id}.details`, k: "text", p: { key: "details", tone: "muted", text: facts(trace, locale, ctx.settings.showUsage) } },
       { id: `${id}.actions`, k: "row", p: { key: "actions", role: "omp.assistant.request.actions", wrap: true, gap: "xs" }, c: [
         button(ctx, id, "logs", t(locale, "sessionInfo.btn.logs"), "session-open-logs"),

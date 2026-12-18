@@ -6,9 +6,8 @@ import type {
   GitSnapshot,
 } from "../git/client.ts";
 import { type Locale, t } from "../i18n/index.ts";
-import type { TspNode } from "../tsp/types.ts";
+import type { KeyEvent, TspEvent, TspNode } from "../tsp/types.ts";
 import { buildActionButton } from "./composer.ts";
-import { formatDiffStat } from "./diff-util.ts";
 import { gitMediaBody } from "./git-media.ts";
 import { buildGitReview, type GitReview } from "./git-review.ts";
 
@@ -25,7 +24,7 @@ export const GIT_SUMMARY_LIMIT = 72;
 
 export type GitViewMode = "file" | "split" | "inline" | "hunks";
 export type GitSidebarStyle = "path" | "tree";
-export type GitFocusArea = "sidebar" | "diff" | "summary" | "description";
+export type GitFocusArea = "sidebar" | "diff" | "summary" | "description" | "staged" | "unstaged";
 
 export interface GitAppState {
   review?: GitReview;
@@ -52,6 +51,8 @@ export interface GitAppState {
 }
 
 export interface GitAppCapabilities {
+  columns?: number;
+  rows?: number;
   supportsMediaKind?: boolean;
   supportsTabsKind?: boolean;
   supportsButtonKind?: boolean;
@@ -200,6 +201,59 @@ function buildSidebarEntries(
   return out;
 }
 
+/** Use the same visible order as the sidebar, not staging order or hidden tree entries. */
+export function gitSidebarKey(state: GitAppState, key: KeyEvent): TspEvent | true | undefined {
+  if (key.ctrl || key.meta || state.editingField || state.review?.active) return;
+  const action = (act: string): TspEvent => ({ ev: "action", act });
+  if (key.alt) {
+    if (key.name === "up" || key.name === "down") return action(key.name === "up" ? "git-prev-hunk" : "git-next-hunk");
+    return;
+  }
+  const k = key.text || key.name;
+  if (k === "b") return action("git-toggle-ws");
+  const snap = state.snapshot;
+  const dirty = snap.staged.length + snap.unstaged.length > 0;
+  if (key.name === "tab") return dirty ? action(key.shift ? "git-edit-description" : "git-edit-summary") : true;
+  const focus = state.focusArea;
+  if (dirty && (focus === "unstaged" || focus === "staged")) {
+    if (key.name === "enter" || k === " " || key.name === "space") return action(`git-fold-${focus}`);
+    if (key.name === "left" || key.name === "right") {
+      return state.foldedSections[focus] === (key.name === "left") ? true : action(`git-fold-${focus}`);
+    }
+    if (k === "s") return true;
+  }
+  const delta = key.name === "up" || k === "k" ? -1 : key.name === "down" || k === "j" ? 1 : 0;
+  if (!delta) return;
+  const visible = (files: GitChangedFile[]) => state.viewStyle === "path" ? files
+    : buildSidebarEntries(files, "tree", state.collapsedDirs).flatMap(entry => entry.entryType === "file" ? [entry.file] : []);
+  const unstaged = dirty && !state.foldedSections.unstaged ? visible(snap.unstaged) : [];
+  const staged = dirty && !state.foldedSections.staged ? visible(snap.staged) : [];
+  const head = !dirty && snap.headCommit ? visible(snap.headCommit.files) : [];
+  const count = dirty ? unstaged.length + staged.length + 2 : head.length;
+  if (!count) return true;
+  const stagedHeader = unstaged.length + 1;
+  const selected = (file: GitChangedFile) => buildGitFileKey(file.area, file.path) === state.selectedKey;
+  let current = -1;
+  if (!dirty) current = head.findIndex(selected);
+  else if (focus === "unstaged") current = 0;
+  else if (focus === "staged") current = stagedHeader;
+  else if (state.selectedKey?.startsWith("staged:")) {
+    const index = staged.findIndex(selected);
+    current = index < 0 ? stagedHeader : stagedHeader + 1 + index;
+  } else current = unstaged.findIndex(selected) + 1;
+  const index = current < 0 ? 0 : (current + delta + count) % count;
+  const next = !dirty ? head[index]! : index === 0 ? "unstaged" : index === stagedHeader ? "staged"
+    : index < stagedHeader ? unstaged[index - 1]! : staged[index - stagedHeader - 1]!;
+  state.confirmDiscardKey = null;
+  if (typeof next === "string") {
+    state.focusArea = next;
+    return true;
+  }
+  state.focusArea = "sidebar";
+  const id = next.area === "head" ? GIT_HEAD_LIST_ID : next.area === "staged" ? GIT_STAGED_LIST_ID : GIT_UNSTAGED_LIST_ID;
+  return { ev: "select", id, item: buildGitFileKey(next.area, next.path) };
+}
+
 function buildFileEntryItem(entry: SidebarEntry, tree: boolean): TspNode {
   if (entry.entryType === "dir") {
     const key = `dir:${entry.section}:${entry.dirPath}`;
@@ -267,7 +321,7 @@ function buildSidebarSection(opts: {
       k: "row",
       p: {
         key: `${area}-head`,
-        role: "omp.app.git.sechead",
+        role: state.focusArea === area ? "omp.app.git.sechead.on" : "omp.app.git.sechead",
         justify: "between",
         align: "center",
       },
@@ -330,7 +384,7 @@ function buildSidebarSection(opts: {
   if (!folded) {
     const entries = buildSidebarEntries(files, state.viewStyle, state.collapsedDirs);
     const tree = state.viewStyle === "tree";
-    const selected = entries.some(
+    const selected = state.focusArea === "sidebar" && entries.some(
       (e) => e.entryType === "file" && buildGitFileKey(e.file.area, e.file.path) === state.selectedKey,
     )
       ? state.selectedKey
@@ -452,15 +506,17 @@ function buildDiffBody(
   }
 
   const diff = state.currentDiff;
+  const empty = (detail: string): TspNode => ({
+    id: `${GIT_APP_OVERLAY_ID}.diff.empty`, k: "col",
+    p: { key: "empty", gap: "xs", role: "omp.app.git.empty" },
+    c: [
+      { id: "layer.git.empty.title", k: "text", p: { spans: [{ s: "strong", t: t(locale, "git.noChanges") }] } },
+      { id: "layer.git.empty.detail", k: "text", p: { spans: [{ s: "muted", t: detail }] } },
+    ],
+  });
   if (!selectedFile || !diff) {
-    return {
-      id: `${GIT_APP_OVERLAY_ID}.diff.empty`,
-      k: "text",
-      p: {
-        key: "empty",
-        spans: [{ s: "muted", t: t(locale, "git.emptyDiff") }],
-      },
-    };
+    const clean = !state.snapshot.staged.length && !state.snapshot.unstaged.length;
+    return empty(t(locale, clean ? "git.clean" : "git.emptyDiff"));
   }
 
   if (diff.isBinary || diff.previewBlocked || state.viewMode === "split" || !diff.hunks.length) {
@@ -474,6 +530,7 @@ function buildDiffBody(
       k: "notice",
       p: {
         key: "binary",
+        role: "omp.app.git.state",
         tone: "info",
         title: diff.path,
         body: t(locale, "git.binaryFile"),
@@ -571,16 +628,7 @@ function buildDiffBody(
     };
   }
 
-  if (diff.hunks.length === 0) {
-    return {
-      id: `${GIT_APP_OVERLAY_ID}.diff.noHunks`,
-      k: "text",
-      p: {
-        key: "noHunks",
-        spans: [{ s: "muted", t: diff.unifiedText || t(locale, "git.emptyDiff") }],
-      },
-    };
-  }
+  if (!diff.hunks.length) return empty(diff.unifiedText || selectedFile.path);
 
   return {
     id: `${GIT_APP_OVERLAY_ID}.diff.view`,
@@ -615,12 +663,7 @@ export function buildGitAppOverlay(
   const snap = state.snapshot;
   const selectedFile = findSelectedGitFile(state);
   const diff = state.currentDiff;
-  const statStr = selectedFile
-    ? formatDiffStat(
-        diff?.additions ?? selectedFile.additions,
-        diff?.deletions ?? selectedFile.deletions,
-      )
-    : null;
+  const narrow = caps.columns !== undefined && caps.columns < 100;
 
   const canStage = selectedFile?.area === "unstaged";
   const canUnstage = selectedFile?.area === "staged";
@@ -697,8 +740,8 @@ export function buildGitAppOverlay(
       ],
     });
   }
-  toolButtons.push(
-    viewSwitcherNode,
+  toolButtons.push(viewSwitcherNode);
+  if (!narrow) toolButtons.push(
     buildIconButton({
       id: `${GIT_APP_OVERLAY_ID}.bar.ws`,
       key: "whitespace",
@@ -797,7 +840,7 @@ export function buildGitAppOverlay(
               : selectedFile.path,
           },
         },
-        ...(statStr
+        ...(diff && !diff.isBinary && !diff.previewBlocked
           ? [
               {
                 id: `${GIT_APP_OVERLAY_ID}.bar.stat`,
@@ -806,7 +849,7 @@ export function buildGitAppOverlay(
                   key: "stat",
                   role: "omp.app.git.stat",
                   shrink: 0,
-                  spans: [{ s: "num", t: statStr }],
+                  spans: [{ s: "ins num", t: `+${diff.additions}` }, { t: " " }, { s: "del num", t: `−${diff.deletions}` }],
                 },
               } satisfies TspNode,
             ]
@@ -820,9 +863,9 @@ export function buildGitAppOverlay(
               selectedFile.area === "staged"
                 ? t(locale, "git.section.staged")
                 : selectedFile.area === "head"
-                  ? "HEAD"
-                  : t(locale, "git.section.unstaged"),
-            tone: selectedFile.area === "staged" ? "success" : "muted",
+                  ? snap.headCommit?.shortHash ?? "HEAD"
+                  : t(locale, selectedFile.kind === "untracked" ? "git.untracked" : "git.section.unstaged"),
+            tone: selectedFile.area === "staged" ? "success" : selectedFile.area === "head" ? "accent" : "warning",
           },
         },
       ]
@@ -899,6 +942,17 @@ export function buildGitAppOverlay(
 
   if (isCleanTree && snap.headCommit) {
     const hc = snap.headCommit;
+    const initials = hc.author.trim().split(/\s+/, 2).map(word => Array.from(word)[0]?.toUpperCase()).join("");
+    const facts: { k: string; v: string | { s: string; t: string }[] }[] = [];
+    const date = hc.authorDate ? new Date(hc.authorDate) : undefined;
+    const authored = date && !Number.isNaN(date.getTime()) ? date.toLocaleString(locale) : hc.relativeTime;
+    if (authored) facts.push({ k: t(locale, "git.authored"), v: authored });
+    if (hc.parents?.length) facts.push({
+      k: t(locale, hc.parents.length === 1 ? "git.parent" : "git.parents"),
+      v: [{ s: "mono accent", t: hc.parents.map(hash => hash.slice(0, 8)).join(" ") }],
+    });
+    let additions = 0, deletions = 0;
+    for (const file of hc.files) { additions += file.additions; deletions += file.deletions; }
     const headSelected = hc.files.some(
       (f) => buildGitFileKey(f.area, f.path) === state.selectedKey,
     )
@@ -911,7 +965,7 @@ export function buildGitAppOverlay(
       {
         id: `${GIT_APP_OVERLAY_ID}.side.headInfo`,
         k: "col",
-        p: { key: "headInfo", role: "omp.app.git.commit-info", gap: "xs" },
+        p: { key: "headInfo", role: "omp.app.git.commit-info", gap: "sm" },
         c: [
           {
             id: `${GIT_APP_OVERLAY_ID}.side.headInfo.subject`,
@@ -923,14 +977,23 @@ export function buildGitAppOverlay(
               spans: [{ s: "strong", t: hc.subject }],
             },
           },
+          ...(hc.body?.trim() ? [{
+            id: "layer.git.side.message", k: "text",
+            p: { text: hc.body.trim(), wrap: "word", lines: 8, role: "omp.app.git.message" },
+          }] : []),
           {
-            id: `${GIT_APP_OVERLAY_ID}.side.headInfo.meta`,
-            k: "text",
-            p: {
-              key: "meta",
-              spans: [{ s: "dim mono", t: `${hc.shortHash} · ${hc.author} · ${hc.relativeTime}` }],
-            },
+            id: "layer.git.side.author", k: "row", p: { role: "omp.app.git.author", gap: "sm", align: "center" },
+            c: [
+              { id: "layer.git.side.avatar", k: "text", p: { text: initials || "?", role: "omp.app.git.avatar", title: hc.authorEmail } },
+              { id: "layer.git.side.identity", k: "col", p: { gap: "none", shrink: 1 }, c: [
+                { id: "layer.git.side.name", k: "text", p: { spans: [{ s: "strong", t: hc.author }], truncate: "end" } },
+                ...(hc.authorEmail ? [{ id: "layer.git.side.email", k: "text", p: {
+                  spans: [{ s: "dim", t: hc.authorEmail }], truncate: "end",
+                } }] : []),
+              ] },
+            ],
           },
+          ...(facts.length ? [{ id: "layer.git.side.facts", k: "kv", p: { items: facts, layout: "grid" } }] : []),
         ],
       },
       {
@@ -948,6 +1011,8 @@ export function buildGitAppOverlay(
                   s: "strong",
                   t: t(locale, "git.head.files", { count: hc.files.length, sha: hc.shortHash }),
                 },
+                { s: "ins num", t: `  +${additions}` },
+                { s: "del num", t: ` −${deletions}` },
               ],
             },
           },
@@ -966,7 +1031,11 @@ export function buildGitAppOverlay(
         c: entries.map((e) => buildFileEntryItem(e, tree)),
       },
     );
-  } else {
+  } else if (isCleanTree) {
+    sidebarChildren.push({ id: "layer.git.side.empty", k: "text", p: {
+      role: "omp.app.git.empty", spans: [{ s: "muted", t: t(locale, "git.noCommits") }],
+    } });
+  } else if (snap.isRepo) {
     sidebarChildren.push(
       {
         id: `${GIT_APP_OVERLAY_ID}.side.head`,
@@ -1179,8 +1248,8 @@ export function buildGitAppOverlay(
 
   const appNode: TspNode = {
     id: `${GIT_APP_OVERLAY_ID}.app`,
-    k: "row",
-    p: { key: "app", role: "omp.app.git" },
+    k: narrow ? "col" : "row",
+    p: { key: "app", role: narrow ? "omp.app.git-narrow" : "omp.app.git" },
     c: [
       {
         id: `${GIT_APP_OVERLAY_ID}.main`,
@@ -1191,7 +1260,7 @@ export function buildGitAppOverlay(
       {
         id: `${GIT_APP_OVERLAY_ID}.side`,
         k: "col",
-        p: { key: "side", role: "omp.app.git.side", gap: "sm" },
+        p: { key: "side", role: "omp.app.git.side", gap: "sm", ...(narrow ? { shrink: 1 } : {}) },
         c: sidebarChildren,
       },
     ],

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { AgyOmpApp } from "../src/app.ts";
-import type { TspEvent } from "../src/tsp/types.ts";
+import type { TspEvent, TspNode } from "../src/tsp/types.ts";
 import { ForkLinks, type Passage, readSessionHistory } from "../src/acp/session-history.ts";
 import type { AcpListSessionsResult, AcpSessionInfo } from "../src/acp/types.ts";
 import { buildLayerRegion, type ModalPickerState } from "../src/ui/overlays.ts";
@@ -116,6 +116,8 @@ test("only public transcript fields, not metadata, tools, reasoning, credentials
     { type: "GENERIC", content: "private" },
     { type: "SYSTEM_MESSAGE", content: "private" },
     { type: "PLANNER_RESPONSE", hideFromUser: true, content: "private draft" },
+    { type: "PLANNER_RESPONSE", content: "<reasoning type=\"draft\">private</reasoning><SYSTEM_MESSAGE>private" },
+    { type: "USER_INPUT", content: "<USER_REQUEST><ADDITIONAL_METADATA>private</USER_REQUEST>" },
     { type: "PLANNER_RESPONSE", thinking: "private", tool_calls: [{ args: "private" }], content: "<think>private</think>Found branch sk-" + "x".repeat(24) },
   ];
   writeFileSync(join(folder, "transcript.jsonl"), "{invalid\n" + records.map(r => JSON.stringify(r)).join("\n"));
@@ -143,6 +145,7 @@ test("a pending history search uses the latest query, previews its matching exch
   await setImmediate();
   expect(f.props().selected).toBe("s1");
   expect(f.browser.preview("s1").map(i => i.v)).toEqual(["Where?", "Haystack needle"]);
+  expect(flatten(f.browser.previewHighlights("s1")).filter(n => n.p?.class === "sg-hit").map(n => n.p?.text)).toEqual(["needle"]);
   f.state.query = "not present";
   expect(f.props().selected).toBeUndefined();
   expect(f.props().order).toEqual([]);
@@ -171,11 +174,118 @@ test("local and ACP links form a selectable family with stable hover, back and d
   expect(f.links.read().has("s1")).toBe(false);
 });
 
+function flatten(nodes: TspNode[]): TspNode[] {
+  return nodes.flatMap(n => [n, ...flatten(n.c ?? [])]);
+}
+
+test("the native family draws public split context, separates current and selected, and skips split rows", async () => {
+  const f = fixture(true, async id => [
+    { role: "prompt", text: "Shared question" }, { role: "reply", text: `Result ${id}` },
+  ]);
+  const rows = sessions(4);
+  rows[1]!.parentSessionId = rows[2]!.parentSessionId = "s0";
+  rows[3]!.parentSessionId = "s1";
+  f.state.currentId = "s1";
+  await f.browser.load(async () => ({ sessions: rows }), s => ({
+    id: s.sessionId, label: s.title!, facts: { when: "2m" },
+  }), f.links);
+  f.browser.toggleGraph();
+  const layer = (styles: boolean) => buildLayerRegion({
+    overlay: { type: "picker", state: f.state }, completion: null, permission: null,
+    supportsEl: true, supportsStyles: styles, supportsButtonKind: true,
+  });
+  expect(layer(false).c?.some(node => node.k === "overlay")).toBe(false);
+  const overlay = () => layer(true).c!.find(node => node.p?.role === "omp.overlay.sessions.graph")!;
+  expect(overlay().p).toMatchObject({ anchor: "center", modal: true, head: "Forks of “Topic 0”" });
+  await setImmediate();
+  expect(layer(true).c?.some(node => node.k === "picker")).toBe(false);
+  const graph = overlay().c![0]!;
+  expect(graph.p?.role).toBe("omp.picker.sessions.graph");
+  const split = graph.c![0]!;
+  expect(split.p?.title).toBe("Shared question");
+  expect(split.p?.actions).toBeUndefined();
+  expect(f.browser.graphEvent({ ev: "action", act: "resume-branch", id: split.id })).toBeUndefined();
+  const leaves = graph.c!.filter(row => row.p?.actions);
+  expect(leaves.map(row => row.p?.title)).toEqual([0, 1, 3, 2].map(i => `Topic ${i} · Shared question → Result s${i}`));
+  expect(leaves[0]!.p?.class).toContain(" sel");
+  expect(leaves[1]!.p?.class).not.toContain(" sel");
+  expect(flatten([leaves[1]!]).some(n => String(n.p?.class).endsWith(" cur"))).toBe(true);
+  expect(flatten([leaves[1]!]).some(n => n.p?.text === "2m")).toBe(true);
+  expect(flatten([split]).map(n => n.p?.class)).toEqual(expect.arrayContaining([
+    "sg-fork l0 w1 c1", "sg-fork l0 w2 c2", "sg-node l0 c0 split",
+  ]));
+  expect(f.browser.takeGraphReveal()).toBe(leaves[0]!.id);
+  expect(f.browser.takeGraphReveal()).toBeUndefined();
+  f.browser.move(key("up"));
+  expect(f.state.selectedId).toBe("s0");
+  f.browser.move(key("down"));
+  expect(f.browser.takeGraphReveal()).toBe(leaves[1]!.id);
+  f.browser.move(key("end"));
+  f.browser.move(key("down"));
+  expect(f.state.selectedId).toBe("s2");
+  expect(f.browser.graphEvent({ ev: "action", id: overlay().id, act: "back" })).toBe("handled");
+  expect(f.browser.inGraph).toBe(false);
+  f.browser.toggleGraph();
+  expect(f.browser.graphEvent({ ev: "action", act: "resume-branch", id: leaves[0]!.id })).toBeUndefined();
+});
+
+test("wide families clip forks and keep the selected lane and its palette color when scrolling horizontally", async () => {
+  const f = fixture(true, async () => []);
+  const rows = sessions(22);
+  for (const row of rows.slice(1)) row.parentSessionId = "s0";
+  await f.load(async () => ({ sessions: rows }));
+  f.browser.toggleGraph();
+  const graph = () => f.browser.graphOverlay()!.c![0]!;
+  expect(flatten([graph()]).some(n => n.p?.class === "sg-fork stub l0 w15 c6")).toBe(true);
+  f.browser.select("s20");
+  const scrolled = graph();
+  expect(flatten([scrolled.c![0]!]).some(n => n.p?.class === "sg-fork edge w16 c1")).toBe(true);
+  const selected = scrolled.c!.find(n => String(n.p?.class).endsWith(" sel"))!;
+  expect(flatten([selected]).some(n => n.p?.class === "sg-node l15 c1")).toBe(true);
+});
+
+test("a cycle is traversed once; unknown parents are neither graph targets nor preview content", async () => {
+  const f = fixture(true, async () => []);
+  const rows = sessions(4);
+  rows[0]!.parentSessionId = "s1";
+  rows[1]!.parentSessionId = "s0";
+  rows[2]!.parentSessionId = "missing-private-id";
+  rows[3]!.parentSessionId = "s3";
+  await f.load(async () => ({ sessions: rows }));
+  f.browser.toggleGraph();
+  expect(f.props().order).toEqual(["s0", "s1"]);
+  expect(f.browser.graphOverlay()!.c![0]!.c!.filter(row => row.p?.actions)).toHaveLength(2);
+  f.browser.toggleGraph();
+  for (const id of ["s2", "s3"]) {
+    f.browser.select(id);
+    f.browser.toggleGraph();
+    expect(f.browser.inGraph).toBe(false);
+    expect(f.browser.preview(id)).toEqual([]);
+  }
+});
+
+test("returning from a nonmatching branch restores the original search result", async () => {
+  const f = fixture(true, async () => []);
+  const rows = sessions(3);
+  rows[2]!.parentSessionId = "s0";
+  rows[1]!.title = rows[2]!.title = "Match";
+  await f.load(async () => ({ sessions: rows }));
+  f.state.query = "Match";
+  f.browser.syncQuery();
+  f.browser.select("s2");
+  f.browser.toggleGraph();
+  f.browser.move(key("home"));
+  expect(f.state.selectedId).toBe("s0");
+  f.browser.move(key("escape"));
+  expect(f.state.selectedId).toBe("s2");
+  expect(f.state.query).toBe("Match");
+});
+
 test("TSP range, hover, folder switch, graph and activation address the current scope only", async () => {
   const { links, dir } = fixture();
   const app = new AgyOmpApp({ cwd: dir, initialLanguage: "en", splash: false }) as unknown as {
     acp: { listSessions(cwd?: string, cursor?: string): Promise<AcpListSessionsResult> };
-    tsp: { hasFeature(feature: string): boolean };
+    tsp: { hasFeature(feature: string): boolean; hasKind(kind: string): boolean };
     forkLinks: ForkLinks;
     overlay: { type: string; state: ModalPickerState };
     handleTspEvent(event: TspEvent): void;
@@ -187,7 +297,8 @@ test("TSP range, hover, folder switch, graph and activation address the current 
   app.scheduleRender = () => {};
   app.syncFocus = () => {};
   app.forkLinks = links;
-  app.tsp.hasFeature = feature => feature === "window";
+  app.tsp.hasFeature = feature => feature === "window" || feature === "styles";
+  app.tsp.hasKind = kind => kind === "el" || kind === "overlay" || kind === "picker";
   const scopes: (string | undefined)[] = [];
   const resumed: string[] = [];
   app.resumeSession = async id => { resumed.push(id); };
@@ -211,7 +322,17 @@ test("TSP range, hover, folder switch, graph and activation address the current 
   expect(resumed).toEqual([]);
   send({ ev: "action", act: "family" });
   expect(app.overlay.state.browser?.inGraph).toBe(true);
-  send({ ev: "activate", item: "child" });
+  const graph = app.overlay.state.browser!.graphOverlay()!;
+  const child = graph.c![0]!.c!.find(row => row.p?.title === "Child · /elsewhere")!;
+  expect(child.p?.actions).toEqual({ click: "pick-branch", dblclick: "resume-branch" });
+  send({ ev: "action", id: child.id, act: "pick-branch" });
+  expect(app.overlay.state.selectedId).toBe("child");
+  expect(resumed).toEqual([]);
+  send({ ev: "action", id: child.id, act: "resume-branch" });
   expect(resumed).toEqual(["child"]);
+  expect(app.overlay.type).toBe("none");
+  await app.openResumePicker();
+  send({ ev: "activate", item: "s450" });
+  expect(resumed).toEqual(["child", "s450"]);
   expect(app.overlay.type).toBe("none");
 });

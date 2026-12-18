@@ -502,7 +502,7 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
       completion: null,
       permission: null,
     });
-    expect(ctxLayer.c?.[0]?.p?.head).toBe("上下文与会话");
+    expect(ctxLayer.c?.[0]?.p?.head).toContainEqual({ t: "上下文与会话", s: "strong" });
 
     const permLayer = buildLayerRegion({
       locale: "zh",

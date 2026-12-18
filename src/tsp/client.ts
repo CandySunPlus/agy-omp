@@ -37,6 +37,15 @@ export interface TspClientCallbacks {
 export class TspClient {
   private parser = new PtyInputParser();
   private surfaceId: string;
+  private surface?: SurfaceOpenOptions;
+  private coverSerial = 0;
+  private parked?: {
+    surface: SurfaceOpenOptions; roots: TspNode[]; seq: number;
+    settled: Set<string>; evicted: Set<string>; sheets: Map<string, string | null>;
+    missing?: boolean;
+  };
+  private suspended?: SurfaceOpenOptions;
+  private reopening = false;
   private seq = 0;
   private chunkSeq = 0;
   private maxApc = 65536;
@@ -141,6 +150,8 @@ export class TspClient {
   }
 
   resetSettledState(): void {
+    this.parked?.settled.clear();
+    this.parked?.evicted.clear();
     this.settledMainIds.clear();
     this.evictedMainIds.clear();
   }
@@ -156,6 +167,7 @@ export class TspClient {
     }
 
     this.surfaceId = openOpts.id;
+    this.closed = false;
 
     // Enter raw mode before writing hello so replies are never echoed
     process.stdin.setRawMode(true);
@@ -179,7 +191,7 @@ export class TspClient {
     const optimistic =
       process.env.TERM_PROGRAM?.toLowerCase() === "tern" && !process.env.TMUX;
 
-    if (optimistic) {
+    if (optimistic && !openOpts.adopt) {
       this.openSurface(openOpts);
       if (initialRegions) this.render(initialRegions);
     } else {
@@ -211,7 +223,8 @@ export class TspClient {
       title: opts.title ?? "Antigravity",
       role: opts.role ?? "omp.session",
       ...(opts.chat !== undefined ? { chat: opts.chat } : {}),
-      ...(opts.inline !== undefined ? { inline: opts.inline } : {}),
+      ...(opts.inline && this.hasFeature("inline") ? { inline: true } : {}),
+      ...(opts.adopt && this.hasFeature("adopt") ? { adopt: true } : {}),
       ...(opts.font ? { font: opts.font } : {}),
       ...(opts.closable !== undefined ? { closable: opts.closable } : {}),
     };
@@ -221,6 +234,8 @@ export class TspClient {
     if (this.surfaceOpen) return;
     this.surfaceId = opts.id;
     this.surfaceOpen = true;
+    this.surface = opts;
+    if (opts.adopt && !this.hasFeature("adopt")) this.forgetDocument();
     this.appliedStylesheets.clear();
     this.sendMessage("o", this.buildOpenPayload(opts));
     if (this.pendingBlobs.length > 0) {
@@ -278,6 +293,7 @@ export class TspClient {
       this.openSurface(nextOpts);
     } else {
       this.surfaceId = nextOpts.id;
+      this.surface = nextOpts;
       this.seq = 0;
       this.resetCredits();
       this.prevRoots = [];
@@ -560,8 +576,92 @@ export class TspClient {
     return true;
   }
 
+  private forgetDocument(): void {
+    this.prevRoots = [];
+    this.settledMainIds.clear();
+    this.evictedMainIds.clear();
+  }
+
+  private clearBacklog(): void {
+    this.resetCredits();
+    this.pendingOps = [];
+    this.pendingRender = null;
+    this.pendingSettleIds = null;
+    this.reopening = false;
+  }
+
+  /** Park the live inline document, not just its text. Tern retains its scroll and disclosures. */
+  coverInline(show: boolean): boolean {
+    const surface = this.surface;
+    if (!surface || !this.isActive()) return false;
+    const covered = show && this.hasFeature("inline");
+    if (covered === !!this.parked) return false;
+    this.clearBacklog();
+    if (this.parked) {
+      const parked = this.parked;
+      this.parked = undefined;
+      this.sendMessage("x", { id: this.surfaceId, keep: false });
+      this.surface = parked.surface;
+      this.surfaceId = parked.surface.id;
+      this.seq = parked.seq;
+      this.prevRoots = parked.roots;
+      this.settledMainIds = parked.settled;
+      this.evictedMainIds = parked.evicted;
+      this.appliedStylesheets = parked.sheets;
+      if (parked.missing) this.reopen();
+    } else {
+      this.parked = { surface, seq: this.seq, roots: this.prevRoots, settled: this.settledMainIds,
+        evicted: this.evictedMainIds, sheets: this.appliedStylesheets };
+      this.surfaceId = `${surface.id}-view-${++this.coverSerial}`;
+      this.surface = { ...surface, id: this.surfaceId, mode: "screen", inline: true, adopt: false };
+      this.seq = 0;
+      this.prevRoots = [];
+      this.settledMainIds = new Set();
+      this.evictedMainIds = new Set();
+      this.appliedStylesheets = new Map();
+      this.sendMessage("o", this.buildOpenPayload(this.surface));
+      if (this.hasFeature("styles")) {
+        for (const [name, css] of this.parked.sheets) if (css) this.sendStylesheetMessage(name, css);
+      }
+    }
+    return true;
+  }
+
+  // Only the same process has a trustworthy diff baseline. A fresh --resume never adopts.
+  suspend(): void {
+    if (!this.isActive() || !this.surface) return;
+    this.coverInline(false);
+    const adopt = this.surface.mode === "inline" && this.hasFeature("adopt");
+    this.suspended = { ...this.surface, adopt };
+    this.close(adopt);
+    this.clearBacklog();
+    if (adopt) this.prevRoots = this.prevRoots.filter(root => root.id === "main");
+    else this.forgetDocument();
+    this.helloReceived = false;
+    this.parser = new PtyInputParser();
+  }
+
+  resume(): void {
+    if (!this.suspended) return;
+    const opts = this.suspended;
+    this.suspended = undefined;
+    this.start(opts);
+  }
+
+  private reopen(): void {
+    if (!this.surface) return;
+    this.clearBacklog();
+    this.reopening = true;
+    this.forgetDocument();
+    this.sendMessage("o", this.buildOpenPayload({ ...this.surface, adopt: false }));
+    const sheets = this.appliedStylesheets;
+    this.appliedStylesheets = new Map();
+    for (const [name, css] of sheets) if (css) this.sendStylesheetMessage(name, css);
+  }
+
   close(keep = false): void {
     if (this.closed) return;
+    this.coverInline(false);
     this.closed = true;
 
     if (this.helloTimer) clearTimeout(this.helloTimer);
@@ -878,8 +978,23 @@ export class TspClient {
 
     if (item.type === "tsp-event") {
       const ev = item.payload;
+      if (ev.sf && ev.sf !== this.surfaceId) {
+        // A late eviction belongs to the covered main tree, never to the reader.
+        const parked = this.parked;
+        if (parked && ev.sf === parked.surface.id && ev.ev === "gone" && ev.ids) {
+          if (ev.ids.includes(ev.sf)) parked.missing = true;
+          for (const id of ev.ids) {
+            parked.settled.delete(id);
+            parked.evicted.add(id);
+          }
+          parked.roots = parked.roots.map(root => root.id === "main" && root.c
+            ? { ...root, c: root.c.filter(child => !parked.evicted.has(child.id)) } : root);
+        }
+        return;
+      }
       if (ev.ev === "ack") {
-        if (ev.sf && ev.sf !== this.surfaceId) return;
+        if (ev.s !== undefined && !this.unackedFrames.some(frame => frame.s === ev.s)) return;
+        this.reopening = false;
         if (typeof ev.s === "number") {
           this.unackedFrames = this.unackedFrames.filter((f) => f.s > ev.s!);
         } else {
@@ -907,8 +1022,15 @@ export class TspClient {
       } else if (ev.ev === "checkout" && typeof ev.shown === "boolean") {
         this.checkoutShown = ev.shown;
       } else if (ev.ev === "gone" && Array.isArray(ev.ids) && (!ev.sf || ev.sf === this.surfaceId)) {
-        this.handleGoneIds(ev.ids.filter((id): id is string => typeof id === "string"));
+        if (ev.ids.includes(this.surfaceId)) this.reopen();
+        else this.handleGoneIds(ev.ids.filter((id): id is string => typeof id === "string"));
       } else if (ev.ev === "error") {
+        if (ev.sf === this.surfaceId && ev.msg === `unknown surface ${this.surfaceId}`) {
+          if (this.reopening || (ev.s !== undefined && !this.unackedFrames.some(frame => frame.s === ev.s))) return;
+          this.reopen();
+          this.callbacks.onEvent(ev);
+          return;
+        }
         this.callbacks.onError?.(ev);
       }
       this.callbacks.onEvent(ev);

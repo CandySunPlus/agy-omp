@@ -1,12 +1,14 @@
-import { ForkLinks, type Passage, publicText, readSessionHistory } from "../acp/session-history.ts";
+import { ForkLinks, type Passage, publicText, readSessionHistory, sharedForkPrompt } from "../acp/session-history.ts";
 import type { AcpListSessionsResult, AcpSessionInfo } from "../acp/types.ts";
 import { fuzzyMatch } from "../editor/files.ts";
 import { type Locale, t } from "../i18n/index.ts";
-import type { KeyEvent } from "../tsp/types.ts";
+import type { KeyEvent, TspEvent, TspNode } from "../tsp/types.ts";
 import type { ModalPickerState, PickerItemData } from "./overlays.ts";
+import { type Branch, buildSessionGraph, type FamilyLayout, highlightedPreview, layoutFamily } from "./session-graph.ts";
 
 const WINDOW = 200;
 const LOOKAHEAD = 40;
+let nextGraphRow = 0;
 
 type SessionRow = PickerItemData & { depth?: number };
 
@@ -31,6 +33,9 @@ export class SessionBrowser {
   private paging = true;
   private query = "";
   private graphId?: string;
+  private family?: FamilyLayout;
+  private graphHistory?: FamilyLayout;
+  private revealed?: string;
   private at = 0;
   private count = WINDOW;
   private readonly actions;
@@ -97,6 +102,7 @@ export class SessionBrowser {
       if (cursor) seen.add(cursor);
       this.paging = !!cursor;
       this.state.loading = this.paging && !this.rows.length;
+      this.family = undefined;
       this.update();
       this.render();
     } while (cursor && this.active());
@@ -164,6 +170,7 @@ export class SessionBrowser {
   }
 
   private graph(id: string): SessionRow[] {
+    if (this.family) return this.state.items;
     const visited = new Set<string>();
     let root = id;
     while (!visited.has(root)) {
@@ -174,18 +181,84 @@ export class SessionBrowser {
     }
     visited.clear();
     const tree: SessionRow[] = [];
-    const stack = [{ id: root, depth: 0 }];
+    const makeBranch = (id: string): Branch => ({ id, nodeId: `layer.sessions.graph.r${++nextGraphRow}`, children: [] });
+    const first = makeBranch(root);
+    const stack = [{ branch: first, depth: 0 }];
     while (stack.length) {
-      const node = stack.pop()!;
-      if (visited.has(node.id)) continue;
-      visited.add(node.id);
-      tree.push({ ...this.byId.get(node.id)!, depth: node.depth });
-      const children = this.children.get(node.id);
-      if (children) {
-        for (let i = children.length - 1; i >= 0; i--) stack.push({ id: children[i]!, depth: node.depth + 1 });
+      const { branch, depth } = stack.pop()!;
+      visited.add(branch.id);
+      tree.push({ ...this.byId.get(branch.id)!, depth });
+      const children = this.children.get(branch.id);
+      if (!children) continue;
+      for (const child of children) {
+        if (!visited.has(child)) branch.children.push(makeBranch(child));
       }
+      for (let i = branch.children.length - 1; i >= 0; i--) stack.push({ branch: branch.children[i]!, depth: depth + 1 });
+      // The last child in display order continues the main lane.
+      if (branch.children.length > 1) branch.children.unshift(branch.children.pop()!);
     }
+    this.family = layoutFamily(first);
     return tree;
+  }
+
+  private async loadGraphHistory(family: FamilyLayout): Promise<void> {
+    this.graphHistory = family;
+    let pending: Promise<void>[] = [];
+    for (const { branch, split } of family.rows) {
+      if (split || this.history.has(branch.id)) continue;
+      pending.push(this.read(branch.id));
+      if (pending.length < 4) continue;
+      await Promise.all(pending);
+      if (!this.active() || this.family !== family) return;
+      pending = [];
+    }
+    await Promise.all(pending);
+    if (this.active() && this.family === family) this.render();
+  }
+
+  graphOverlay(supportsButtonKind?: boolean): TspNode | undefined {
+    const { selectedId, currentId, confirm } = this.state;
+    if (!this.graphId || !this.family || !selectedId || confirm) return;
+    if (this.graphHistory !== this.family) void this.loadGraphHistory(this.family);
+    const head = t(this.locale, "picker.sessions.graphTitle", { label: this.byId.get(this.graphId)!.label });
+    return buildSessionGraph(this.family, selectedId, currentId, head, this.query, this.locale, supportsButtonKind, (id, split) => {
+      const item = this.byId.get(id)!;
+      const entries = this.history.get(id);
+      if (split) {
+        const shared = entries && sharedForkPrompt(entries, this.children.get(id)!.map(child => this.history.get(child)));
+        return { title: shared ? excerpt(shared, this.query, 150) : `${t(this.locale, "picker.sessions.parent")} · ${item.label}`, age: "" };
+      }
+      const exchange = this.exchange(entries, 110);
+      const detail = exchange.map(({ role, text }) => role === "reply" ? `→ ${text}` : text).join(" ");
+      const age = item.facts?.when;
+      return {
+        title: item.label, detail: detail || item.detail,
+        badge: this.parents.has(id) ? t(this.locale, "picker.sessions.fork") : undefined,
+        age: typeof age === "string" ? age : "",
+      };
+    });
+  }
+
+  takeGraphReveal(): string | undefined {
+    const row = this.family?.rows.find(row => !row.split && row.branch.id === this.state.selectedId);
+    const id = this.state.confirm ? undefined : row?.branch.nodeId;
+    if (this.revealed === id) return;
+    this.revealed = id;
+    return id;
+  }
+
+  graphEvent(ev: TspEvent): "resume" | "handled" | undefined {
+    const root = "layer.sessions.graph";
+    if (!this.family || this.state.confirm || ev.ev !== "action") return;
+    if (ev.act === "back" && (ev.id === root || ev.id === `${root}.back`)) {
+      this.toggleGraph();
+      return "handled";
+    }
+    if (ev.act === "resume" && (ev.id === root || ev.id === `${root}.resume`)) return "resume";
+    if (ev.act !== "pick-branch" && ev.act !== "resume-branch") return;
+    const row = this.family.rows.find(row => !row.split && row.branch.nodeId === ev.id);
+    if (!row || !this.select(row.branch.id)) return;
+    return ev.act === "resume-branch" ? "resume" : "handled";
   }
 
   get inGraph(): boolean { return !!this.graphId; }
@@ -197,13 +270,14 @@ export class SessionBrowser {
   toggleGraph(): void {
     if (this.state.confirm) return;
     const id = this.state.selectedId;
-    if (this.graphId) this.graphId = undefined;
+    const previous = this.graphId;
+    if (previous) this.graphId = undefined;
     else if (id && this.hasFamily(id)) this.graphId = id;
     else return;
-    this.update(true);
+    this.update(true, previous);
   }
 
-  private update(reset = false): void {
+  private update(reset = false, previous?: string): void {
     const state = this.state;
     const query = state.query.trim().toLowerCase();
     if (query !== this.query && !state.confirm) {
@@ -212,9 +286,14 @@ export class SessionBrowser {
       state.selectedId = null;
       reset = true;
     }
+    if (!this.graphId) {
+      this.family = undefined;
+      this.graphHistory = undefined;
+      this.revealed = undefined;
+    }
     state.items = this.graphId ? this.graph(this.graphId) : this.query ? this.search() : this.rows;
     if (!state.selectedId || !state.items.some(it => it.id === state.selectedId)) {
-      state.selectedId = state.items[0]?.id ?? null;
+      state.selectedId = previous && state.items.some(it => it.id === previous) ? previous : state.items[0]?.id ?? null;
       reset = true;
     }
     if (reset) {
@@ -256,15 +335,17 @@ export class SessionBrowser {
     else if (key.name === "escape" && this.graphId) this.toggleGraph();
     else {
       if (!["home", "end", "pageup", "pagedown", "up", "down"].includes(key.name) &&
-          !(key.ctrl && (key.name === "p" || key.name === "n"))) return false;
+          !(key.ctrl && (key.name === "p" || key.name === "n"))) {
+        return this.inGraph && (key.name === "backspace" || !!key.text && !key.ctrl && !key.alt && !key.meta && key.name !== "enter");
+      }
       if (!items.length) return true;
       let index = items.findIndex(item => item.id === selectedId);
       if (key.name === "home") { index = 0; this.count = WINDOW; }
       else if (key.name === "end") index = items.length - 1;
       else if (key.name === "pageup") index = Math.max(0, index - 8);
       else if (key.name === "pagedown") index = Math.min(items.length - 1, index + 8);
-      else if (key.name === "up" || (key.ctrl && key.name === "p")) index = (index + items.length - 1) % items.length;
-      else index = (index + 1) % items.length;
+      else if (key.name === "up" || (key.ctrl && key.name === "p")) index = this.inGraph ? Math.max(0, index - 1) : (index + items.length - 1) % items.length;
+      else index = this.inGraph ? Math.min(items.length - 1, index + 1) : (index + 1) % items.length;
       this.select(items[index]!.id);
     }
     return true;
@@ -276,7 +357,7 @@ export class SessionBrowser {
     const windowed = this.windowed();
     const at = windowed ? Math.min(this.at, Math.max(0, items.length - this.count)) : 0;
     const actions = selectedId && this.hasFamily(selectedId)
-      ? [this.actions[0]!, { id: "family", keys: ["alt+e"], label: t(this.locale, this.graphId ? "picker.sessions.hideGraph" : "picker.sessions.showGraph") }, ...this.actions.slice(1)]
+      ? [...this.actions.slice(0, 1), { id: "family", keys: ["alt+e"], label: t(this.locale, this.graphId ? "picker.sessions.hideGraph" : "picker.sessions.showGraph") }, ...this.actions.slice(1)]
       : this.actions;
     return {
       rows: items.slice(at, at + this.count) as SessionRow[],
@@ -287,12 +368,8 @@ export class SessionBrowser {
     };
   }
 
-  preview(id: string): { k: string; v: string }[] {
-    const entries = this.history.get(id);
-    if (!entries && this.sessions.has(id)) void this.read(id);
-    const result = [];
-    const parent = this.parents.get(id);
-    if (parent) result.push({ k: t(this.locale, "picker.sessions.parent"), v: this.byId.get(parent)?.label ?? parent });
+  private exchange(entries: Passage[] | undefined, size: number): Passage[] {
+    const result: Passage[] = [];
     if (entries?.length) {
       const hit = this.query ? entries.findIndex(p => p.text.toLowerCase().includes(this.query)) : -1;
       let start = hit < 0 ? entries.length - 1 : hit;
@@ -301,9 +378,25 @@ export class SessionBrowser {
       const reply = hit >= 0 && entries[hit]!.role === "reply" ? hit : (end < 0 ? entries.length : end) - 1;
       for (const index of start === reply ? [start] : [start, reply]) {
         const entry = entries[index]!;
-        result.push({ k: t(this.locale, entry.role === "prompt" ? "picker.sessions.prompt" : "picker.sessions.reply"), v: excerpt(entry.text, this.query, 420) });
+        result.push({ role: entry.role, text: excerpt(entry.text, this.query, size) });
       }
     }
     return result;
+  }
+
+  preview(id: string): { k: string; v: string }[] {
+    const entries = this.history.get(id);
+    if (!entries && this.sessions.has(id)) void this.read(id);
+    const result = [];
+    const parent = this.byId.get(this.parents.get(id) ?? "");
+    if (parent) result.push({ k: t(this.locale, "picker.sessions.parent"), v: parent.label });
+    for (const entry of this.exchange(entries, 420)) {
+      result.push({ k: t(this.locale, entry.role === "prompt" ? "picker.sessions.prompt" : "picker.sessions.reply"), v: entry.text });
+    }
+    return result;
+  }
+
+  previewHighlights(id: string): TspNode[] {
+    return this.query ? highlightedPreview(this.preview(id), this.query) : [];
   }
 }

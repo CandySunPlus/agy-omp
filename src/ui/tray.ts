@@ -33,6 +33,11 @@ export function buildPills(agents: readonly SubagentView[], locale: Locale): Tsp
     node("dock.pills.running", "row", { role: "omp.hud.pill", align: "center" }, [
       node(id, "row", {
         role: "omp.hud.seg", gap: "xs", align: "center", aria, title: `${aria}  Ctrl+S`, actions: { click: "agents.open" },
+        hovercard: { k: "col", p: { role: "omp.hud.subagents", gap: "xs" },
+          c: agents.slice(-8).map(a => ({ k: "row", p: { gap: "sm", align: "center" }, c: [
+            { k: "text", p: { text: a.role, grow: 1, truncate: "end" } },
+            { k: "text", p: { text: t(locale, `subagent.${a.state}`), tone: fleetLive(a) ? "accent" : "muted" } },
+          ] })) },
       }, children),
     ]),
   ]);

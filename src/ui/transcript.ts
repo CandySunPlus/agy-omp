@@ -26,6 +26,7 @@ import { buildActivity, extractToolExitCode, toolCancelled, toolDenied, toolFail
 import { formatDiffStat, getToolDiff } from "./diff-util.ts";
 import { isWebTool, type McpCall, mcpCall, type ReadLocation, readLocation, record } from "./tool-input.ts";
 import { argumentSummary, jsonResult, outputValue, readExcerpt, searchResults, toolErrorText, webResults } from "./tool-results.ts";
+import { buildJobWait } from "./jobs.ts";
 import { replyFigures, writtenFigure } from "./reply-figures.ts";
 import { shellCwd, shellInput, shellOutput, shellText } from "./shell.ts";
 import type { FleetState } from "./fleet.ts";
@@ -47,6 +48,8 @@ export interface ThoughtBlock {
 }
 
 export interface ToolBlock {
+  jobWait?: readonly import("../acp/jobs.ts").ShellJob[];
+  openJob?: string;
   id: string;
   toolCallId: string;
   name: string;
@@ -154,6 +157,9 @@ export interface ToastData {
 }
 
 export interface TranscriptContext {
+  reader?: TspNode[];
+  supportsAnsiKind?: boolean;
+  supportsCodeKind?: boolean;
   fleet?: FleetState;
   subagents?: readonly SubagentView[];
   agentName: string;
@@ -194,14 +200,14 @@ export interface TranscriptContext {
 
 export function buildMainRegion(ctx: TranscriptContext): TspNode {
   const locale = localeFromSettings(ctx.settings, ctx.locale);
-  const children: TspNode[] = [buildWelcomeCard(ctx, locale)];
+  const children = ctx.reader ?? [buildWelcomeCard(ctx, locale)];
 
   let seenMedia: Set<string> | undefined;
   const index = fleetIndex(ctx.subagents);
   const renderTool = (tool: ToolBlock) => buildToolNode(tool, ctx, index);
   let promptId: string | undefined;
   let plan: Extract<TranscriptItem, { kind: "plan" }> | undefined;
-  for (let i = 0; i < ctx.items.length; i++) {
+  for (let i = 0; !ctx.reader && i < ctx.items.length; i++) {
     const item = ctx.items[i]!;
     switch (item.kind) {
       case "prompt":
@@ -251,7 +257,7 @@ export function buildMainRegion(ctx: TranscriptContext): TspNode {
     }
   }
 
-  if (ctx.request) {
+  if (!ctx.reader && ctx.request) {
     const step = plan?.status === "running" ? plan.entries.find(e => e.status === "in_progress")?.content : undefined;
     const progress = buildProgressNode(ctx.request, ctx.now, locale, step);
     if (progress) children.push(progress);
@@ -607,6 +613,7 @@ function buildPromptNode(
       p: {
         text: item.text,
         key: "body",
+        ...(marks.some(mark => mark.s === "accent" && mark.t.startsWith("/")) ? { role: "omp.skill.prompt" } : {}),
         ...(marks.length ? { marks } : {}),
       },
     });
@@ -739,6 +746,7 @@ function buildPlanToolNode(
   const baseId = `main.${item.id}`;
   const doneCount = item.entries.filter((e) => e.status === "completed").length;
   const totalCount = item.entries.length;
+  const next = item.status === "unfinished" && item.entries.find(entry => entry.status !== "completed");
 
   return {
     id: baseId,
@@ -795,6 +803,9 @@ function buildPlanToolNode(
           ],
         },
       },
+      ...(next ? [{ id: `${baseId}.remaining`, k: "text", p: {
+        role: "omp.notice.todo", tone: "warning", wrap: "word", text: `${t(locale, "turn.unfinished")} · ${next.content}`,
+      } }] : []),
     ],
   };
 }
@@ -803,6 +814,9 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: F
   const locale = localeFromSettings(ctx.settings, ctx.locale);
   const baseId = `main.tool:${tool.toolCallId}`;
   if (tool.subagent) return buildTaskNode(baseId, tool, tool.subagent, ctx, locale, index ?? fleetIndex(ctx.subagents));
+  if (tool.jobWait?.length && !tool.pendingApproval && !tool.media?.length && tool.status !== "failed" && tool.status !== "cancelled") {
+    return buildJobWait(baseId, tool, tool.jobWait, ctx, locale);
+  }
   const mapped = mapToolPresentation(tool, ctx.cwd, locale);
   const exitCode = extractToolExitCode(tool);
   const denied = toolDenied(tool);
@@ -895,6 +909,10 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: F
         id, k: ctx.supportsMdKind === false ? "text" : "md",
         p: { key, text, cwd: ctx.cwd, stream: tspStatus === "running" },
       });
+    } else if (hasDiff && mapped.ompName === "edit") {
+      bodyChildren.push({ id, k: ctx.supportsMdKind ? "md" : "text", p: {
+        key, role: "omp.tool.edit.change", text, stream: tspStatus === "running", wrap: "word",
+      } });
     } else if (mapped.mcp) {
       bodyChildren.push(jsonResult(text, id, key, ctx.supportsJsonKind));
     } else if (mapped.ompName === "read" && mapped.file) {
@@ -1363,6 +1381,11 @@ export function buildInlineApprovalProps(
 
 type Reply = Extract<TranscriptItem, { kind: "reply" }>;
 
+function isGraphic(node: TspNode): boolean {
+  const role = node.p?.role;
+  return role === "omp.figure.svg" || role === "omp.figure" || role === "omp.figure.chart";
+}
+
 function buildTextReplyNode(
   item: Reply,
   ctx: TranscriptContext,
@@ -1372,11 +1395,32 @@ function buildTextReplyNode(
 ): TspNode {
   const baseId = `main.${item.id}`;
   const figures = replyFigures(item, ctx);
-  const children = index ? figures.map(node => markFleetReferences(node, index.known)) : [...figures];
+  const children: TspNode[] = [];
+  for (const part of figures) {
+    const node = index ? markFleetReferences(part, index.known) : part;
+    // Keep live block IDs at their original depth until streaming ends.
+    const previous = children.at(-1);
+    if (!item.live && previous && isGraphic(node)) {
+      if (previous.p?.role === "omp.figures") {
+        previous.c!.push(node);
+        continue;
+      }
+      if (isGraphic(previous)) {
+        children[children.length - 1] = { id: `${previous.id}.group`, k: "row",
+          p: { role: "omp.figures", wrap: true, gap: "sm" }, c: [previous, node] };
+        continue;
+      }
+    }
+    children.push(node);
+  }
   const actions = [
     { id: `copy-answer=${item.id}`, label: t(locale, "transcript.reply.copy"), icon: "copy" },
     { id: `copy-turn=${item.id}`, label: t(locale, "transcript.reply.copyTurn"), icon: "layers" },
   ];
+  if (!item.live && item.text.trim()) {
+    actions.push({ id: `pick-block=${item.id}`, label: t(locale, "transcript.blocks"), icon: "copy" },
+      { id: `review-answer=${item.id}`, label: t(locale, "transcript.review"), icon: "edit" });
+  }
   if (promptId && !item.live) {
     actions.push({ id: `retry-turn=${promptId}`, label: t(locale, "transcript.reply.retry"), icon: "refresh" });
   }

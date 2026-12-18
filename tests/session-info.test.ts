@@ -120,19 +120,48 @@ describe("session-info view", () => {
     expect((closeBtn?.p?.actions as { click?: string })?.click).toBe("close-overlay");
 
     const bodyCol = findNode(tree, (n) => n.id === `${SESSION_INFO_OVERLAY_ID}.body`);
-    expect(bodyCol?.p?.gap).toBe("sm");
-
-    const idLabelWrap = findNode(tree, (n) => n.id === `${SESSION_INFO_OVERLAY_ID}.id.id.labelWrap`);
-    expect(idLabelWrap?.p?.shrink).toBe(0);
-    expect(idLabelWrap?.p?.min).toEqual({ w: "10ch" });
+    expect(bodyCol?.p?.role).toBe("omp.info");
 
     const idLabel = findNode(tree, (n) => n.id === `${SESSION_INFO_OVERLAY_ID}.id.id.label`);
-    expect(idLabel?.p?.role).toBeUndefined();
+    expect(idLabel?.p?.role).toBe("omp.info.label");
+    expect(idLabel?.p?.shrink).toBe(0);
     expect(idLabel?.p?.wrap).toBe("none");
     expect(idLabel?.p?.spans).toEqual([{ s: "muted", t: "ID" }]);
 
     expect(AGY_OMP_SURFACE_CSS).toContain("[data-role='omp.overlay.sessionInfo']");
     expect(AGY_OMP_SURFACE_CSS).not.toContain(".sf-overlay");
+  });
+
+  test("reported totals stay distinct from counters and latest-turn gaps, including in the copy summary", () => {
+    const data = makeSampleData({
+      usage: { used: 120, size: 100, cost: { amount: 0, currency: "USD" } },
+      session: {
+        turnCount: 2,
+        totals: { turns: 2, inputTokens: 90, outputTokens: 20, cachedReadTokens: 0, totalTokens: 100 },
+        turns: [
+          { model: "Gemini", tools: 2, at: 1000, usage: { inputTokens: 90, outputTokens: 20, cachedReadTokens: 0, totalTokens: 100 } },
+          { model: "Gemini", tools: 0, at: 2000 },
+        ],
+      },
+    });
+    const tree = buildSessionInfoOverlay(data);
+    expect(findNode(tree, n => n.p?.role === "omp.info.total")?.p?.items)
+      .toEqual([{ k: "Total", v: [{ s: "mono", t: "100" }] }]);
+    expect(JSON.stringify(findNode(tree, n => n.p?.head === "Latest turn"))).toContain("No token counters reported");
+    expect(findNode(tree, n => n.k === "meter")?.p?.value).toBe(1);
+    const summary = formatSessionInfoSummary(data);
+    expect(summary).toContain("Context tokens remaining: 0");
+    expect(summary).toContain("Reported cost: 0 USD");
+    expect(summary).toContain("Cache read 0 · Total 100");
+    expect(summary).toContain("Latest turn: No token counters reported");
+  });
+
+  test("invalid context snapshots do not look like an empty window", () => {
+    const data = makeSampleData({ usage: { used: -1, size: 100 } });
+    const tree = buildSessionInfoOverlay(data);
+    expect(findNode(tree, n => n.k === "meter")).toBeUndefined();
+    expect(findNode(tree, n => n.k === "progress")?.p?.value).toBeNull();
+    expect(formatSessionInfoSummary(data)).not.toContain("Context:");
   });
 
   test("buildSessionInfoOverlay falls back cleanly when disconnected or missing progress kind and localizes to zh", () => {

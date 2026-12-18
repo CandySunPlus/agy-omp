@@ -57,11 +57,12 @@ import {
 import { readAgySteps } from "./acp/agy-steps.ts";
 import { ForkLinks } from "./acp/session-history.ts";
 import { SessionBrowser } from "./ui/session-browser.ts";
+import { SESSION_GRAPH_CSS } from "./ui/session-graph.ts";
 import { SubagentTracker, type SubagentView } from "./acp/subagents.ts";
 import { ChildTurn } from "./acp/followup.ts";
 import { AcpClient } from "./acp/client.ts";
 import { SideTurns, type SideKind } from "./acp/side-turns.ts";
-import { appendSideTurns, sideAction, sideCommand, sideHistoryHint } from "./ui/side-turns.ts";
+import { appendSideTurns, sideAction, sideCommand, sideHistoryHint, sideHistoryKey, sideInjectText } from "./ui/side-turns.ts";
 import type {
   AcpAvailableCommand,
   AcpConfigOption,
@@ -131,6 +132,7 @@ import {
   writeTernHostLocale,
 } from "./i18n/index.ts";
 import { TspClient } from "./tsp/client.ts";
+import { lexMarkdown, type Token } from "./omp/markdown/lexer.ts";
 import type { KeyEvent, TspEvent, TspNode, TspOp, TspPicture } from "./tsp/types.ts";
 import {
   APPROVE_ARM_MS,
@@ -140,7 +142,7 @@ import {
   normalizeEffortLevel,
 } from "./ui/composer.ts";
 import { buildDiffHunks } from "./ui/diff-util.ts";
-import { agentHubEvent, agentHubFocus, agentHubKey, createAgentHub } from "./ui/agent-hub.ts";
+import { agentConversation, agentHubEvent, agentHubFocus, agentHubKey, createAgentHub } from "./ui/agent-hub.ts";
 import { createFleet, fleetAddressable, fleetLive } from "./ui/fleet.ts";
 import { FleetHistory } from "./ui/fleet-history.ts";
 import {
@@ -164,6 +166,7 @@ import {
 } from "./ui/overlays.ts";
 import {
   buildGitFileKey,
+  gitSidebarKey,
   createInitialGitAppState,
   findSelectedGitFile,
   GIT_DESC_EDITOR_ID,
@@ -177,7 +180,7 @@ import {
   type GitViewMode,
   orderedGitFiles,
 } from "./ui/git-app.ts";
-import { gitReviewEvent, gitReviewKey, openGitReview, REVIEW_INPUT } from "./ui/git-review.ts";
+import { createTextReview, gitReviewEvent, gitReviewKey, openGitReview, REVIEW_INPUT } from "./ui/git-review.ts";
 import {
   createInitialLogViewerState,
   filterLogEntries,
@@ -186,7 +189,7 @@ import {
   type LogViewerState,
 } from "./ui/log-viewer.ts";
 import { ShellJobs } from "./acp/jobs.ts";
-import { jobsEvent, jobsKey } from "./ui/jobs.ts";
+import { jobsEvent, jobsKey, toggleJobOutput } from "./ui/jobs.ts";
 import {
   createInitialMcpViewerState,
   filterMcpRecords,
@@ -814,6 +817,11 @@ export class AgyOmpApp {
       this.shutdown(false, { preservePaneState: true, printResumeHint: false, exitCode: 143 }),
     );
     if (process.platform !== "win32") {
+      process.on("SIGTSTP", () => {
+        this.tsp.suspend();
+        process.kill(process.pid, "SIGSTOP");
+      });
+      process.on("SIGCONT", () => this.tsp.resume());
       process.on("SIGHUP", () =>
         this.shutdown(false, { preservePaneState: true, printResumeHint: false, exitCode: 129 }),
       );
@@ -1205,6 +1213,7 @@ export class AgyOmpApp {
   }
 
   private getDesiredFocusTarget(): string | null {
+    if (this.overlay.type === "none" && this.sideTurns?.history) return null;
     if (this.overlay.type === "ask") return this.overlay.state.focus;
     if (this.overlay.type === "agents") return agentHubFocus(this.overlay.state);
     if (this.overlay.type === "log-viewer") {
@@ -2928,6 +2937,10 @@ export class AgyOmpApp {
 
       case "copy": {
         const last = this.items.findLast((item) => item.kind === "reply" || item.kind === "media");
+        if (arg === "blocks" || arg === "links") {
+          this.openReplyPicker(arg);
+          return true;
+        }
         const text = last?.kind === "media" ? mediaText(last.data, this.getLocale()) : last?.text.trim();
         if (!text) {
           this.showToast("info", this.t("toast.nothingToCopy"));
@@ -3057,6 +3070,47 @@ export class AgyOmpApp {
 
   private prefillPrompt(item: Extract<TranscriptItem, { kind: "prompt" }>): void {
     this.restoreQueuedEntriesToEditor([item]);
+    this.syncFocus();
+  }
+
+  private openReplyPicker(kind: "blocks" | "links", id?: string): void {
+    const items: PickerItemData[] = [];
+    const links = new Set<string>();
+    const add = (text: string, heading?: string) => {
+      if (!text.trim()) return;
+      const key = String(items.length);
+      items.push({ id: key, label: text.trim().slice(0, 140).replace(/\s+/g, " "), detail: heading, value: text });
+    };
+    function collect(tokens: Token[]) {
+      for (const token of tokens) {
+        if (token.type === "link" && /^https?:\/\//i.test(token.href) && URL.canParse(token.href) && !links.has(token.href)) {
+          links.add(token.href);
+          add(token.href, token.text.slice(0, 100));
+        } else if (token.type === "list") for (const row of token.items) collect(row.tokens);
+        else if (token.type === "table") {
+          for (const cell of token.header) collect(cell.tokens);
+          for (const row of token.rows) for (const cell of row) collect(cell.tokens);
+        } else if ("tokens" in token && token.tokens) collect(token.tokens);
+      }
+    }
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const row = this.items[i]!;
+      if (row.kind !== "reply" || (id && id !== row.id) || row.live) continue;
+      const tokens = lexMarkdown(row.text);
+      if (kind === "links") collect(tokens);
+      else for (const block of tokens) {
+        if (block.type === "code") add(block.text, block.lang);
+        else add(block.raw.trim());
+      }
+      if (id) break;
+    }
+    if (!items.length) return this.showToast("info", this.t("toast.nothingToCopy"));
+    const title = this.t(kind === "blocks" ? "transcript.blocks" : "transcript.links");
+    this.overlay = { type: "picker", state: {
+      kind, title, noun: title, items, query: "", selectedId: items[0]!.id, currentId: null,
+      loading: false, error: null, previewMode: "side",
+      customActions: [{ id: "use", keys: ["enter"], label: this.t("common.copy"), primary: true }],
+    } };
     this.syncFocus();
   }
 
@@ -4099,6 +4153,9 @@ export class AgyOmpApp {
       tab: this.usageTab,
       supportsTabsKind: this.tsp?.hasKind?.("tabs") ?? false,
       supportsChartKind: this.tsp?.hasKind?.("chart") ?? false,
+      supportsTableKind: this.tsp?.hasKind?.("table") ?? false,
+      supportsRateKind: this.tsp?.hasKind?.("rate") ?? false,
+      supportsElapsedKind: this.tsp?.hasKind?.("elapsed") ?? false,
       supportsRuleKind: this.tsp?.hasKind?.("rule") ?? false,
       supportsButtonKind: this.tsp?.hasKind?.("button") ?? false,
       supportsButtonsKind: this.tsp?.hasKind?.("buttons") ?? false,
@@ -4547,8 +4604,28 @@ export class AgyOmpApp {
   }
 
   private sideTurns?: SideTurns;
+  private savedMainDraft?: { editor: EditorState; images: AttachedImage[]; pastes: PastedTextChip[] };
+  private readonly sideDrafts = new Map<number, NonNullable<AgyOmpApp["savedMainDraft"]>>();
+
+  private leaveSide(): void {
+    const sides = this.sideTurns;
+    if (!sides) return;
+    if (this.savedMainDraft) {
+      if (sides.focused && (this.editor.text || this.attachedImages.length || this.pastedTexts.length)) {
+        this.sideDrafts.set(sides.focused, { editor: this.editor, images: this.attachedImages, pastes: this.pastedTexts });
+      }
+      this.editor = this.savedMainDraft.editor;
+      this.attachedImages = this.savedMainDraft.images;
+      this.pastedTexts = this.savedMainDraft.pastes;
+      this.savedMainDraft = undefined;
+    }
+    sides.focused = undefined;
+    sides.history = undefined;
+  }
 
   private resetSideTurns(): void {
+    this.leaveSide();
+    this.sideDrafts.clear();
     this.sideTurns?.reset();
   }
 
@@ -4565,12 +4642,11 @@ export class AgyOmpApp {
       const hasHistory = Array.from(sides.threads.values()).some(thread => thread.kind === kind);
       if (!hasHistory) this.showToast("info", sideHistoryHint(this.getLocale(), kind));
       else {
+        this.leaveSide();
         sides.history = kind;
-        this.tsp.scroll("main", "end");
       }
     } else if (op.action === "exit") {
-      sides.focused = undefined;
-      sides.history = undefined;
+      this.leaveSide();
     } else if (op.action === "start" && op.text) {
       sides.start(kind, op.text, this.sessionId);
     } else if ("id" in op) {
@@ -4579,20 +4655,35 @@ export class AgyOmpApp {
         this.showToast("warning", this.t("side.missing"));
         return;
       }
+      if (op.action === "pick") {
+        sides.pick(thread.id);
+        return;
+      }
       const last = thread.turns.at(-1)!;
       const focus = op.action === "focus" || (op.action === "reply" && !op.text);
-      if ((focus || op.action === "draft") && (this.editor.text || this.attachedImages.length || this.pastedTexts.length || this.fleet.to)) {
+      if ((focus && this.fleet.to) || (op.action === "draft" &&
+          (this.savedMainDraft || this.editor.text || this.attachedImages.length || this.pastedTexts.length || this.fleet.to))) {
         this.showToast("warning", this.t("turn.draftBusy"));
         return;
       }
-      sides.history = undefined;
       if (focus) {
-        sides.focused = thread.id;
+        if (sides.focused !== thread.id) {
+          this.leaveSide();
+          this.fleet.thread = undefined;
+          if (this.editor.text || this.attachedImages.length || this.pastedTexts.length || this.sideDrafts.has(thread.id)) {
+            this.savedMainDraft = { editor: this.editor, images: this.attachedImages, pastes: this.pastedTexts };
+            const draft = this.sideDrafts.get(thread.id);
+            this.sideDrafts.delete(thread.id);
+            this.editor = draft?.editor ?? new EditorState();
+            this.attachedImages = draft?.images ?? [];
+            this.pastedTexts = draft?.pastes ?? [];
+          }
+          sides.focused = thread.id;
+        }
         thread.folded = false;
-        this.tsp.scroll("main", "end");
       } else if (op.action === "open" || op.action === "hide") {
         thread.folded = op.action === "hide";
-        if (thread.folded && sides.focused === thread.id) sides.focused = undefined;
+        if (thread.folded && sides.focused === thread.id) this.leaveSide();
       } else if (op.action === "cancel") {
         sides.cancel(thread);
       } else if (op.action === "retry" || op.action === "reply") {
@@ -4600,13 +4691,19 @@ export class AgyOmpApp {
       } else if (last.status === "running") {
         this.showToast("warning", this.t("side.busy"));
       } else if (op.action === "copy" && last.answer) {
+        last.copied = true;
         this.tsp.copyToClipboard(last.answer);
         this.showToast("success", this.t("toast.copiedMessage"));
+      } else if (op.action === "inject") {
+        const text = sideInjectText(thread);
+        if (!text) return;
+        last.injected = true;
+        void this.submitPromptText(this.t("side.handoff", { tag: `btw #${thread.id}` }) + "\n" + text, [], undefined, "queue");
       } else if (op.action === "draft" || op.action === "main") {
         // Prefix untrusted output so it can never execute a local slash command.
         const text = this.t("side.handoff", { tag: `${kind} #${thread.id}` }) + "\n" +
           last.question + (last.answer ? `\n\n${last.answer}` : "");
-        sides.focused = undefined;
+        this.leaveSide();
         if (op.action === "draft") this.editor.setText(text);
         else void this.submitPromptText(text, [], undefined, "queue");
       }
@@ -4675,6 +4772,7 @@ export class AgyOmpApp {
           case "fleet.thread":
           case "fleet.open":
             fleet.seen.add(ref);
+            this.leaveSide();
             fleet.thread = ref;
             fleet.reveal++;
             break;
@@ -4724,6 +4822,7 @@ export class AgyOmpApp {
       state: {
         jobs: this.jobs, selected: id ?? this.jobs.list()[0]?.id,
         kv: this.tsp.hasKind("kv"), ansi: this.tsp.hasKind("ansi"), code: this.tsp.hasKind("code"),
+        icon: this.tsp.hasKind("icon"), menu: this.tsp.hasKind("menu"), table: this.tsp.hasKind("table"),
       },
     };
     this.syncFocus();
@@ -5159,6 +5258,15 @@ export class AgyOmpApp {
   private buildPickerPreview(state: ModalPickerState): TspNode[] | undefined {
     state.browser?.syncQuery();
     const selId = state.selectedId;
+    if (state.kind === "blocks" || state.kind === "links") {
+      const item = state.items.find(it => it.id === selId);
+      if (!item?.value) return;
+      const link = state.kind === "links";
+      return [{ id: "layer.copy.preview", k: "col", p: { role: "omp.picker.block.focused", gap: "sm" }, c: [{
+        id: "layer.copy.text", k: "text", p: { role: "omp.picker.block", wrap: "word",
+          spans: [{ t: item.value, ...(link ? { href: item.value } : {}) }] },
+      }] }];
+    }
     if (!selId) return undefined;
 
     if (
@@ -5199,9 +5307,18 @@ export class AgyOmpApp {
         {
           id: "layer.picker.pv.kv",
           k: "kv",
-          p: { key: "pv-kv", items: kvItems },
+          p: { key: "pv-kv", items: kvItems, ...(state.kind === "model" ? { role: "omp.model-browser.detail" } : {}) },
         },
       ];
+      if (state.kind === "model" && state.level && !isOrch) {
+        const level = state.level;
+        nodes.unshift({ id: "layer.models.track", k: "row", p: { role: "omp.track", gap: "sm", wrap: true },
+          c: level.steps.map((step, i) => ({ id: `layer.models.track.${i}`, k: "text", p: {
+            role: step.id === level.value ? "omp.track.active" : "omp.track.item", text: step.label ?? step.id,
+            tone: step.id === level.value ? "accent" : "muted", actions: { click: `model-level=${step.id}` },
+          } })),
+        });
+      }
       if (item.detail) {
         nodes.push({
           id: "layer.picker.pv.desc",
@@ -5285,8 +5402,10 @@ export class AgyOmpApp {
       const browser = state.browser;
       const sess = browser?.sessions.get(selId);
       if (!browser || !sess) return undefined;
+      const highlights = this.tsp.hasKind("el") && this.tsp.hasFeature("styles")
+        ? browser.previewHighlights(selId) : undefined;
       const kvItems: Array<{ k: string; v: string }> = [
-        ...browser.preview(selId),
+        ...(highlights?.length ? [] : browser.preview(selId)),
         { k: this.t("picker.pv.title"), v: sess.title || this.t("picker.sessions.untitled") },
         { k: this.t("picker.pv.sessionId"), v: sess.sessionId },
         ...(sess.cwd ? [{ k: this.t("picker.pv.workspace"), v: sess.cwd }] : []),
@@ -5298,6 +5417,7 @@ export class AgyOmpApp {
           : []),
       ];
       return [
+        ...(highlights ?? []),
         {
           id: "layer.sessions.pv.kv",
           k: "kv",
@@ -5621,7 +5741,7 @@ export class AgyOmpApp {
     const reviewInput = this.overlay.type === "git-app" ? this.overlay.state.review?.edit?.input
       : this.overlay.type === "plan-review" ? this.overlay.state.savePath : undefined;
     if (reviewInput && !this.pendingPermission) {
-      reviewInput.insert(text.replace(/[\r\n]+/g, " "));
+      reviewInput.insert(this.overlay.type === "git-app" ? text : text.replace(/[\r\n]+/g, " "));
       this.scheduleRender();
       return;
     }
@@ -5684,6 +5804,11 @@ export class AgyOmpApp {
       return;
     }
 
+    if (this.overlay.type === "none" && this.sideTurns?.history && !this.pendingPermission && !this.pendingSecretPaste) {
+      const arg = sideHistoryKey(this.sideTurns, key);
+      if (arg) this.handleSideCommand(this.sideTurns.history, arg);
+      return;
+    }
     if (this.overlay.type === "agents" && !this.pendingPermission && !this.pendingSecretPaste) {
       const selection = this.overlay.state;
       if (selection.editing && (key.ctrl || key.alt) && key.name === "v") {
@@ -5806,6 +5931,8 @@ export class AgyOmpApp {
         this.scheduleRender();
       } else if (key.name === "s" && !key.ctrl && !key.alt && !key.meta) {
         this.openConfigPicker();
+      } else if (!key.ctrl && !key.alt && !key.meta && Object.hasOwn(usageScroll, key.name)) {
+        this.tsp.scroll("layer.context", usageScroll[key.name]!);
       }
       return;
     }
@@ -6062,8 +6189,7 @@ export class AgyOmpApp {
       return;
     }
     if (key.name === "escape" && this.sideTurns && (this.sideTurns.history || this.sideTurns.focused) && !this.fleet.to) {
-      if (this.sideTurns.history) this.sideTurns.history = undefined;
-      else this.sideTurns.focused = undefined;
+      this.leaveSide();
       this.syncFocus();
       return;
     }
@@ -6670,7 +6796,13 @@ export class AgyOmpApp {
     this.syncFocus();
     this.scheduleRender();
 
-    if (kind === "model") {
+    if (kind === "blocks" || kind === "links") {
+      const block = state.items.find(it => it.id === itemId)?.value;
+      if (block) {
+        this.tsp.copyToClipboard(block);
+        this.showToast("success", this.t("toast.copiedMessage"));
+      }
+    } else if (kind === "model") {
       void this.selectModel(itemId).catch((e) =>
         this.addNotice("error", this.t("notice.switchModelFailed"), String(e)),
       );
@@ -6754,6 +6886,10 @@ export class AgyOmpApp {
   }
 
   private handleTspEvent(ev: TspEvent): void {
+    if ((ev.ev === "gone" && ev.ids?.includes(this.tsp.getSurfaceId())) || (ev.ev === "error" && ev.msg === `unknown surface ${ev.sf}`)) {
+      this.syncFocus();
+      return;
+    }
     const bridgedLocale = extractHostLocaleFromTspEvent(ev);
     if (bridgedLocale) {
       this.applyRuntimeHostLocale(bridgedLocale, true);
@@ -6853,6 +6989,17 @@ export class AgyOmpApp {
       return;
     }
 
+    if (ev.ev === "action" && ev.act?.startsWith("model-level=") && this.overlay.type === "picker" && this.overlay.state.kind === "model") {
+      const level = this.overlay.state.level;
+      const value = ev.act.slice("model-level=".length);
+      if (level?.steps.some(step => step.id === value)) {
+        level.value = value;
+        void this.selectEffort(value).catch(e => this.addNotice("error", this.t("notice.effortSwitchFailed"), String(e)));
+        this.scheduleRender();
+      }
+      return;
+    }
+
     // 3. Caret completion list / OMP scope-bar pointer events
     if (ev.id === COMPLETE_LIST_ID || ev.id === "layer.complete") {
       const comp = this.getActiveCompletion();
@@ -6937,6 +7084,15 @@ export class AgyOmpApp {
     }
 
     // 4. Modal picker pointer events
+    if (this.overlay.type === "picker" && this.overlay.state.browser?.inGraph && !this.overlay.state.confirm) {
+      const state = this.overlay.state;
+      const result = state.browser!.graphEvent(ev);
+      if (result) {
+        if (result === "resume" && state.selectedId) this.activateModalPickerItem(state, state.selectedId);
+        else this.scheduleRender();
+        return;
+      }
+    }
     if (this.overlay.type === "picker" && ev.id === pickerNodeId(this.overlay.state.kind)) {
       const state = this.overlay.state;
       if (state.browser) {
@@ -6949,7 +7105,7 @@ export class AgyOmpApp {
           return;
         }
         if ((ev.ev === "select" || ev.ev === "activate") && (!ev.item || !browser.select(ev.item))) return;
-        if (ev.ev === "action" && ev.act === "family") {
+        if (!state.confirm && ev.ev === "action" && (ev.act === "family" || (browser.inGraph && ev.act === "escape"))) {
           browser.toggleGraph();
           this.scheduleRender();
           return;
@@ -7232,14 +7388,31 @@ export class AgyOmpApp {
       return;
     }
 
+    if (this.overlay.type === "none" && this.sideTurns?.history && !this.pendingPermission && !this.pendingSecretPaste &&
+        ev.id === "main.side.history.records" && (ev.ev === "select" || ev.ev === "activate") && ev.item) {
+      if (this.sideTurns.pick(Number(ev.item)) && ev.ev === "activate") {
+        this.handleSideCommand(this.sideTurns.history, `focus ${ev.item}`);
+      }
+      return;
+    }
+
     // 6. Generic button / chip / message actions
     if (ev.ev === "action") {
       if (ev.act?.startsWith("btw.") || ev.act?.startsWith("tan.")) {
         const side = sideAction(ev.act, ev.value);
         if (side && !this.pendingPermission && !this.pendingSecretPaste && this.overlay.type === "none" &&
           this.sideTurns?.threads.get(side.id)?.kind === side.kind &&
-          (side.arg !== "exit" || this.sideTurns.focused === side.id)) {
+          (side.arg !== "exit" || this.sideTurns.focused === side.id || this.sideTurns.history === side.kind)) {
           this.handleSideCommand(side.kind, side.arg);
+        }
+        return;
+      }
+      if (ev.act?.startsWith("job.output=") && ev.id) {
+        const id = ev.id.match(/^main\.tool:(.+)\.tiles\./)?.[1];
+        const tool = id && this.toolsByCallId.get(id);
+        if (tool) {
+          toggleJobOutput(tool, ev.act.slice(11));
+          this.scheduleRender();
         }
         return;
       }
@@ -7247,6 +7420,10 @@ export class AgyOmpApp {
         const id = ev.id?.match(/^main\.tool:(.+)\.run\.input$/)?.[1];
         const tool = id && this.toolsByCallId.get(id);
         if (tool && applyShellAction(tool, ev.value)) this.scheduleRender();
+        return;
+      }
+      if (ev.act?.startsWith("pick-block=") && this.overlay.type === "none" && !this.pendingPermission && !this.pendingSecretPaste) {
+        this.openReplyPicker("blocks", ev.act.slice("pick-block=".length));
         return;
       }
       if (ev.act === "restart-request") {
@@ -7423,6 +7600,15 @@ export class AgyOmpApp {
         return;
       }
 
+      if (ev.act?.startsWith("review-answer=") && this.overlay.type === "none" && !this.pendingPermission && !this.pendingSecretPaste) {
+        const id = ev.act.slice("review-answer=".length);
+        const item = this.items.find(it => it.id === id);
+        if (item?.kind === "reply" && !item.live && item.text) {
+          this.overlay = { type: "git-app", state: createTextReview(item.text, this.t("transcript.review")) };
+          this.syncFocus();
+        }
+        return;
+      }
       if (ev.act?.startsWith("copy-answer=") || ev.act?.startsWith("copy-turn=")) {
         this.copyReply(ev.act.slice(ev.act.indexOf("=") + 1), ev.act.startsWith("copy-turn="));
         return;
@@ -7549,6 +7735,10 @@ export class AgyOmpApp {
   }
 
   private handleSessionInfoKey(data: SessionInfoData, key: KeyEvent): void {
+    if (!key.ctrl && !key.alt && !key.meta && Object.hasOwn(usageScroll, key.name)) {
+      this.tsp.scroll("layer.sessionInfo", usageScroll[key.name]!);
+      return;
+    }
     if (key.name === "escape") {
       this.overlay = { type: "none" };
       this.syncFocus();
@@ -8121,6 +8311,7 @@ export class AgyOmpApp {
         return;
       }
       const draft = gitReviewKey(state, key, this.opts.cwd, this.getLocale());
+      if (state.review.textSource && !state.review.active) this.overlay = { type: "none" };
       if (draft) this.appendReviewDraft(draft);
       else this.syncFocus();
       return;
@@ -8214,36 +8405,12 @@ export class AgyOmpApp {
       return;
     }
 
-    if (key.name === "tab") {
-      state.editingField = "summary";
-      state.focusArea = "summary";
+    const sidebar = gitSidebarKey(state, key);
+    if (sidebar) {
+      if (sidebar !== true) this.handleGitAppEvent(state, sidebar);
       this.syncFocus();
-      this.scheduleRender();
       return;
     }
-
-    const files = orderedGitFiles(state.snapshot);
-    if ((key.name === "up" || key.name === "down" || key.text === "j" || key.text === "k") && files.length > 0) {
-      const curIdx = Math.max(
-        0,
-        files.findIndex((f) => buildGitFileKey(f.area, f.path) === state.selectedKey),
-      );
-      const delta = key.name === "down" || key.text === "j" ? 1 : -1;
-      const next = files[(curIdx + delta + files.length) % files.length]!;
-      state.selectedKey = buildGitFileKey(next.area, next.path);
-      state.currentDiff = state.snapshot.isRepo
-        ? getGitFileDiff(state.snapshot.root, next, {
-            cwd: this.opts.cwd,
-            ignoreWhitespace: state.ignoreWhitespace,
-            includeFileContent: state.viewMode === "file",
-          })
-        : null;
-      state.hunkCursor = 0;
-      state.confirmDiscardKey = null;
-      this.scheduleRender();
-      return;
-    }
-
     if (key.text === "[" || key.text === "]") {
       const hunks = state.currentDiff?.hunks.length ?? 0;
       if (hunks > 0) {
@@ -8272,7 +8439,7 @@ export class AgyOmpApp {
 
     if (key.text === " " || key.text === "s") {
       const sel = findSelectedGitFile(state);
-      if (sel && state.snapshot.isRepo) {
+      if (sel && sel.area !== "head" && state.snapshot.isRepo) {
         const res = sel.area === "staged" ? unstageFile(state.snapshot.root, sel) : stageFile(state.snapshot.root, sel);
         state.statusMessage = res.ok ? undefined : res.stderr.trim();
         this.refreshGitAppState(state, true);
@@ -8304,6 +8471,7 @@ export class AgyOmpApp {
     if (state.review?.active) {
       if (this.pendingPermission || this.pendingSecretPaste) return true;
       const draft = gitReviewEvent(state, ev, this.opts.cwd, this.getLocale());
+      if (state.review.textSource && !state.review.active) this.overlay = { type: "none" };
       if (draft) this.appendReviewDraft(draft);
       else this.syncFocus();
       return true;
@@ -8372,6 +8540,7 @@ export class AgyOmpApp {
 
       if (ev.ev === "select") {
         state.selectedKey = ev.item;
+        state.focusArea = "sidebar";
         state.editingField = null;
         state.confirmDiscardKey = null;
         const sel = findSelectedGitFile(state);
@@ -8462,11 +8631,17 @@ export class AgyOmpApp {
       return true;
     }
     if (act === "git-fold-staged") {
+      state.focusArea = "staged";
+      state.editingField = null;
+      this.syncFocus();
       state.foldedSections.staged = !state.foldedSections.staged;
       this.scheduleRender();
       return true;
     }
     if (act === "git-fold-unstaged") {
+      state.focusArea = "unstaged";
+      state.editingField = null;
+      this.syncFocus();
       state.foldedSections.unstaged = !state.foldedSections.unstaged;
       this.scheduleRender();
       return true;
@@ -8553,6 +8728,11 @@ export class AgyOmpApp {
       return true;
     }
     if (act === "git-commit" && state.snapshot.isRepo) {
+      if (!state.amend && !state.summary.trim()) {
+        state.focusArea = state.editingField = "summary";
+        this.syncFocus();
+        return true;
+      }
       if (state.snapshot.staged.length === 0 && state.snapshot.unstaged.length > 0) {
         const stageRes = stageAll(root);
         if (!stageRes.ok) {
@@ -8784,6 +8964,11 @@ export class AgyOmpApp {
       } finally {
         this.renderScheduled = false;
       }
+      const switched = this.tsp.coverInline?.(regions.reader);
+      if (switched) this.focusSyncRequested = true;
+      const browser = this.overlay.type === "picker" ? this.overlay.state.browser : undefined;
+      const graph = browser && this.tsp.hasKind("el") && this.tsp.hasFeature("styles");
+      if (graph) this.tsp.sendStylesheet("omp-session-graph", SESSION_GRAPH_CSS);
       const desiredFocus = this.getDesiredFocusTarget();
       const extraOps: TspOp[] | undefined =
         this.focusSyncRequested || desiredFocus !== this.desiredFocusSynced
@@ -8791,7 +8976,9 @@ export class AgyOmpApp {
           : undefined;
       this.focusSyncRequested = false;
       this.desiredFocusSynced = desiredFocus;
-      this.tsp.render(regions, extraOps, this.computeSettleableMainIds(regions.main));
+      const reveal = graph && browser.takeGraphReveal();
+      const ops = reveal ? [...(extraOps ?? []), ["reveal", reveal, "nearest"] as TspOp] : extraOps;
+      this.tsp.render(regions, ops, regions.reader ? undefined : this.computeSettleableMainIds(regions.main));
     });
   }
 
@@ -8879,7 +9066,13 @@ export class AgyOmpApp {
     this.fleet.canTape = !!subagents?.length && this.tsp.hasFeature("tray");
     this.fleet.canAddress = !this.busy && !this.connecting && !this.connectionError &&
       !!caps?.loadSession && !!caps.sessionCapabilities?.close;
+    const sideReader = this.sideTurns?.history || this.sideTurns?.focused;
+    const reading = !sideReader && this.tsp.hasFeature("inline") && this.fleet.thread &&
+      subagents?.find(agent => agent.id === this.fleet.thread);
+    // Never hide an inline approval in the parked document.
+    const reader = !this.pendingPermission && ((sideReader && this.tsp.hasFeature("inline")) || reading);
     const main = buildMainRegion({
+      reader: reader ? (reading ? agentConversation(reading, locale, this.tsp.hasKind("md"), now) : []) : undefined,
       agentName: this.agentName,
       agentVersion: this.agentVersion,
       appVersion: AGY_OMP_VERSION,
@@ -8904,6 +9097,8 @@ export class AgyOmpApp {
       supportsImageKind: this.tsp.hasKind("image"),
       supportsMediaKind: this.tspHelloReceived && this.tsp.hasKind("media"),
       supportsShellKind: this.tspHelloReceived && this.tsp.hasKind("shell"),
+      supportsAnsiKind: this.tsp.hasKind("ansi"),
+      supportsCodeKind: this.tsp.hasKind("code"),
       supportsMdKind: this.tsp.hasKind("md"),
       supportsSectionKind: this.tsp.hasKind("section"),
       supportsAgentKind: this.tsp.hasKind("agent"),
@@ -8919,7 +9114,10 @@ export class AgyOmpApp {
     });
 
     const dock = buildDockRegion({
-      side: this.sideTurns?.threads.size ? appendSideTurns(main, this.sideTurns, {
+      side: this.sideTurns?.threads.size && !reading && !this.pendingPermission ? appendSideTurns(main, this.sideTurns, {
+        supportsListKind: this.tsp.hasKind("list") && this.tsp.hasKind("item"),
+        supportsIconKind: this.tsp.hasKind("icon"), supportsSpinnerKind: this.tsp.hasKind("spinner"),
+        supportsCardKind: this.tsp.hasKind("card"),
         locale, now, supportsButtonKind, supportsMdKind: this.tsp.hasKind("md"),
         supportsElapsed: this.tsp.hasKind("elapsed"),
       }) : undefined,
@@ -8990,6 +9188,17 @@ export class AgyOmpApp {
         : null;
 
     const layer = buildLayerRegion({
+      columns: this.tsp.getCols?.() ?? process.stdout.columns,
+      rows: process.stdout.rows,
+      supportsAside: this.tsp.hasFeature("aside"),
+      supportsEl: this.tsp.hasKind("el"),
+      supportsStyles: this.tsp.hasFeature("styles"),
+      supportsTableKind: this.tsp.hasKind("table"),
+      supportsImageKind: this.tsp.hasKind("image"),
+      supportsIconKind: this.tsp.hasKind("icon"),
+      supportsCodeKind: this.tsp.hasKind("code"),
+      supportsKvKind: this.tsp.hasKind("kv"),
+      sendBlob: (mime, data) => this.tsp.sendBlob(mime, data),
       overlay: this.overlay,
       subagents,
       fleet: this.fleet,
@@ -9008,7 +9217,7 @@ export class AgyOmpApp {
       locale,
     });
 
-    return { main, dock, layer };
+    return { main, dock, layer, reader: !!reader };
   }
 }
 

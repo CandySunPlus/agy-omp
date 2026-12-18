@@ -107,6 +107,13 @@ test("older hosts receive the directive body, not unsupported markers", () => {
   }
 });
 
+test("incomplete directives never turn unfinished lists or nested cards into panels", () => {
+  for (const source of [":::stats\n- 1", ":::steps\n- [", "::::cards\n:::card Title\nBody\n:::"]) {
+    expect(render(source)).toBeUndefined();
+    expect(render(`${source}\n::::`)).toBeDefined();
+  }
+});
+
 test("native Markdown handles callouts, folds, columns, tabs and ordinary code examples", () => {
   for (const name of ["warning", "details", "columns", "tabs"]) {
     expect(render(`:::${name}\nBody\n:::`)).toBeUndefined();

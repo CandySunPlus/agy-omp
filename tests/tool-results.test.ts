@@ -34,7 +34,7 @@ test("grouped search previews link interleaved hits to their actual file and lin
   expect(node.c?.[1]?.p?.spans).toContainEqual({ t: "2", href: "/project/src/b.ts#L2" });
   const files = render("find_by_name", { rawInput: { Pattern: "*.ts" }, rawOutput: ["src/a.ts", "src/b.ts"] });
   expect(files.p?.target).toBe("*.ts");
-  expect(files.c?.[0]?.p?.spans).toContainEqual({ t: "b.ts", href: "/project/src/b.ts" });
+  expect(files.c?.[0]?.c?.[0]?.p?.spans).toContainEqual({ t: "b.ts", href: "/project/src/b.ts" });
   const failed = render("grep", { status: "failed", rawOutput: "a.ts:7:permission denied" });
   expect(failed.c?.[0]?.p?.text).toBe("a.ts:7:permission denied");
 });

@@ -7,7 +7,7 @@ import type { EditorState } from "../src/editor/state.ts";
 import { getGitFileDiff, getGitSnapshot, runGitCli } from "../src/git/client.ts";
 import type { KeyEvent, TspEvent, TspNode } from "../src/tsp/types.ts";
 import { buildGitAppOverlay, createInitialGitAppState, type GitAppState } from "../src/ui/git-app.ts";
-import { REVIEW_INPUT } from "../src/ui/git-review.ts";
+import { createTextReview, gitReviewEvent, gitReviewKey, openGitReview, REVIEW_INPUT } from "../src/ui/git-review.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -40,6 +40,9 @@ test("Git media follows rename on HEAD, index and disk, then deletion; native li
   const added = getGitFileDiff(root, getGitSnapshot(root).unstaged[0]!);
   expect(added.media?.before).toBeUndefined();
   expect(added.media?.after).toMatchObject({ path: old, bytes: svg.length });
+  const comparison = buildGitAppOverlay(createInitialGitAppState(getGitSnapshot(root), added), { supportsMediaKind: true });
+  expect(JSON.stringify(comparison)).toContain("Did not exist");
+  expect(media(comparison)).toHaveLength(1);
   git("add", "old.svg");
   git("commit", "-qm", "initial");
   renameSync(old, next);
@@ -82,6 +85,58 @@ test("a nested working directory rejects sibling files, linked files and linked 
     expect(diff.media).toBeUndefined();
     expect(diff.fileContent).toBeUndefined();
   }
+});
+
+test("text review edits the chosen note, restores deleted notes, and only quotes selected text", () => {
+  const state = createTextReview("private context\r\nselected line\r\n", "Message");
+  const key = (name: string, text?: string) => gitReviewKey(state, { name, text, ctrl: false, alt: false, shift: false, meta: false }, "", "en");
+  const event = (ev: TspEvent) => gitReviewEvent(state, ev, "", "en");
+  const view = buildGitAppOverlay(state, { rows: 14 });
+  expect(view.p?.role).toBe("omp.overlay.annotateText");
+  expect(JSON.stringify(view)).not.toContain("omp.review.files");
+  key("down"); key("a");
+  event({ ev: "edit", id: REVIEW_INPUT, text: "first\nsecond", from: 0, to: 0, len: 0, cursor: 12 });
+  key("enter");
+  key("A"); key("paste", "whole message"); key("enter");
+  key("e");
+  expect(state.review?.chooser?.entries.map(n => n.body)).toEqual(["first\nsecond", "whole message"]);
+  event({ ev: "action", act: "review-delete" });
+  expect(state.review?.notes).toHaveLength(2);
+  event({ ev: "activate", id: "layer.git.review.chooser", item: "layer.git.review.chooser.0" });
+  key("paste", "!"); key("enter");
+  expect(state.review?.notes[0]?.body).toBe("first\nsecond!");
+  key("l"); key("delete"); key("u");
+  expect(state.review?.notes[0]?.body).toBe("first\nsecond!");
+  key("down"); key("space");
+  const draft = key("p");
+  expect(draft).toContain("> selected line");
+  expect(draft).toContain("Message:2 — first\nsecond!");
+  expect(draft).not.toContain("private context");
+  expect(draft).not.toContain("whole message");
+  key("escape");
+  expect(state.review?.cursor).toBe(1);
+  key("escape");
+  expect(state.review?.active).toBe(false);
+});
+
+test("review totals and renamed file status remain visible with a whole-file note and no hunks", () => {
+  const { root, git } = repository();
+  writeFileSync(join(root, "before"), "line\n");
+  git("add", "before");
+  git("commit", "-qm", "base");
+  git("mv", "before", "after");
+  const snapshot = getGitSnapshot(root);
+  const state = createInitialGitAppState(snapshot, getGitFileDiff(root, snapshot.staged[0]!));
+  openGitReview(state);
+  const event = (ev: TspEvent) => gitReviewEvent(state, ev, root, "en");
+  event({ ev: "action", act: "review-file" });
+  event({ ev: "edit", id: REVIEW_INPUT, text: "check name", from: 0, to: 0, len: 0, cursor: 10 });
+  event({ ev: "action", act: "review-save" });
+  const rendered = JSON.stringify(buildGitAppOverlay(state));
+  expect(rendered).toContain("Renamed from before");
+  expect(rendered).toContain("1 file");
+  expect(rendered).toContain("1 note");
+  expect(rendered).toContain("check name");
 });
 
 test("review isolates staging, anchors old/new lines, navigates files and only appends checked feedback to the draft", async () => {

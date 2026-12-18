@@ -32,6 +32,16 @@ function messages(items: TranscriptItem[] = []) {
   return { app, copied, render };
 }
 
+test("copy pickers preserve code, ignore code-like links, and do not send to the agent", async () => {
+  const { app, copied } = messages([{ kind: "reply", id: "answer", at: 4, live: false,
+    text: "```js\n  run('https://hidden.invalid')\n```\n\n[Documentation](https://example.org/docs)" }]);
+  app.handleTspEvent({ ev: "action", act: "pick-block=answer" });
+  app.handleTspEvent({ ev: "activate", id: "layer.blocks", item: "0" });
+  await app.tryRunBuiltinCommand("copy", "links");
+  app.handleTspEvent({ ev: "activate", id: "layer.links", item: "0" });
+  expect(copied).toEqual(["  run('https://hidden.invalid')", "https://example.org/docs"]);
+});
+
 test("sent prompt keeps a recoverable paste and an image, without losing the current draft", () => {
   const paste = { n: 7, token: "[Paste #7, +2 lines]", content: "one\ntwo", lineCount: 2, charCount: 7 };
   const image: AttachedImage = {

@@ -123,6 +123,45 @@ describe("TSP Client blobs, scroll, and settle parity", () => {
     });
   }
 
+  test("a parked transcript survives a child view, late eviction and stale actions", () => {
+    const { client, frames, internal } = setupMockClient();
+    internal.handleStdin('\x1b_tsp;r;{"r":"hello","v":1,"features":["inline","settle"],"kinds":["col","text"]}\x1b\\');
+    const root = { id: "main", k: "col", c: [
+      { id: "main.a", k: "text", p: { text: "older" } }, { id: "main.b", k: "text", p: { text: "preserved" } },
+    ] };
+    client.render({ main: root }, [], new Set(["main.a", "main.b"]));
+    expect(client.coverInline(true)).toBe(true);
+    const cover = client.getSurfaceId();
+    client.render({ main: { id: "main", k: "col", c: [{ id: "child", k: "text", p: { text: "side" } }] } });
+    expect(frames.at(-2)).toContain('"mode":"screen"');
+    expect(frames.at(-2)).toContain('"inline":true');
+    expect(frames.join("")).not.toContain('tsp;x;');
+    internal.handleStdin('\x1b_tsp;e;{"ev":"gone","sf":"acp","ids":["main.a"]}\x1b\\');
+    client.coverInline(false);
+    expect(frames.at(-1)).toContain(`tsp;x;{"id":"${cover}","keep":false}`);
+    const n = frames.length;
+    client.render({ main: root });
+    expect(frames.length).toBe(n);
+    client.render({ main: { ...root, c: [...root.c, { id: "main.c", k: "text", p: { text: "new" } }] } });
+    expect(frames.at(-1)).toContain('"sf":"acp","s":2');
+    expect(frames.at(-1)).toContain('"main.c"');
+    expect(frames.at(-1)).not.toMatch(/older|preserved/);
+    client.close();
+  });
+
+  test("a terminal without inline uses the active document; losing it triggers a fresh description", () => {
+    const { client, frames, internal } = setupMockClient();
+    internal.handleStdin('\x1b_tsp;r;{"r":"hello","v":1,"features":[]}\x1b\\');
+    const regions = { main: { id: "main", k: "col", c: [{ id: "a", k: "text", p: { text: "first" } }] } };
+    client.render(regions);
+    expect(client.coverInline(true)).toBe(false);
+    internal.handleStdin('\x1b_tsp;e;{"ev":"gone","sf":"acp","ids":["acp"]}\x1b\\');
+    client.render(regions);
+    expect(frames.at(-2)).toContain('tsp;o;{"id":"acp","mode":"inline"');
+    expect(frames.at(-1)).toContain('"first"');
+    client.close();
+  });
+
   test("deduplicates blobs via q/r blobs and falls back to upload on timeout", async () => {
     const { client, frames, internal } = setupMockClient();
     internal.handleStdin(
@@ -243,7 +282,7 @@ describe("TspClient hello features and ack recovery", () => {
     return { verb, payload: JSON.parse(body) as Record<string, unknown> };
   }
 
-  test("hello query advertises only program features edit/undo/send without blobs", () => {
+  test.each([true, false])("on resume, keep main only if both handshakes allow adoption (%s)", (supported) => {
     const writes: string[] = [];
     const client = new TspClient("acp", {
       onKey: () => {},
@@ -281,6 +320,27 @@ describe("TspClient hello features and ack recovery", () => {
       const decoded = writes.map(decodeApc).filter((d): d is NonNullable<typeof d> => d !== null);
       const helloMsg = decoded.find((d) => d.verb === "q" && d.payload.q === "hello");
       expect(helloMsg?.payload.features).toEqual(["edit", "undo", "send"]);
+      const input = (client as unknown as { handleStdin(raw: string): void });
+      const hello = (adopt: boolean) => input.handleStdin(`\x1b_tsp;r;{"r":"hello","v":1,"features":${adopt ? '["adopt"]' : '[]'}}\x1b\\`);
+      hello(true);
+      const view = { main: { id: "main", k: "col", c: [{ id: "p", k: "text", p: { text: "persist" } }] },
+        dock: { id: "dock", k: "col" } };
+      client.render(view);
+      client.suspend();
+      expect(writes.join("")).toContain('tsp;x;{"id":"acp","keep":true}');
+      writes.length = 0;
+      client.resume();
+      hello(supported);
+      client.render(view);
+      expect(writes.join("").includes('"adopt":true')).toBe(supported);
+      expect(writes.at(-1)).toContain('"dock"');
+      expect(writes.at(-1)!.includes('"persist"')).toBe(!supported);
+      if (supported) {
+        input.handleStdin('\x1b_tsp;e;{"ev":"error","sf":"acp","msg":"unknown surface acp"}\x1b\\');
+        client.render(view);
+        expect(writes.at(-2)).not.toContain('"adopt"');
+        expect(writes.at(-1)).toContain('"persist"');
+      }
     } finally {
       client.close();
       if (origTernTsp === undefined) delete process.env.TERN_TSP;

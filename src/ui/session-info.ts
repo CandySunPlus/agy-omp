@@ -1,7 +1,7 @@
 import { type Locale, t } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
 import { buildActionButton, formatCompact, wrapButtonsGroup } from "./composer.ts";
-import { contextFacts, type SessionUsage } from "./usage-dashboard.ts";
+import { contextFacts, contextWindow, type SessionUsage, tokenRows } from "./usage-dashboard.ts";
 import type { AcpUsageUpdate } from "../acp/types.ts";
 
 export const SESSION_INFO_OVERLAY_ID = "layer.sessionInfo";
@@ -73,12 +73,8 @@ export function formatSessionInfoSummary(data: SessionInfoData): string {
   if (data.mcpSummary) {
     lines.push(`MCP: ${data.mcpSummary}`);
   }
-  if (data.usage && data.usage.size > 0) {
-    const pct = Math.round((Math.max(0, data.usage.used) / data.usage.size) * 100);
-    lines.push(
-      `Context: ${formatCompact(Math.max(0, data.usage.used))} / ${formatCompact(data.usage.size)} (${pct}%)`,
-    );
-  }
+  const window = contextWindow(data.usage, data.locale ?? "en");
+  if (window) lines.push(`Context: ${formatCompact(window.used)} / ${formatCompact(window.size)} (${window.pct}%)`);
   for (const { k, v } of contextFacts(data.usage, data.session, data.locale ?? "en")) {
     lines.push(`${k}: ${v}`);
   }
@@ -125,7 +121,7 @@ function buildIdentityField(opts: {
           {
             id: `${base}.copy.ic`,
             k: "icon",
-            p: { key: "ic", role: "omp.info.copy.ic", name: "copy" },
+            p: { key: "ic", role: "omp.info.copy.ic", name: "copy", aria: opts.copyTitle },
           },
         ],
       }
@@ -137,21 +133,12 @@ function buildIdentityField(opts: {
     p: { key: opts.key, role: "omp.info.field", align: "center", gap: "md" },
     c: [
       {
-        id: `${base}.labelWrap`,
-        k: "col",
-        p: { key: "label", shrink: 0, min: { w: "10ch" } },
-        c: [
-          {
-            id: `${base}.label`,
-            k: "text",
-            p: {
-              key: "t",
-              shrink: 0,
-              wrap: "none",
-              spans: [{ s: "muted", t: opts.label }],
-            },
-          },
-        ],
+        id: `${base}.label`,
+        k: "text",
+        p: {
+          key: "label", role: "omp.info.label", shrink: 0, min: { w: "10ch" }, wrap: "none",
+          spans: [{ s: "muted", t: opts.label }],
+        },
       },
       rightNode,
     ],
@@ -164,10 +151,7 @@ function buildIdentityField(opts: {
  */
 export function buildSessionInfoOverlay(data: SessionInfoData): TspNode {
   const locale = data.locale ?? "en";
-  const used = data.usage ? Math.max(0, data.usage.used) : 0;
-  const size = data.usage ? Math.max(0, data.usage.size) : 0;
-  const ratio = size > 0 ? Math.min(1, used / size) : 0;
-  const pct = size > 0 ? Math.min(100, Math.round(ratio * 100)) : 0;
+  const window = contextWindow(data.usage, locale);
 
   const bodyChildren: TspNode[] = [
     {
@@ -230,11 +214,11 @@ export function buildSessionInfoOverlay(data: SessionInfoData): TspNode {
             shrink: 0,
             wrap: "none",
             spans:
-              size > 0
+              window
                 ? [
-                    { s: "mono muted", t: `${formatCompact(used)} / ${formatCompact(size)}` },
+                    { s: "mono muted", t: `${formatCompact(window.used)} / ${formatCompact(window.size)}` },
                     { t: "  " },
-                    { s: "mono strong", t: `${pct}%` },
+                    { s: "mono strong", t: `${window.pct}%` },
                   ]
                 : [{ s: "muted", t: t(locale, "common.na") }],
           },
@@ -243,7 +227,7 @@ export function buildSessionInfoOverlay(data: SessionInfoData): TspNode {
     },
   ];
 
-  if (size > 0) {
+  if (window) {
     contextChildren.push({
       id: `${SESSION_INFO_OVERLAY_ID}.context.meter`,
       k: "meter",
@@ -251,9 +235,9 @@ export function buildSessionInfoOverlay(data: SessionInfoData): TspNode {
         key: "meter",
         style: "bar",
         size: "md",
-        value: ratio,
+        value: window.ratio,
         thresholds: { warn: 0.7, bad: 0.9 },
-        title: `${used.toLocaleString("en-US")} / ${size.toLocaleString("en-US")} tokens`,
+        title: window.title,
       },
     });
   } else if (data.supportsProgressKind) {
@@ -268,19 +252,19 @@ export function buildSessionInfoOverlay(data: SessionInfoData): TspNode {
     });
   }
 
-  const facts = contextFacts(data.usage, data.session, locale);
+  const facts = contextFacts(data.usage, undefined, locale);
   if (facts.length) {
     contextChildren.push({
       id: `${SESSION_INFO_OVERLAY_ID}.context.facts`,
       k: "kv",
-      p: { key: "facts", items: facts },
+      p: { key: "facts", role: "omp.info.kv", layout: "grid", items: facts },
     });
   }
 
   bodyChildren.push({
     id: `${SESSION_INFO_OVERLAY_ID}.context`,
     k: "col",
-    p: { key: "context", role: "omp.info.context", gap: "xs" },
+    p: { key: "context", role: "omp.info.context", gap: "xs", ...(window ? { title: window.title } : {}) },
     c: contextChildren,
   });
 
@@ -298,50 +282,51 @@ export function buildSessionInfoOverlay(data: SessionInfoData): TspNode {
     kvPair(t(locale, "sessionInfo.stat.logs"), [{ s: "mono", t: String(data.logCount) }]),
   ];
 
+  const columns: TspNode[] = [];
+  const heights: [number, number] = [0, 0];
+  const groups = [
+    { key: "conv", head: t(locale, "sessionInfo.group.conversation"), items: conversationItems },
+    { key: "act", head: t(locale, "sessionInfo.group.activity"), items: activityItems },
+  ];
+  const session = data.session;
+  if (session?.turns.length) {
+    const usageGroups = [
+      { key: "tokens", head: t(locale, "usage.session", { count: session.totals.turns }), usage: session.totals },
+      { key: "latest", head: t(locale, "usage.latest"), usage: session.turns.at(-1)?.usage },
+    ];
+    for (const group of usageGroups) {
+      const rows = group.usage ? tokenRows(group.usage, locale) : [];
+      groups.push({
+        key: group.key, head: group.head,
+        items: rows.length
+          ? rows.map(row => kvPair(row.k, [{ s: "mono", t: row.v }]))
+          : [kvPair(t(locale, "usage.localTokens"), t(locale, "usage.unreported"))],
+      });
+    }
+  }
+  for (const { key, head, items } of groups) {
+    const index = !heights[0] || heights[0] < heights[1] ? 0 : 1;
+    const id = `${SESSION_INFO_OVERLAY_ID}.stats.c${index}`;
+    const column: TspNode = columns[index] ??= {
+      id, k: "col", p: { key: `c${index}`, role: "omp.info.column", grow: 1, gap: "md" }, c: [],
+    };
+    heights[index] += items.length + 2;
+    const total = items.length > 1 && items.at(-1)?.k === t(locale, "usage.total") ? items.pop() : undefined;
+    const prefix = column.c!.length ? `${id}.${key}` : id;
+    column.c!.push({
+      id: `${prefix}.group`, k: "section", p: { key, role: "omp.info.group", head },
+      c: [
+        { id: `${prefix}.kv`, k: "kv", p: { key: "nums", role: "omp.info.nums", layout: "grid", items } },
+        ...(total ? [{ id: `${prefix}.total`, k: "kv", p: {
+          key: "total", role: "omp.info.total", layout: "grid", items: [total],
+        } }] : []),
+      ],
+    });
+  }
   bodyChildren.push({
-    id: `${SESSION_INFO_OVERLAY_ID}.stats`,
-    k: "row",
+    id: `${SESSION_INFO_OVERLAY_ID}.stats`, k: "row",
     p: { key: "stats", role: "omp.info.stats", align: "start", gap: "lg", wrap: true },
-    c: [
-      {
-        id: `${SESSION_INFO_OVERLAY_ID}.stats.c0`,
-        k: "col",
-        p: { key: "c0", role: "omp.info.column", grow: 1 },
-        c: [
-          {
-            id: `${SESSION_INFO_OVERLAY_ID}.stats.c0.group`,
-            k: "section",
-            p: { key: "conv", role: "omp.info.group", head: t(locale, "sessionInfo.group.conversation") },
-            c: [
-              {
-                id: `${SESSION_INFO_OVERLAY_ID}.stats.c0.kv`,
-                k: "kv",
-                p: { key: "nums", role: "omp.info.nums", layout: "grid", items: conversationItems },
-              },
-            ],
-          },
-        ],
-      },
-      {
-        id: `${SESSION_INFO_OVERLAY_ID}.stats.c1`,
-        k: "col",
-        p: { key: "c1", role: "omp.info.column", grow: 1 },
-        c: [
-          {
-            id: `${SESSION_INFO_OVERLAY_ID}.stats.c1.group`,
-            k: "section",
-            p: { key: "act", role: "omp.info.group", head: t(locale, "sessionInfo.group.activity") },
-            c: [
-              {
-                id: `${SESSION_INFO_OVERLAY_ID}.stats.c1.kv`,
-                k: "kv",
-                p: { key: "nums", role: "omp.info.nums", layout: "grid", items: activityItems },
-              },
-            ],
-          },
-        ],
-      },
-    ],
+    c: columns,
   });
 
   const ternDesc = data.ternTerm
@@ -396,6 +381,7 @@ export function buildSessionInfoOverlay(data: SessionInfoData): TspNode {
       key: "copy",
       label: t(locale, "sessionInfo.btn.copySummary"),
       act: "session-copy-summary",
+      keys: ["c"],
       icon: "copy",
       variant: "default",
       title: t(locale, "sessionInfo.btn.copySummaryTitle"),
@@ -406,6 +392,7 @@ export function buildSessionInfoOverlay(data: SessionInfoData): TspNode {
       key: "context",
       label: t(locale, "sessionInfo.btn.context"),
       act: "session-open-context",
+      keys: ["x"],
       icon: "chart",
       variant: "default",
       supportsButtonKind: data.supportsButtonKind,
@@ -415,6 +402,7 @@ export function buildSessionInfoOverlay(data: SessionInfoData): TspNode {
       key: "logs",
       label: t(locale, "sessionInfo.btn.logs"),
       act: "session-open-logs",
+      keys: ["l"],
       icon: "terminal",
       variant: "default",
       supportsButtonKind: data.supportsButtonKind,
@@ -450,7 +438,7 @@ export function buildSessionInfoOverlay(data: SessionInfoData): TspNode {
       {
         id: `${SESSION_INFO_OVERLAY_ID}.body`,
         k: "col",
-        p: { key: "body", gap: "sm" },
+        p: { key: "body", role: "omp.info", gap: "md" },
         c: bodyChildren,
       },
       {

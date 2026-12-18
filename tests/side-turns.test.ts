@@ -5,7 +5,7 @@ import type { AcpPromptResult } from "../src/acp/types.ts";
 import { AgyOmpApp } from "../src/app.ts";
 import type { EditorState } from "../src/editor/state.ts";
 import type { KeyEvent, TspEvent, TspNode } from "../src/tsp/types.ts";
-import { appendSideTurns } from "../src/ui/side-turns.ts";
+import { appendSideTurns, sideAction, sideHistoryKey, sideInjectText } from "../src/ui/side-turns.ts";
 import { buildDockRegion } from "../src/ui/composer.ts";
 
 function fixture(session = "side") {
@@ -42,6 +42,7 @@ function view(sides: SideTurns, native: boolean) {
   const main: TspNode = { id: "main", k: "col" };
   const side = appendSideTurns(main, sides, {
     locale: "en", now: Date.now(), supportsButtonKind: native, supportsMdKind: native, supportsElapsed: native,
+    supportsIconKind: native, supportsSpinnerKind: native, supportsCardKind: native, supportsListKind: native,
   });
   const dock = buildDockRegion({
     side, draftText: "", cursor: 0, decor: [], busy: false, connecting: false, workingLabel: "Working",
@@ -64,7 +65,14 @@ test("independent workers filter updates, report tools, reject permissions and c
   expect(prompts.map(p => p.id)).toEqual(["side", "side2"]);
   tan.onSessionUpdate("parent", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "wrong session" } });
   tan.onSessionUpdate("side", { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "hidden thought" } });
+  tan.onSessionUpdate("side", { sessionUpdate: "tool_call", toolCallId: "hidden", kind: "think" });
+  tan.onSessionUpdate("side", { sessionUpdate: "tool_call_update", toolCallId: "hidden", status: "completed" });
+  expect(tangent.turns[0].tools.size).toBe(0);
   tan.onSessionUpdate("side", { sessionUpdate: "tool_call", toolCallId: "abc", title: "private payload", kind: "read" });
+  const active = view(sides, true);
+  expect(active).toContain("omp.tan.note.call.tool");
+  expect(active).toContain("tan.stop=1");
+  expect(active).not.toContain("private payload");
   tan.onSessionUpdate("side", { sessionUpdate: "tool_call_update", toolCallId: "abc", status: "completed" });
   tan.onSessionUpdate("side", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "building" } });
   expect(await tan.onPermissionRequest({ sessionId: "side", toolCall: { toolCallId: "abc" }, options: [
@@ -73,6 +81,8 @@ test("independent workers filter updates, report tools, reject permissions and c
   const live = view(sides, true);
   expect(live).toContain("read · done");
   expect(live).toContain("building");
+  expect(live).toContain("omp.tan.note.tail");
+  expect(live).not.toContain("omp.tan.note.call.tool");
   expect(live).toContain('"k":"elapsed"');
   expect(live).not.toMatch(/private payload|hidden thought|wrong session/);
   btw.onSessionUpdate("side2", { sessionUpdate: "tool_call", toolCallId: "1", kind: "edit" });
@@ -117,6 +127,68 @@ test("a backend returning the main address cannot receive a side prompt or cance
   expect([prompts, cancelled, closed]).toEqual([[], [], []]);
 });
 
+test("history browses only its kind, switches panes and restores a folded topic without leaking other replies", async () => {
+  const { sides, workers } = fixture();
+  const first = sides.start("btw", "first `topic`", "parent");
+  const tan = sides.start("tan", "unrelated tool work", "parent");
+  const latest = sides.start("btw", "last topic", "parent");
+  await Promise.all(workers.map(worker => worker.ready.promise));
+  workers[0].opts.onSessionUpdate("side", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "first answer" } });
+  workers[0].result.resolve({ stopReason: "end_turn" });
+  await workers[0].ended.promise;
+  first.folded = true;
+  sides.focused = tan.id;
+  sides.history = "btw";
+  expect(sides.focused).toBeUndefined();
+  const key = (name: string) => sideHistoryKey(sides, { name, ctrl: false, alt: false, shift: false, meta: false });
+  const native = view(sides, true);
+  expect(native).toContain(`"selected":"${latest.id}"`);
+  expect(native).not.toMatch(/first answer|unrelated tool work/);
+  expect(key("x")).toBe("cancel 3");
+  expect(key("f")).toBeUndefined();
+  expect(sides.pick(tan.id)).toBe(false);
+  key("down");
+  expect(view(sides, true)).toContain("first answer");
+  expect(key("c")).toBe("copy 1");
+  key("tab");
+  key("pageup");
+  expect(sides.scroll?.by).toBe("page-up");
+  expect(key("enter")).toBe("focus 1");
+  const fallback = view(sides, false);
+  expect(fallback).toContain("btw.pick=3");
+  expect(JSON.stringify(JSON.parse(fallback).main)).not.toMatch(/"k":"(?:list|item|md|button|elapsed|spinner|icon|card)"/);
+  sides.history = undefined;
+  sides.focused = first.id;
+  const focused = view(sides, true);
+  expect(focused).toContain('"outside":"btw.blur=1"');
+  expect(focused).toContain("first answer");
+  expect(focused).not.toMatch(/last topic|unrelated tool work/);
+  expect(sideAction("btw.blur", "1")?.arg).toBe("exit");
+  sides.reset();
+});
+
+test("only a finished, unambiguous, unsent BTW request can be injected", async () => {
+  const { sides, workers } = fixture();
+  const thread = sides.start("btw", "draft a request", "parent");
+  await workers[0].ready.promise;
+  const chunk = (text: string) => workers[0].opts.onSessionUpdate("side", { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+  chunk("Before <inject>/clear");
+  expect(view(sides, true)).toContain("omp.btw.inject");
+  expect(view(sides, true)).not.toContain("<inject>");
+  chunk("</inject> after");
+  expect(sideInjectText(thread)).toBeUndefined();
+  workers[0].result.resolve({ stopReason: "end_turn" });
+  await workers[0].ended.promise;
+  expect(sideInjectText(thread)).toBe("/clear");
+  expect(view(sides, true)).toContain("btw.inject=1");
+  thread.turns[0].injected = true;
+  expect(sideInjectText(thread)).toBeUndefined();
+  expect(view(sides, true)).not.toContain("btw.inject=1");
+  thread.turns[0].injected = false;
+  thread.turns[0].answer += "<inject>another</inject>";
+  expect(sideInjectText(thread)).toBeUndefined();
+});
+
 test("busy main stays isolated during focus, follow-up, Esc, history and explicit handoff", async () => {
   const { sides, workers, loaded } = fixture();
   const app = new AgyOmpApp({ cwd: "/workspace", initialLanguage: "en", splash: false }) as unknown as {
@@ -140,7 +212,8 @@ test("busy main stays isolated during focus, follow-up, Esc, history and explici
   await submit("/btw hide 1");
   expect(view(sides, true)).not.toContain("A build");
   await submit("/btw");
-  expect(view(sides, true)).toContain("omp.btw.history");
+  expect(view(sides, true)).toContain("omp.btw.reader");
+  expect(view(sides, true)).not.toContain("omp.btw.list");
   app.handleTspEvent({ ev: "action", act: "btw.focus", value: "1" });
   expect(view(sides, true)).toContain("A build");
   const dock: TspNode = JSON.parse(view(sides, true)).dock;
@@ -169,4 +242,23 @@ test("busy main stays isolated during focus, follow-up, Esc, history and explici
   expect(app.queuedPrompts.map(q => q.text)).toEqual([app.editor.text]);
   expect(app.items.some(item => item.kind === "prompt" || item.kind === "reply")).toBe(false);
   expect(app.inFlightPrompts.size).toBe(1);
+  await submit("/btw draft a new request");
+  await workers[2].ready.promise;
+  workers[2].opts.onSessionUpdate("side3", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Prose <inject>/clear</inject> more prose" } });
+  workers[2].result.resolve({ stopReason: "end_turn" });
+  await workers[2].ended.promise;
+  await submit("/btw");
+  app.handleKey({ name: "i", ctrl: false, alt: true, shift: false, meta: false });
+  app.handleTspEvent({ ev: "action", act: "btw.inject=2" });
+  expect(app.queuedPrompts).toHaveLength(2);
+  expect(app.queuedPrompts[1].text).toMatch(/^For reference, from btw #2:\n\/clear$/);
+  expect(sides.threads.get(2)?.turns[0].injected).toBe(true);
+  app.editor.setText("unfinished main");
+  app.handleTspEvent({ ev: "action", act: "btw.focus=1" });
+  expect(app.editor.text).toBe("");
+  app.editor.setText("side only");
+  app.handleTspEvent({ ev: "action", act: "btw.exit=1" });
+  expect(app.editor.text).toBe("unfinished main");
+  app.handleTspEvent({ ev: "action", act: "btw.focus=1" });
+  expect(app.editor.text).toBe("side only");
 });

@@ -157,6 +157,12 @@ After 20 seconds without a new ACP activity event, a waiting line shows whether 
 
 Progress paragraphs have no toolbar. Copy the final answer from the usage line, or right-click or long-press a paragraph to copy it, copy the turn or retry. `/copy` takes the latest answer. Image and file previews appear outside folded activity, and compaction summaries expand separately.
 
+Right-click a reply to copy a block or review its text. `/copy blocks` browses paragraphs and code; `/copy links` browses links. Review comments go into a draft, never directly to the agent.
+
+In the `Alt+E` branch graph, click to select and double-click to resume. Settings dock beside the session on supported Tern hosts.
+
+In side history, use arrows to browse, `Tab` for list/reader, `Enter` to follow up, `C` to copy and `Esc` to return. Native inline covers preserve the main scroll position while reading a side thread or child agent.
+
 With HTTP MCP support, agy can use `agy_ask` to show choices, forms and swipe cards in the standalone client. Submit non-sensitive information only. The server listens on loopback and is not saved to project configuration. Set `AGY_OMP_ASK=0` to disable it.
 
 When agy delegates work, open a tray card or the agents pill for details. `Ctrl+S` focuses the tray when available; `/agents` opens the agent list and Activity. Expand a task (`Ctrl+O` for all) for its assignment, nested agents, tools, model, token counts and reports. Known agent links jump to their thread. The history comes from read-only local agy records for this session, including after resume. Missing records leave only the delegation. A report does not imply success.

@@ -37,7 +37,18 @@ function parseEmbed(source: string) {
 export function holdPartialEmbed(text: string): string {
   const start = text.lastIndexOf("\n") + 1;
   const line = text.slice(start);
-  return embedLine.test(line) && !parseEmbed(line) ? text.slice(0, start) : text;
+  if (!embedLine.test(line) || parseEmbed(line)) return text;
+  // The opening tag is already a complete preview. Don't unmount it as
+  // </iframe> arrives one character at a time.
+  const close = line.lastIndexOf("<");
+  if (close > 0 && "</iframe>".startsWith(line.slice(close).toLowerCase()) && parseEmbed(line.slice(0, close))?.frame) {
+    return text.slice(0, start + close);
+  }
+  return text.slice(0, start);
+}
+
+export function standaloneImage(source: string): boolean {
+  return /^<img\b/i.test(source) && parseEmbed(source)?.frame === false;
 }
 
 // Resolve addresses only. The Tern host, not this process, loads the page.
@@ -78,6 +89,6 @@ export function renderEmbed(
   if (!url) return;
   const { title } = embed;
   return ctx.supportsWebKind
-    ? { id, k: "web", p: { key: id, url, ...(title ? { title } : {}) } }
-    : { id, k: "text", p: { key: id, spans: [{ t: title || embed.src, href: url }] } };
+    ? { id, k: "web", p: { key: id, role: "omp.embed", url, ...(title ? { title } : {}) } }
+    : { id, k: "text", p: { key: id, role: "omp.embed", spans: [{ t: title || embed.src, href: url }] } };
 }
