@@ -371,4 +371,25 @@ describe("TspClient hello features and ack recovery", () => {
 
     client.close();
   });
+
+  test("updates client locale when receiving TSP locale event", () => {
+    const events: Array<{ ev: string; locale?: string }> = [];
+    const client = new TspClient("acp", {
+      onKey: () => {},
+      onPaste: () => {},
+      onEvent: (ev) => events.push({ ev: ev.ev, locale: ev.locale }),
+    });
+    const internal = client as unknown as {
+      writeRaw: (data: string) => void;
+      handleStdin: (chunk: string) => void;
+    };
+    internal.writeRaw = () => {};
+
+    expect(client.getLocale()).toBeNull();
+    internal.handleStdin('\x1b_tsp;e;{"ev":"locale","locale":"zh-CN"}\x1b\\');
+    expect(client.getLocale()).toBe("zh-CN");
+    expect(events).toEqual([{ ev: "locale", locale: "zh-CN" }]);
+
+    client.close();
+  });
 });

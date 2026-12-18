@@ -101,7 +101,9 @@ import {
   normalizeLanguagePreference,
   readTernHostLocale,
   resolveLocale,
+  sanitizeHostLocaleTag,
   t,
+  writeTernHostLocale,
 } from "./i18n/index.ts";
 import { TspClient } from "./tsp/client.ts";
 import type { KeyEvent, TspEvent, TspNode, TspOp, TspPicture } from "./tsp/types.ts";
@@ -218,12 +220,38 @@ export interface AppLaunchOptions {
   initialModel?: string;
   initialMode?: string;
   initialLanguage?: LanguagePreference;
+  hostLocale?: string;
+  ternLocaleStatePath?: string;
   sandbox?: boolean;
   skipPermissions?: boolean;
   splash?: boolean;
   agent?: string;
   addDirs?: string[];
   agyBinary?: string;
+}
+
+export const HOST_LOCALE_BRIDGE_ACT = "agy-host-locale";
+
+/**
+ * Extracts a validated Tern UI host locale from a native TSP `locale` event
+ * or a bridged `window.luau` `cx.session:event` action payload.
+ */
+export function extractHostLocaleFromTspEvent(ev: TspEvent): string | null {
+  let candidate: unknown = null;
+  if (ev.ev === "locale" && typeof ev.locale === "string") {
+    candidate = ev.locale;
+  } else if (ev.ev === "action" && typeof ev.act === "string") {
+    if (ev.act === HOST_LOCALE_BRIDGE_ACT && typeof ev.value === "string") {
+      candidate = ev.value;
+    } else if (ev.act.startsWith(`${HOST_LOCALE_BRIDGE_ACT}=`)) {
+      candidate = ev.act.slice(HOST_LOCALE_BRIDGE_ACT.length + 1);
+    } else if (ev.id === "agy.host" && ev.act === "locale" && typeof ev.value === "string") {
+      candidate = ev.value;
+    } else if (ev.id === "agy.host" && ev.act.startsWith("locale=")) {
+      candidate = ev.act.slice("locale=".length);
+    }
+  }
+  return sanitizeHostLocaleTag(candidate);
 }
 
 /**
@@ -540,6 +568,7 @@ export class AgyOmpApp {
   private sessionStartedAt = Date.now();
   private ternTerm: string | null = null;
   private ternVer: string | null = null;
+  private runtimeHostLocale: string | null = null;
 
   private get busy(): boolean {
     return this.inFlightPrompts.size > 0;
@@ -571,6 +600,9 @@ export class AgyOmpApp {
     if (opts.skipPermissions) {
       this.yoloMode = true;
     }
+    if (opts.hostLocale) {
+      this.applyRuntimeHostLocale(opts.hostLocale, false);
+    }
     this.commands = new CommandRegistry(this.settings.recentCommands ?? [], this.getLocale());
     const agyCliSettings = readAgyCliSettings();
     this.savedAgyModel = typeof agyCliSettings.model === "string" ? agyCliSettings.model : undefined;
@@ -601,6 +633,9 @@ export class AgyOmpApp {
             kinds: reply?.kinds?.length ?? 0,
             features: reply?.features ?? [],
           });
+          if (typeof reply?.locale === "string" && reply.locale.trim()) {
+            this.applyRuntimeHostLocale(reply.locale, false);
+          }
           this.commands.setLocale(this.getLocale());
           if (this.splashActive) {
             if (this.tsp.isReduceMotion()) {
@@ -659,9 +694,28 @@ export class AgyOmpApp {
     });
   }
 
+  private applyRuntimeHostLocale(rawLocale: string, shouldRender = true): boolean {
+    const sanitized = sanitizeHostLocaleTag(rawLocale);
+    if (!sanitized) return false;
+    const prevLocale = shouldRender ? this.getLocale() : null;
+    this.runtimeHostLocale = sanitized;
+    writeTernHostLocale(sanitized, this.opts.ternLocaleStatePath);
+    if (shouldRender) {
+      const nextLocale = this.getLocale();
+      if (nextLocale !== prevLocale) {
+        this.commands.setLocale(nextLocale);
+        this.scheduleRender();
+      }
+    }
+    return true;
+  }
+
   private getLocale(): Locale {
     return resolveLocale(this.opts.initialLanguage ?? this.settings.language, {
-      hostLocale: this.tsp?.getLocale?.() ?? readTernHostLocale(),
+      hostLocale:
+        this.runtimeHostLocale ??
+        this.tsp?.getLocale?.() ??
+        readTernHostLocale(this.opts.ternLocaleStatePath),
     });
   }
 
@@ -5586,6 +5640,12 @@ export class AgyOmpApp {
   }
 
   private handleTspEvent(ev: TspEvent): void {
+    const bridgedLocale = extractHostLocaleFromTspEvent(ev);
+    if (bridgedLocale) {
+      this.applyRuntimeHostLocale(bridgedLocale, true);
+      return;
+    }
+
     if (this.splashActive) {
       if (ev.ev === "action" && ev.act === "skip") {
         this.dismissSplash(true);

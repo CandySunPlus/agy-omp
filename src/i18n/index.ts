@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { en } from "./en.ts";
 import { zh } from "./zh.ts";
 
@@ -116,6 +116,67 @@ export function readTernHostLocale(
     return typeof rawLocale === "string" ? normalizeLocale(rawLocale) : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Validates and trims a raw host locale tag (2-35 safe identifier chars that normalize
+ * to a supported locale), returning `null` if invalid or unsupported.
+ */
+export function sanitizeHostLocaleTag(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (
+    trimmed.length < 2 ||
+    trimmed.length > 35 ||
+    !/^[A-Za-z0-9_.-]+$/.test(trimmed) ||
+    normalizeLocale(trimmed) === null
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * Atomically persists a validated Tern UI host locale tag to `tern-locale.json` so
+ * subsequent CLI launches and the ACP proxy reuse the same synced UI locale.
+ */
+export function writeTernHostLocale(
+  rawLocale: string,
+  filePath?: string,
+  env: Record<string, string | undefined> = process.env,
+  home = homedir(),
+): boolean {
+  const trimmed = sanitizeHostLocaleTag(rawLocale);
+  if (!trimmed) {
+    return false;
+  }
+
+  const target = filePath ?? resolveTernLocaleStatePath(env, home);
+  try {
+    const existingRaw = readFileSync(target, "utf8");
+    const parsed = JSON.parse(existingRaw) as unknown;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      typeof (parsed as { locale?: unknown }).locale === "string" &&
+      (parsed as { locale: string }).locale.trim() === trimmed
+    ) {
+      return true;
+    }
+  } catch {
+    // Missing, unreadable, or invalid JSON — fall through to rewrite.
+  }
+
+  try {
+    mkdirSync(dirname(target), { recursive: true });
+    const tmp = `${target}.tmp.${process.pid}.${Date.now()}`;
+    writeFileSync(tmp, JSON.stringify({ locale: trimmed, updatedAt: Date.now() }), "utf8");
+    renameSync(tmp, target);
+    return true;
+  } catch {
+    return false;
   }
 }
 

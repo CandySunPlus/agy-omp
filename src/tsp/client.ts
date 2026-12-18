@@ -897,6 +897,8 @@ export class TspClient {
         this.dark = ev.dark;
       } else if (ev.ev === "motion" && typeof ev.reduce === "boolean") {
         this.reduceMotion = ev.reduce;
+      } else if (ev.ev === "locale" && typeof ev.locale === "string" && ev.locale.trim()) {
+        this.locale = ev.locale.trim();
       } else if (ev.ev === "visible" && typeof ev.visible === "boolean") {
         this.visible = ev.visible;
       } else if (ev.ev === "features" && Array.isArray(ev.features)) {

@@ -115,6 +115,7 @@ export interface TspEvent {
   note?: string;
   comment?: string;
   on?: boolean;
+  locale?: string;
   [key: string]: unknown;
 }
 

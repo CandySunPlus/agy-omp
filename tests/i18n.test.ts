@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -18,7 +18,12 @@ import {
   parseAgyUsageJson,
 } from "../src/acp/agy-usage.ts";
 import type { AcpConfigOption, AcpLegacyModel } from "../src/acp/types.ts";
-import { formatExitResumeHint } from "../src/app.ts";
+import {
+  AgyOmpApp,
+  extractHostLocaleFromTspEvent,
+  formatExitResumeHint,
+  HOST_LOCALE_BRIDGE_ACT,
+} from "../src/app.ts";
 import { CommandRegistry } from "../src/commands/registry.ts";
 import { AGY_OMP_VERSION } from "../src/version.ts";
 import {
@@ -33,6 +38,7 @@ import {
   resolveLocale,
   resolveTernLocaleStatePath,
   t,
+  writeTernHostLocale,
   zh,
 } from "../src/i18n/index.ts";
 import { buildDockRegion } from "../src/ui/composer.ts";
@@ -635,5 +641,283 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
     const ternCmds = buildTernAvailableCommands(reg, "zh");
     expect(ternCmds.find((c) => c.name === "proj-check")?.description).toStartWith("[项目] ");
     expect(formatSkillsMarkdown(reg, "", "zh")).toContain("已安装技能");
+  });
+});
+
+describe("cross-host Tern UI locale bridge", () => {
+  test("writeTernHostLocale writes atomically, skips identical locales, and rejects invalid tags", () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "agy-omp-write-loc-"));
+    try {
+      const target = join(tmpDir, "nested", "tern-locale.json");
+
+      expect(writeTernHostLocale("", target)).toBe(false);
+      expect(writeTernHostLocale("x", target)).toBe(false);
+      expect(writeTernHostLocale("fr-FR", target)).toBe(false);
+      expect(writeTernHostLocale("auto", target)).toBe(false);
+      expect(writeTernHostLocale("zh-CN; rm -rf /", target)).toBe(false);
+      expect(writeTernHostLocale("zh-" + "a".repeat(34), target)).toBe(false);
+      expect(readTernHostLocale(target)).toBeNull();
+
+      expect(writeTernHostLocale("zh-CN", target)).toBe(true);
+      expect(readTernHostLocale(target)).toBe("zh");
+      const firstJson = JSON.parse(readFileSync(target, "utf8")) as {
+        locale: string;
+        updatedAt: number;
+      };
+      expect(firstJson.locale).toBe("zh-CN");
+      expect(typeof firstJson.updatedAt).toBe("number");
+
+      // Rewrite with sentinel timestamp to prove identical locale skips disk rewrite
+      writeFileSync(target, JSON.stringify({ locale: "zh-CN", updatedAt: 42 }), "utf8");
+      expect(writeTernHostLocale("zh-CN", target)).toBe(true);
+      const afterSkip = JSON.parse(readFileSync(target, "utf8")) as {
+        locale: string;
+        updatedAt: number;
+      };
+      expect(afterSkip.updatedAt).toBe(42);
+
+      expect(writeTernHostLocale("en-US", target)).toBe(true);
+      expect(readTernHostLocale(target)).toBe("en");
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("extractHostLocaleFromTspEvent parses native, bridged, and legacy actions safely", () => {
+    expect(extractHostLocaleFromTspEvent({ ev: "locale", locale: "zh-CN" })).toBe("zh-CN");
+    expect(
+      extractHostLocaleFromTspEvent({
+        ev: "action",
+        act: HOST_LOCALE_BRIDGE_ACT,
+        value: "zh-CN",
+      }),
+    ).toBe("zh-CN");
+    expect(
+      extractHostLocaleFromTspEvent({
+        ev: "action",
+        act: `${HOST_LOCALE_BRIDGE_ACT}=zh-Hans`,
+      }),
+    ).toBe("zh-Hans");
+    expect(
+      extractHostLocaleFromTspEvent({
+        ev: "action",
+        id: "main",
+        act: `${HOST_LOCALE_BRIDGE_ACT}=zh-CN`,
+        value: "zh-CN",
+      }),
+    ).toBe("zh-CN");
+    expect(
+      extractHostLocaleFromTspEvent({
+        ev: "action",
+        id: "agy.host",
+        act: "locale",
+        value: "en-US",
+      }),
+    ).toBe("en-US");
+    expect(
+      extractHostLocaleFromTspEvent({
+        ev: "action",
+        id: "agy.host",
+        act: "locale=zh-TW",
+      }),
+    ).toBe("zh-TW");
+
+    // Negative / invalid cases
+    expect(extractHostLocaleFromTspEvent({ ev: "locale", locale: "" })).toBeNull();
+    expect(
+      extractHostLocaleFromTspEvent({ ev: "action", act: `${HOST_LOCALE_BRIDGE_ACT}=fr-FR` }),
+    ).toBeNull();
+    expect(
+      extractHostLocaleFromTspEvent({
+        ev: "action",
+        act: `${HOST_LOCALE_BRIDGE_ACT}=zh-CN;id`,
+      }),
+    ).toBeNull();
+    expect(
+      extractHostLocaleFromTspEvent({ ev: "action", act: "other", value: "zh-CN" }),
+    ).toBeNull();
+  });
+
+  test("AgyOmpApp honors --host-locale, live TSP bridge pushes (including splash), and explicit language lock", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "agy-omp-app-locale-"));
+    const origLang = process.env.LANG;
+    const origLcAll = process.env.LC_ALL;
+    const origLanguage = process.env.LANGUAGE;
+    const origAgyLang = process.env.AGY_OMP_LANG;
+    const origHostLoc = process.env.AGY_OMP_HOST_LOCALE;
+    const origXdgConfig = process.env.XDG_CONFIG_HOME;
+    const origXdgState = process.env.XDG_STATE_HOME;
+
+    process.env.LANG = "en_US.UTF-8";
+    delete process.env.LC_ALL;
+    delete process.env.LANGUAGE;
+    delete process.env.AGY_OMP_LANG;
+    delete process.env.AGY_OMP_HOST_LOCALE;
+    process.env.XDG_CONFIG_HOME = tmpDir;
+    process.env.XDG_STATE_HOME = tmpDir;
+    mkdirSync(join(tmpDir, "agy-omp"), { recursive: true });
+    writeFileSync(join(tmpDir, "agy-omp", "settings.json"), JSON.stringify({ language: "auto" }), "utf8");
+
+    const statePath = join(tmpDir, "agy-omp", "tern-locale.json");
+
+    type AppInternal = {
+      getLocale: () => string;
+      handleTspEvent: (ev: Record<string, unknown>) => void;
+      splashActive: boolean;
+      disposed: boolean;
+      commands: CommandRegistry;
+      settings: UiSettings;
+      tsp: Record<string, unknown>;
+    };
+
+    const attachMockTsp = (app: AgyOmpApp) => {
+      const renders: unknown[] = [];
+      const internal = app as unknown as AppInternal;
+      internal.tsp = {
+        render: (regions: unknown) => renders.push(regions),
+        focus: () => {},
+        hasKind: () => true,
+        hasFeature: () => true,
+        isDark: () => true,
+        isReduceMotion: () => false,
+        isHour12: () => false,
+        getLocale: () => null,
+      };
+      return { internal, renders };
+    };
+
+    try {
+      // 1. Startup hostLocale initializes locale to zh even when remote LANG=en_US.UTF-8
+      const app1 = new AgyOmpApp({
+        cwd: tmpDir,
+        hostLocale: "zh-CN",
+        ternLocaleStatePath: statePath,
+      });
+      const h1 = attachMockTsp(app1);
+      try {
+        expect(h1.internal.getLocale()).toBe("zh");
+        expect(h1.internal.commands.getByName("update")?.description).toContain("更新");
+        expect(readTernHostLocale(statePath)).toBe("zh");
+      } finally {
+        h1.internal.disposed = true;
+      }
+
+      // 2. Live push during splash AND after splash updates locale, commands, file, and re-renders
+      rmSync(statePath, { force: true });
+      const app2 = new AgyOmpApp({
+        cwd: tmpDir,
+        ternLocaleStatePath: statePath,
+      });
+      const h2 = attachMockTsp(app2);
+      try {
+        expect(h2.internal.getLocale()).toBe("en");
+        h2.internal.splashActive = true;
+        h2.internal.handleTspEvent({
+          ev: "action",
+          id: "main",
+          act: `${HOST_LOCALE_BRIDGE_ACT}=zh-CN`,
+          value: "zh-CN",
+        });
+        await new Promise((r) => setTimeout(r, 0));
+
+        expect(h2.internal.getLocale()).toBe("zh");
+        expect(h2.internal.commands.getByName("update")?.description).toContain("更新");
+        expect(readTernHostLocale(statePath)).toBe("zh");
+        expect(h2.renders.length).toBe(1);
+
+        // After splash ends, switching back to en-US updates live again
+        h2.internal.splashActive = false;
+        h2.renders.length = 0;
+        h2.internal.handleTspEvent({
+          ev: "action",
+          id: "main",
+          act: HOST_LOCALE_BRIDGE_ACT,
+          value: "en-US",
+        });
+        await new Promise((r) => setTimeout(r, 0));
+
+        expect(h2.internal.getLocale()).toBe("en");
+        expect(h2.internal.commands.getByName("update")?.description).toContain("Check for updates");
+        expect(readTernHostLocale(statePath)).toBe("en");
+        expect(h2.renders.length).toBe(1);
+      } finally {
+        h2.internal.disposed = true;
+      }
+
+      // 3. Explicit user preference ("en") is NOT overridden by bridged host locale,
+      //    while tern-locale.json still persists the UI locale.
+      writeFileSync(join(tmpDir, "agy-omp", "settings.json"), JSON.stringify({ language: "en" }), "utf8");
+      const app3 = new AgyOmpApp({
+        cwd: tmpDir,
+        ternLocaleStatePath: statePath,
+      });
+      const h3 = attachMockTsp(app3);
+      try {
+        expect(h3.internal.getLocale()).toBe("en");
+        h3.internal.handleTspEvent({
+          ev: "action",
+          id: "main",
+          act: `${HOST_LOCALE_BRIDGE_ACT}=zh-CN`,
+          value: "zh-CN",
+        });
+        await new Promise((r) => setTimeout(r, 0));
+        expect(h3.internal.getLocale()).toBe("en");
+        expect(readTernHostLocale(statePath)).toBe("zh");
+        expect(h3.renders.length).toBe(0);
+      } finally {
+        h3.internal.disposed = true;
+      }
+    } finally {
+      if (origLang === undefined) delete process.env.LANG;
+      else process.env.LANG = origLang;
+      if (origLcAll === undefined) delete process.env.LC_ALL;
+      else process.env.LC_ALL = origLcAll;
+      if (origLanguage === undefined) delete process.env.LANGUAGE;
+      else process.env.LANGUAGE = origLanguage;
+      if (origAgyLang === undefined) delete process.env.AGY_OMP_LANG;
+      else process.env.AGY_OMP_LANG = origAgyLang;
+      if (origHostLoc === undefined) delete process.env.AGY_OMP_HOST_LOCALE;
+      else process.env.AGY_OMP_HOST_LOCALE = origHostLoc;
+      if (origXdgConfig === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = origXdgConfig;
+      if (origXdgState === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = origXdgState;
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("CLI --host-locale flag localizes --help output", () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "agy-omp-cli-loc-"));
+    try {
+      mkdirSync(join(tmpDir, "agy-omp"), { recursive: true });
+      writeFileSync(join(tmpDir, "agy-omp", "settings.json"), JSON.stringify({ language: "auto" }), "utf8");
+      const entry = join(import.meta.dir, "..", "src", "index.ts");
+
+      for (const args of [
+        ["--host-locale", "zh-CN", "--help"],
+        ["--host-locale=zh-CN", "--help"],
+      ]) {
+        const proc = Bun.spawnSync([process.execPath, "run", entry, ...args], {
+          env: {
+            ...process.env,
+            LANG: "en_US.UTF-8",
+            LC_ALL: "",
+            LANGUAGE: "",
+            AGY_OMP_LANG: "",
+            AGY_OMP_HOST_LOCALE: "",
+            XDG_STATE_HOME: tmpDir,
+            XDG_CONFIG_HOME: tmpDir,
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(proc.exitCode).toBe(0);
+        const stdout = proc.stdout.toString();
+        expect(stdout).toContain("用法：");
+        expect(stdout).toContain("显示此帮助信息");
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

@@ -151,6 +151,8 @@ describe("buildResumeArgs & AgyOmpApp pane recovery lifecycle", () => {
       initialMode: "yolo",
       continueLatest: true,
       initialPrompt: "hello",
+      hostLocale: "zh-CN",
+      ternLocaleStatePath: "/tmp/tern-locale.json",
     };
 
     const args = buildResumeArgs("sess-abc", opts, { currentCwd: "/tmp/other" });
@@ -323,6 +325,14 @@ describe("Tern plugin manifest & Luau scripts sanity", () => {
       expect(src.includes('tern.on("locale"'), name).toBe(true);
     }
     expect(win.includes('tern.on("window_start"')).toBe(true);
+    expect(win.includes("--host-locale")).toBe(true);
+    expect(win.includes("cx.session:event")).toBe(true);
+    expect(win.includes("cx.session:surface")).toBe(true);
+    expect(win.includes("agy-host-locale=")).toBe(true);
+    expect(win.includes('tern.on("focus"')).toBe(true);
+    expect(win.includes('tern.on("title"')).toBe(true);
+    expect(win.includes('tern.on("command_started"')).toBe(true);
+    expect(win.includes('tern.on("unload"')).toBe(true);
     expect(host.includes("AGY_OMP_HOST_LOCALE")).toBe(true);
   });
 });

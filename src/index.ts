@@ -43,6 +43,10 @@ function parseArgs(argv: string[]): { opts: AppLaunchOptions; showHelp: boolean;
       opts.initialMode = argv[++i];
     } else if (a === "--lang" && i + 1 < argv.length) {
       opts.initialLanguage = normalizeLanguagePreference(argv[++i]);
+    } else if (a === "--host-locale" && i + 1 < argv.length) {
+      opts.hostLocale = argv[++i];
+    } else if (a.startsWith("--host-locale=")) {
+      opts.hostLocale = a.slice("--host-locale=".length);
     } else if (a === "--cwd" && i + 1 < argv.length) {
       opts.cwd = resolve(argv[++i]!);
     } else if (a === "--agent" && i + 1 < argv.length) {
@@ -273,7 +277,7 @@ if (showVersion) {
 }
 if (showHelp) {
   const locale = resolveLocale(opts.initialLanguage ?? readSavedLanguage(), {
-    hostLocale: readTernHostLocale(),
+    hostLocale: opts.hostLocale?.trim() || readTernHostLocale(),
   });
   printHelp(locale);
   process.exit(0);
