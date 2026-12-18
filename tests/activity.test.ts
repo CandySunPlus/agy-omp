@@ -1,0 +1,94 @@
+import { describe, expect, test } from "bun:test";
+import { buildActivity } from "../src/ui/activity.ts";
+import { buildToolNode, type ToolBlock, type TranscriptItem } from "../src/ui/transcript.ts";
+
+function call(id: string, overrides: Partial<ToolBlock> = {}): TranscriptItem {
+  return {
+    kind: "tool",
+    id: `tool:${id}`,
+    at: 100,
+    data: {
+      id,
+      toolCallId: id,
+      kind: "read",
+      name: "read",
+      title: "Read",
+      status: "completed",
+      startedAt: 100,
+      endedAt: 200,
+      locations: [{ path: `/project/${id}.ts` }],
+      content: [],
+      ...overrides,
+    },
+  };
+}
+
+function render(tool: ToolBlock, toolsExpandedAll = false) {
+  return buildToolNode(tool, {
+    agentName: "agy",
+    agentVersion: "1",
+    cwd: "/project",
+    modelLabel: "model",
+    modeLabel: "mode",
+    effortLabel: null,
+    connecting: false,
+    connectionError: null,
+    items: [],
+    settings: { diffMode: "auto", foldThinking: false, toolPreviewLines: 5, showRate: false, showUsage: false },
+    toolsExpandedAll,
+    now: 500,
+  });
+}
+
+describe("exploration activity", () => {
+  test("keeps native tool details and timing as a mixed run grows", () => {
+    const items = [
+      call("a", { intent: "Inspect exports", rawOutput: "export const value = 1" }),
+      call("b", { kind: "search", name: "grep", rawInput: { Query: "value" }, endedAt: 400 }),
+      call("c", { kind: "other", name: "list_dir" }),
+    ];
+    const group = buildActivity(items, 0, "en", render)!;
+    expect(group.count).toBe(3);
+    expect(group.node.k).toBe("tool");
+    expect(group.node.p).toMatchObject({
+      title: "Explored in 3 steps", target: "a.ts …", collapsed: true, at: 100, took: 300,
+    });
+    expect(group.node.c?.[0]?.p).toMatchObject({ intent: "Inspect exports", target: "a.ts" });
+    expect(group.node.c?.[0]?.c?.[0]?.p?.text).toBe("export const value = 1");
+    expect(group.node.c?.[1]?.p?.target).toBe("value");
+
+    items.push(call("d", { endedAt: undefined }));
+    const grown = buildActivity(items, 0, "zh", (tool) => render(tool, true))!;
+    expect(grown.node.id).toBe(group.node.id);
+    expect(grown.node.p?.key).toBe(group.node.p?.key);
+    expect(grown.node.p).toMatchObject({ title: "探索了 4 步", collapsed: false });
+    expect(grown.node.p?.took).toBeUndefined();
+    expect(grown.node.c?.map((node) => node.id)).toEqual(["main.tool:a", "main.tool:b", "main.tool:c", "main.tool:d"]);
+    expect(grown.node.c?.[0]?.p?.collapsed).toBe(false);
+  });
+
+  test("short runs stay separate and work never crosses a non-exploration step", () => {
+    const boundaries: TranscriptItem[] = [
+      call("x", { status: "in_progress" }),
+      call("x", { status: "pending" }),
+      call("x", { status: "failed" }),
+      call("x", { status: "cancelled" }),
+      call("x", { approved: "denied" }),
+      call("x", { pendingApproval: { title: "Allow?", options: [], selectedOptionId: "" } }),
+      call("x", { rawOutput: { exit_code: 1 } }),
+      call("x", { rawOutput: { isError: true } }),
+      call("x", { kind: "edit" }),
+      call("x", { kind: "execute", name: "grep" }),
+      call("x", { kind: "other", name: "search_and_replace" }),
+      call("x", { content: [{ type: "diff", path: "x", newText: "changed" }] }),
+      { id: "plan", kind: "plan", at: 300, entries: [], status: "done" },
+      { id: "reply", kind: "reply", at: 300, text: "Update", live: false },
+    ];
+    for (const boundary of boundaries) {
+      const items = [call("a"), call("b"), boundary, call("c"), call("d"), call("e"), boundary];
+      expect(buildActivity(items, 0, "en", render)).toBeUndefined();
+      expect(buildActivity(items, 2, "en", render)).toBeUndefined();
+      expect(buildActivity(items, 3, "en", render)?.count).toBe(3);
+    }
+  });
+});

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AcpClient } from "../src/acp/client.ts";
 import type { AcpContentBlock, AcpPromptResult, AcpSessionUpdate } from "../src/acp/types.ts";
 import { AgyOmpApp } from "../src/app.ts";
 import type { AttachedImage } from "../src/editor/clipboard.ts";
@@ -171,6 +172,56 @@ afterEach(() => {
   }
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+test("only new, capable ACP sessions receive guidance; user turns and replay stay clean", async () => {
+  const original = process.env.AGY_OMP_GUIDANCE;
+  try {
+    delete process.env.AGY_OMP_GUIDANCE;
+    const client = new AcpClient({
+      cwd: "/project",
+      onSessionUpdate: () => {},
+      onPermissionRequest: async () => ({ outcome: "cancelled" }),
+    });
+    const calls: unknown[] = [];
+    Object.assign(client, {
+      request: async (_method: string, params: unknown) => {
+        calls.push(params);
+        return {};
+      },
+    });
+    await client.newSession("/project");
+    expect(calls[0]).not.toHaveProperty("_meta");
+
+    Object.assign(client, {
+      initResult: {
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          _meta: { antigravity: { systemPrompt: { append: true } } },
+        },
+      },
+    });
+    await client.newSession("/project");
+    expect(calls[1]).toHaveProperty(
+      "_meta.antigravity.systemPrompt.append",
+      expect.stringContaining("progress message"),
+    );
+    const prompt: AcpContentBlock[] = [{ type: "text", text: "/review changes" }];
+    await client.prompt("s", prompt);
+    expect(calls[2]).toEqual({ sessionId: "s", prompt: [{ type: "text", text: "/review changes" }] });
+    await client.loadSession("s", "/project");
+    await client.forkSession("s", "/project");
+    expect(calls[3]).not.toHaveProperty("_meta");
+    expect(calls[4]).not.toHaveProperty("_meta");
+
+    process.env.AGY_OMP_GUIDANCE = "0";
+    await client.newSession("/project");
+    expect(calls[5]).not.toHaveProperty("_meta");
+  } finally {
+    if (original === undefined) delete process.env.AGY_OMP_GUIDANCE;
+    else process.env.AGY_OMP_GUIDANCE = original;
   }
 });
 

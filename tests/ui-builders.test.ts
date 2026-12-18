@@ -22,6 +22,40 @@ const SETTINGS: UiSettings = {
 };
 
 describe("OMP UI Builders (Tern ACP parity)", () => {
+  test("charts settled comparisons without changing streamed, interrupted or unsupported replies", () => {
+    const table = "| 文件 | 耗时 |\n| --- | ---: |\n| [a.ts](file:///a.ts) | 10 ms |\n| `b.ts` | **25 ms** |";
+    const text = `${table}\n\n说明\n\n${table}`;
+    const reply: TranscriptItem = { id: "r", kind: "reply", text, at: 1, live: true };
+    const render = (supportsChartKind = true) => buildMainRegion({
+      agentName: "Antigravity", agentVersion: "1.6", cwd: "/workspace",
+      modelLabel: "Test", modeLabel: "Default", effortLabel: null,
+      connecting: false, connectionError: null, now: 10, settings: SETTINGS,
+      items: [reply], supportsChartKind,
+    }).c![1]!.c!;
+    expect(render()[0]?.p).toMatchObject({ text, stream: true });
+    reply.live = false;
+    expect(render(false).map(n => n.p?.text)).toEqual([text]);
+    reply.interrupted = true;
+    expect(render().map(n => n.p?.text)).toEqual([text]);
+    reply.interrupted = false;
+    reply.durationMs = 9;
+    const nodes = render();
+    expect(nodes.map(n => n.k)).toEqual(["md", "chart", "md", "chart", "row"]);
+    expect(nodes[1]?.p?.series).toMatchObject([{ label: "a.ts", value: 10 }, { label: "b.ts", value: 25 }]);
+    expect(nodes.filter(n => n.k === "md").map(n => n.p?.text).join("\n")).toBe(text);
+    expect(render().filter(n => n.k === "row")).toHaveLength(1);
+    delete reply.durationMs;
+    for (const source of [
+      `\`\`\`md\n\n${table}\n\`\`\``, `~~~md\n\n${table}\n\n~~~`,
+      `:::details Sample\n\n${table}\n\n:::`, table.replace("25 ms", "25 s"),
+      table.replace("25 ms", "N/A"), table.replace("25 ms", "10 ms"),
+      `${table}\n| c | 7 ms | extra |`,
+    ]) {
+      reply.text = source;
+      expect(render().map(n => n.p?.text)).toEqual([source]);
+    }
+  });
+
   test("renders a direct welcome card for Tern's empty-session layout", () => {
     const main = buildMainRegion({
       agentName: "Google Antigravity",
@@ -1300,8 +1334,8 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       settings: { ...SETTINGS, foldThinking: false },
       now: 3000,
     });
-    expect(unfoldMain.c?.[1]?.c?.[0]?.p?.collapsed).toBe(false);
-    expect(unfoldMain.c?.[2]?.c?.[0]?.p?.collapsed).toBe(true);
+    expect(unfoldMain.c?.[1]?.c?.[0]?.p).toMatchObject({ live: true, collapsed: false });
+    expect(unfoldMain.c?.[2]?.c?.[0]?.p).toMatchObject({ live: false, collapsed: true });
 
     const alwaysFoldMain = buildMainRegion({
       agentName: "Antigravity",
@@ -1748,7 +1782,9 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     });
     expect(main.c?.find((n) => n.id === "main.e0")?.p?.chatPart).toBe("welcome");
     expect(main.c?.find((n) => n.id === "main.p1")?.p?.chatPart).toBe("prompt");
-    expect(main.c?.find((n) => n.id === "main.th1")?.p?.chatPart).toBe("thought");
+    const thought = main.c?.find((n) => n.id === "main.th1");
+    expect(thought?.p?.chatPart).toBe("reply");
+    expect(thought?.c?.[0]?.p?.chatPart).toBe("thought");
     expect(main.c?.find((n) => n.id === "main.r1")?.p?.chatPart).toBe("reply");
     expect(main.c?.find((n) => n.id === "main.n-info")?.p?.chatPart).toBe("note");
     expect(main.c?.find((n) => n.id === "main.n-warn")?.p?.chatPart).toBe("notice");

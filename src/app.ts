@@ -1059,6 +1059,7 @@ export class AgyOmpApp {
     this.clearSplashTimers();
     this.splashActive = false;
     this.splashExiting = false;
+    const regions = this.buildRegions();
     this.tsp.transitionToSurface(
       {
         id: "acp",
@@ -1068,9 +1069,9 @@ export class AgyOmpApp {
       },
       {
         stylesheet: { name: "agy-omp", css: AGY_OMP_SURFACE_CSS },
-        regions: this.buildRegions(),
+        regions,
         extraOps: this.canFocusDraft() ? [["focus", DRAFT_EDITOR_ID]] : undefined,
-        settleIds: this.computeSettleableMainIds(),
+        settleIds: this.computeSettleableMainIds(regions.main),
         keepPrevious: false,
       },
     );
@@ -7783,7 +7784,7 @@ export class AgyOmpApp {
     this.scheduleRender();
   }
 
-  private computeSettleableMainIds(): Set<string> {
+  private computeSettleableMainIds(main: TspNode): Set<string> {
     const settleIds = new Set<string>();
     const cutoff = Math.max(0, this.items.length - 6);
     for (let i = 0; i < cutoff; i++) {
@@ -7813,6 +7814,12 @@ export class AgyOmpApp {
         case "plan":
           if (item.status === "done") settleIds.add(`main.${item.id}`);
           break;
+      }
+    }
+    // Tern settles main children, not individual calls inside an exploration group.
+    for (const node of main.c ?? []) {
+      if (node.id.startsWith("main.activity:") && node.c?.every(child => settleIds.has(child.id))) {
+        settleIds.add(node.id);
       }
     }
     return settleIds;
@@ -7846,7 +7853,7 @@ export class AgyOmpApp {
           : undefined;
       this.focusSyncRequested = false;
       this.desiredFocusSynced = desiredFocus;
-      this.tsp.render(regions, extraOps, this.computeSettleableMainIds());
+      this.tsp.render(regions, extraOps, this.computeSettleableMainIds(regions.main));
     });
   }
 
@@ -7949,6 +7956,7 @@ export class AgyOmpApp {
       locale,
       toast: this.toast,
       supportsJsonKind: this.tsp.hasKind("json"),
+      supportsChartKind: this.tsp.hasKind("chart"),
       now,
     });
 

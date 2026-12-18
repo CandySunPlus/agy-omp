@@ -53,6 +53,7 @@ export const en = {
   "transcript.bash.cancelled": "Cancelled",
   "transcript.bash.running": "Running",
   "transcript.bash.commandFallback": "command",
+  "transcript.activity": "Explored in {count} steps",
   "transcript.tool.bash": "Bash",
   "transcript.tool.edit": "Edit",
   "transcript.tool.write": "Write",

@@ -33,6 +33,7 @@ import {
   updateAgyCliSettings,
 } from "./acp/agy-settings.ts";
 import { fetchAgyUsage, formatUsageMarkdown } from "./acp/agy-usage.ts";
+import { newSessionGuidance } from "./acp/conversation.ts";
 import {
   ensureYoloInSelectOptions,
   getYoloModeDescription,
@@ -66,8 +67,8 @@ import type {
   AcpAvailableCommand,
   AcpConfigOption,
   AcpContentBlock,
+  AcpInitializeResult,
   AcpLegacyModel,
-  AcpMcpCapabilities,
   AcpMcpServer,
   AcpPermissionOption,
   AcpSessionModeState,
@@ -98,6 +99,7 @@ export interface SessionTrack {
   registry: CommandRegistry;
   rawAcpCommands: AcpAvailableCommand[];
   clientMcpServers?: AcpMcpServer[];
+  newSessionMeta?: Record<string, unknown>;
   mcpInventory?: McpInventorySnapshot | null;
 }
 
@@ -444,7 +446,7 @@ export class AgyAcpProxy {
   private agyArgs: string[];
   private mcpConfigPaths: string[];
   private disableAutoProjectMcp: boolean;
-  private upstreamMcpCapabilities: AcpMcpCapabilities = {};
+  private upstreamCapabilities: AcpInitializeResult["agentCapabilities"];
 
   constructor(
     opts: {
@@ -638,9 +640,8 @@ export class AgyAcpProxy {
 
     try {
       if (method === "initialize") {
-        const result = await this.requestUpstream<Record<string, any>>(method, params);
-        this.upstreamMcpCapabilities =
-          (result?.agentCapabilities?.mcpCapabilities as AcpMcpCapabilities | undefined) ?? {};
+        const result = await this.requestUpstream<AcpInitializeResult>(method, params);
+        this.upstreamCapabilities = result.agentCapabilities;
         this.sendToClient({ jsonrpc: "2.0", id: clientId, result });
         return;
       }
@@ -743,7 +744,7 @@ export class AgyAcpProxy {
     const locale = this.getLocale();
     return loadMcpInventory({
       cwd,
-      mcpCapabilities: this.upstreamMcpCapabilities,
+      mcpCapabilities: this.upstreamCapabilities?.mcpCapabilities ?? {},
       mode: readProjectMcpMode(),
       disableAutoProjectMcp: this.disableAutoProjectMcp,
       trustedProjects: readTrustedMcpProjects(),
@@ -864,10 +865,12 @@ export class AgyAcpProxy {
   private async handleSessionNew(clientId: JsonRpcId, params: Record<string, any>): Promise<void> {
     const cwd = typeof params.cwd === "string" ? params.cwd : process.cwd();
     const { inventory, clientMcpServers, forwardParams } = this.prepareSessionMcpParams(cwd, params);
+    Object.assign(forwardParams, newSessionGuidance(this.upstreamCapabilities, params._meta));
     const res = await this.requestUpstream<Record<string, any>>("session/new", forwardParams);
     const sid = String(res.sessionId);
 
     const track = this.registerSession(sid, cwd, res);
+    track.newSessionMeta = forwardParams._meta;
     track.clientMcpServers = clientMcpServers;
     track.mcpInventory = inventory;
 
@@ -1333,6 +1336,9 @@ export class AgyAcpProxy {
         res = await this.requestUpstream<Record<string, any>>("session/new", {
           cwd: track.cwd,
           mcpServers: mcp.acpServers,
+          ...(track.newSessionMeta
+            ? { _meta: track.newSessionMeta }
+            : newSessionGuidance(this.upstreamCapabilities)),
         });
         newUpstream = String(res.sessionId);
       }

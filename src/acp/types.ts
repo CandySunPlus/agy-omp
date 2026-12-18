@@ -63,6 +63,7 @@ export interface AcpInitializeResult {
   protocolVersion: number;
   agentInfo?: AcpImplementation | null;
   agentCapabilities?: {
+    _meta?: { antigravity?: { systemPrompt?: { append?: boolean } } };
     loadSession?: boolean;
     mcpCapabilities?: AcpMcpCapabilities | null;
     promptCapabilities?: {

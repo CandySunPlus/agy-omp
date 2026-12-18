@@ -1,5 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { AGY_OMP_VERSION } from "../version.ts";
+import { newSessionGuidance } from "./conversation.ts";
 import type {
   AcpContentBlock,
   AcpInitializeResult,
@@ -133,6 +134,7 @@ export class AcpClient {
   ): Promise<AcpNewSessionResult> {
     return this.request<AcpNewSessionResult>("session/new", {
       cwd,
+      ...newSessionGuidance(this.initResult?.agentCapabilities),
       mcpServers: mcpServers ?? [],
       ...(additionalDirectories && additionalDirectories.length > 0
         ? { additionalDirectories }

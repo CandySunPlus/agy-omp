@@ -19,7 +19,9 @@ import {
 } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
 import { AGY_OMP_VERSION } from "../version.ts";
+import { buildActivity, extractToolExitCode } from "./activity.ts";
 import { buildDiffHunks, formatDiffStat } from "./diff-util.ts";
+import { chartedReply } from "./reply-charts.ts";
 import type { SplashStyle } from "./splash/art.ts";
 
 export const ANTIGRAVITY_LOGO_SVG = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -146,6 +148,7 @@ export interface TranscriptContext {
   locale?: Locale;
   toast?: ToastData | null;
   supportsJsonKind?: boolean;
+  supportsChartKind?: boolean;
   now: number;
 }
 
@@ -153,7 +156,9 @@ export function buildMainRegion(ctx: TranscriptContext): TspNode {
   const locale = localeFromSettings(ctx.settings, ctx.locale);
   const children: TspNode[] = [buildWelcomeCard(ctx, locale)];
 
-  for (const item of ctx.items) {
+  const renderTool = (tool: ToolBlock) => buildToolNode(tool, ctx);
+  for (let i = 0; i < ctx.items.length; i++) {
+    const item = ctx.items[i]!;
     switch (item.kind) {
       case "prompt":
         children.push(buildPromptNode(item, ctx, locale));
@@ -164,11 +169,14 @@ export function buildMainRegion(ctx: TranscriptContext): TspNode {
       case "plan":
         children.push(buildPlanToolNode(item, ctx, locale));
         break;
-      case "tool":
-        children.push(buildToolNode(item.data, ctx));
+      case "tool": {
+        const activity = buildActivity(ctx.items, i, locale, renderTool);
+        children.push(activity?.node ?? renderTool(item.data));
+        if (activity) i += activity.count - 1;
         break;
+      }
       case "reply":
-        children.push(buildTextReplyNode(item));
+        children.push(buildTextReplyNode(item, ctx.supportsChartKind));
         break;
       case "agent-notice":
         children.push(buildAgentNoticeNode(item));
@@ -565,7 +573,7 @@ function buildThoughtReplyNode(
     p: {
       key: itemId,
       role: "omp.assistant",
-      chatPart: "thought",
+      chatPart: "reply",
       at,
     },
     c: [
@@ -575,6 +583,8 @@ function buildThoughtReplyNode(
         p: {
           key: "th",
           role: thought.live ? "omp.thinking.live" : "omp.thinking",
+          chatPart: "thought",
+          live: thought.live,
           collapsible: true,
           collapsed,
           head: `${secId}.head`,
@@ -1004,23 +1014,21 @@ export function buildInlineApprovalProps(
   };
 }
 
-export function extractToolExitCode(tool: ToolBlock): number | undefined {
-  if (typeof tool.exitCode === "number" && Number.isFinite(tool.exitCode)) {
-    return tool.exitCode;
-  }
-  if (tool.rawOutput && typeof tool.rawOutput === "object" && !Array.isArray(tool.rawOutput)) {
-    const out = tool.rawOutput as Record<string, unknown>;
-    for (const key of ["exitCode", "exit_code", "exitStatus", "code"]) {
-      const val = out[key];
-      if (typeof val === "number" && Number.isFinite(val)) return val;
-    }
-  }
-  return undefined;
-}
+type Reply = Extract<TranscriptItem, { kind: "reply" }>;
+const chartCache = new WeakMap<Reply, { text: string; nodes?: TspNode[] }>();
 
-function buildTextReplyNode(item: Extract<TranscriptItem, { kind: "reply" }>): TspNode {
+function buildTextReplyNode(item: Reply, charts = false): TspNode {
   const baseId = `main.${item.id}`;
-  const children: TspNode[] = [
+  let parts: TspNode[] | undefined;
+  if (charts && !item.live && !item.interrupted && item.text.includes("|")) {
+    let cached = chartCache.get(item);
+    if (cached?.text !== item.text) {
+      cached = { text: item.text, nodes: chartedReply(item.text, baseId) };
+      chartCache.set(item, cached);
+    }
+    parts = cached.nodes;
+  }
+  const children: TspNode[] = parts ? [...parts] : [
     {
       id: `${baseId}.body`,
       k: "md",

@@ -139,6 +139,12 @@ Features & Command Palette (`Ctrl+Shift+P` / `Cmd+K`) commands:
 
 You can bind any preferred shortcuts to these commands in **Settings › Keyboard**.
 
+## Conversation display
+
+On agents supporting system prompt append, new sessions in both clients ask for brief progress at milestones and rich Markdown when useful. Updates are model-generated, not periodic timers. Set `AGY_OMP_GUIDANCE=0` before starting a new session to opt out. Resuming a session keeps its existing instructions.
+
+In `agy-omp`, Tern folds thoughts with tool work, leaving progress messages visible. Three or more consecutive successful reads or searches share an expandable summary. Tern renders Mermaid, static SVG, callouts, tabs and columns in Markdown. On hosts supporting charts, short two-column comparisons (category and numeric value, consistent units) also get a bar chart after streaming finishes.
+
 ## Slash Commands & Shortcuts (`agy-omp`)
 
 | Command / Key | Action |

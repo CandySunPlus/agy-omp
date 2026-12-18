@@ -57,6 +57,7 @@ export const zh: Record<EnMessageKey, string> = {
   "transcript.bash.cancelled": "已取消",
   "transcript.bash.running": "运行中",
   "transcript.bash.commandFallback": "命令",
+  "transcript.activity": "探索了 {count} 步",
   "transcript.tool.bash": "命令",
   "transcript.tool.edit": "编辑",
   "transcript.tool.write": "写入",

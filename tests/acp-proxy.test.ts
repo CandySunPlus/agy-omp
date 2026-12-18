@@ -20,6 +20,7 @@ import { CommandRegistry } from "../src/commands/registry.ts";
 
 const tempDirs: string[] = [];
 const origXdgConfigHome = process.env.XDG_CONFIG_HOME;
+const origGuidance = process.env.AGY_OMP_GUIDANCE;
 
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -28,6 +29,8 @@ function makeTempDir(prefix: string): string {
 }
 
 afterEach(() => {
+  if (origGuidance === undefined) delete process.env.AGY_OMP_GUIDANCE;
+  else process.env.AGY_OMP_GUIDANCE = origGuidance;
   if (origXdgConfigHome === undefined) {
     delete process.env.XDG_CONFIG_HOME;
   } else {
@@ -345,6 +348,7 @@ describe("AgyAcpProxy helpers for Tern native ACP", () => {
   });
 
   test("injects project MCPs across session/new, load, fork, worker reload & /mcp local commands while preserving client mcpServers", async () => {
+    delete process.env.AGY_OMP_GUIDANCE;
     const xdgDir = makeTempDir("proxy-xdg-");
     process.env.XDG_CONFIG_HOME = xdgDir;
 
@@ -384,7 +388,11 @@ describe("AgyAcpProxy helpers for Tern native ACP", () => {
       if (method === "initialize") {
         return {
           protocolVersion: 1,
-          agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } },
+          agentCapabilities: {
+            loadSession: true,
+            mcpCapabilities: { http: true },
+            _meta: { antigravity: { systemPrompt: { append: true } } },
+          },
         };
       }
       if (method === "session/new") {
@@ -414,11 +422,23 @@ describe("AgyAcpProxy helpers for Tern native ACP", () => {
         jsonrpc: "2.0",
         id: 2,
         method: "session/new",
-        params: { cwd: repoDir, mcpServers: clientServers },
+        params: {
+          cwd: repoDir,
+          mcpServers: clientServers,
+          _meta: {
+            clientKey: "keep",
+            antigravity: { autoReview: false, systemPrompt: { append: "Host instructions" } },
+          },
+        },
       }),
     );
 
     const newCall = upstreamCalls.find((c) => c.method === "session/new")!;
+    const meta = newCall.params._meta;
+    expect(meta.clientKey).toBe("keep");
+    expect(meta.antigravity.autoReview).toBe(false);
+    expect(meta.antigravity.systemPrompt.append).toStartWith("Host instructions\n\n");
+    expect(meta.antigravity.systemPrompt.append).toContain("progress message");
     expect(newCall.params.mcpServers.map((s: any) => s.name)).toEqual(["host-srv", "host-keep"]);
     expect(
       clientMessages.some(
@@ -475,6 +495,7 @@ describe("AgyAcpProxy helpers for Tern native ACP", () => {
     );
     const forkCall = upstreamCalls.find((c) => c.method === "session/fork")!;
     expect(forkCall.params.sessionId).toBe("up-2");
+    expect(forkCall.params).not.toHaveProperty("_meta");
     expect(forkCall.params.mcpServers.map((s: any) => s.name)).toEqual([
       "proj-stdio",
       "host-srv",
@@ -500,6 +521,7 @@ describe("AgyAcpProxy helpers for Tern native ACP", () => {
       }),
     );
     const afterRestore = upstreamCalls.filter((c) => c.method === "session/new").at(-1)!;
+    expect(afterRestore.params._meta).toEqual(meta);
     const restoredHostSrv = afterRestore.params.mcpServers.find((s: any) => s.name === "host-srv");
     expect(restoredHostSrv).toEqual({
       name: "host-srv",
@@ -518,10 +540,23 @@ describe("AgyAcpProxy helpers for Tern native ACP", () => {
       }),
     );
     const loadCall = upstreamCalls.find((c) => c.method === "session/load")!;
+    expect(loadCall.params).not.toHaveProperty("_meta");
     expect(loadCall.params.mcpServers.map((s: any) => s.name)).toEqual([
       "proj-stdio",
       "host-srv",
       "host-keep",
     ]);
+
+    // A client that already supplied our guidance should not get a second copy.
+    const start = upstreamCalls.length;
+    await internal.handleClientLine(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 8,
+        method: "session/new",
+        params: { cwd: repoDir, _meta: meta },
+      }),
+    );
+    expect(upstreamCalls[start]).toMatchObject({ method: "session/new", params: { _meta: meta } });
   });
 });
