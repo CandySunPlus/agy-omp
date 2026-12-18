@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { detectSecretsInText } from "../src/editor/secrets.ts";
 import { buildDockRegion, DRAFT_EDITOR_ID } from "../src/ui/composer.ts";
 import {
+  buildFileTreeNodes,
   buildLayerRegion,
   COMPLETE_ITEM_PREFIX,
   COMPLETE_LIST_ID,
@@ -1175,5 +1177,443 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(liveDiff?.p?.stream).toBe(true);
     expect(doneDiff?.k).toBe("diff");
     expect(doneDiff?.p?.stream).toBeUndefined();
+  });
+
+  test("renders omp.dock.dialog rising approval, secret paste prompt, standalone omp.composer.effort, and hovercards", () => {
+    const quotaSnap = {
+      fetchedAt: Date.parse("2026-12-17T08:05:00Z"),
+      groups: [
+        {
+          name: "Gemini Models",
+          description: "Gemini 4 Neon",
+          buckets: [
+            {
+              id: "g5h",
+              name: "Five Hour",
+              window: "5h",
+              remainingFraction: 0.9,
+              usedFraction: 0.1,
+              remainingPct: 90,
+              usedPct: 10,
+              resetTime: "2026-12-17T10:00:00Z",
+            },
+          ],
+        },
+      ],
+    };
+
+    const img = {
+      id: "img1",
+      name: "shot.png",
+      mimeType: "image/png" as const,
+      data: "AA==",
+      width: 640,
+      height: 480,
+      size: 2048,
+      blobId: "blob-shot",
+    };
+    const paste = {
+      n: 1,
+      token: "[Paste #1, +5 lines]",
+      content: "line1\nline2\nline3\nline4\nline5",
+      lineCount: 5,
+      charCount: 29,
+    };
+
+    // Standalone effort chip + hovercards + annotate action
+    const dockStandalone = buildDockRegion({
+      draftText: "Refactor UI",
+      cursor: 11,
+      decor: [],
+      attachedImages: [img],
+      pastedTexts: [paste],
+      busy: false,
+      connecting: false,
+      workingLabel: "Working",
+      turnStartedAt: null,
+      queuedPrompts: [],
+      hasPendingPermission: true,
+      hasModalOverlay: false,
+      modelLabel: "Orchestrator (Neon)",
+      modeLabel: "Default",
+      effortLevel: "High",
+      effortLevels: ["low", "medium", "high"],
+      hasModeOption: true,
+      hasEffortOption: true,
+      isOrchestrator: true,
+      orchestratorSummary: "Carbon → Neon",
+      usage: null,
+      quota: quotaSnap,
+      tokensPerSec: 0,
+      supportsAnnotate: true,
+      supportsButtonKind: true,
+      supportsButtonsKind: true,
+      dockApproval: {
+        toolCallId: "tc-rm",
+        title: "Run rm -rf build",
+        toolName: "bash",
+        detailCode: { text: "rm -rf build", lang: "bash" },
+        options: [
+          { optionId: "once", name: "Allow once", kind: "allow_once" },
+          { optionId: "always", name: "Always allow", kind: "allow_always" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+        selectedOptionId: "once",
+        drafting: true,
+        navigated: false,
+        armed: false,
+      },
+      settings: { ...SETTINGS, compactThinkingLevel: false },
+      now: Date.parse("2026-12-17T08:05:00Z"),
+    });
+
+    expect(dockStandalone.p?.transition).toBe("layout");
+    const approvalWrapper = dockStandalone.c?.find((n) => n.id === "dock.approval");
+    expect(approvalWrapper?.p?.role).toBe("omp.dock.dialog");
+    expect(approvalWrapper?.p?.motionKey).toBe("dialog");
+
+    const approvalCard = approvalWrapper?.c?.[0];
+    expect(approvalCard?.p?.role).toBe("omp.approval");
+    const termCol = approvalCard?.c?.find((n) => n.id === "dock.approval.term");
+    expect(termCol?.c?.find((n) => n.id === "dock.approval.cmd")?.p?.role).toBe("omp.approval.cmd");
+    const choices = approvalCard?.c?.find((n) => n.id === "dock.approval.choices");
+    expect(choices?.p?.role).toBe("omp.approval.choices");
+    expect(choices?.c?.[0]?.id).toBe("dock.approval.choices.always");
+    const hint = approvalCard?.c
+      ?.find((n) => n.id === "dock.approval.actions")
+      ?.c?.find((n) => n.id === "dock.approval.hint");
+    expect(hint?.p?.text).toBe("Arming…");
+
+    const buttonsGroup = approvalCard?.c
+      ?.find((n) => n.id === "dock.approval.actions")
+      ?.c?.find((n) => n.id === "dock.approval.buttons");
+    expect(buttonsGroup?.k).toBe("buttons");
+    expect(buttonsGroup?.c?.map((b) => b.k)).toEqual(["button", "button"]);
+
+    // Armed dock approval with draft displays steer deny hint
+    const dockArmed = buildDockRegion({
+      draftText: "skip build cleanup",
+      cursor: 18,
+      decor: [],
+      busy: true,
+      connecting: false,
+      workingLabel: "Waiting",
+      turnStartedAt: 1000,
+      queuedPrompts: [],
+      hasPendingPermission: true,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: "High",
+      effortLevels: ["low", "medium", "high"],
+      hasModeOption: true,
+      hasEffortOption: true,
+      usage: null,
+      tokensPerSec: 0,
+      dockApproval: {
+        toolCallId: "tc-rm",
+        title: "Run rm -rf build",
+        options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+        selectedOptionId: "once",
+        drafting: true,
+        navigated: false,
+        armed: true,
+      },
+      settings: SETTINGS,
+      now: 2000,
+    });
+    const armedHint = dockArmed.c
+      ?.find((n) => n.id === "dock.approval")
+      ?.c?.[0]?.c?.find((n) => n.id === "dock.approval.actions")
+      ?.c?.find((n) => n.id === "dock.approval.hint");
+    expect(armedHint?.p?.text).toBe("Enter denies and sends your message");
+
+    // Composer standalone effort chip + hovercards + image annotate action
+    const composer = dockStandalone.c?.find((n) => n.id === "dock.composer");
+    expect(composer?.p?.folded).toBe(true);
+    const chips = composer?.c?.find((n) => n.id === "dock.composer.chips");
+    const imgChip = chips?.c?.find((n) => n.id === "dock.composer.chips.img:img1");
+    expect(imgChip?.p?.hovercard).toBeDefined();
+    expect(imgChip?.p?.actions).toEqual([
+      { act: "preview-image", icon: "pen", title: "Preview & annotate" },
+    ]);
+    const pasteChip = chips?.c?.find((n) => n.id === "dock.composer.chips.paste:1");
+    expect(pasteChip?.p?.hovercard).toBeDefined();
+
+    const bar = composer?.c?.find((n) => n.id === "dock.composer.bar");
+    const modelChip = bar?.c?.find((n) => n.id === "dock.composer.bar.model");
+    expect(modelChip?.p?.hovercard).toBeDefined();
+    expect(modelChip?.c?.find((n) => n.id === "dock.composer.bar.model.icon")?.k).toBe("icon");
+    const effortChip = bar?.c?.find((n) => n.id === "dock.composer.bar.effort");
+    expect(effortChip?.p?.role).toBe("omp.composer.effort");
+    expect(effortChip?.p?.hovercard).toBeDefined();
+    expect(effortChip?.c?.[0]).toMatchObject({
+      k: "effort",
+      p: { level: "high", levels: ["low", "medium", "high"] },
+    });
+    expect(effortChip?.c?.[1]).toMatchObject({ k: "text", p: { text: "high" } });
+
+    const extras = bar?.c?.find((n) => n.id === "dock.composer.bar.extras");
+    expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.orch")?.p?.hovercard).toBeDefined();
+    expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.quota")?.p?.hovercard).toBeDefined();
+
+    // Compact mode moves effort back into model chip
+    const dockCompact = buildDockRegion({
+      draftText: "",
+      cursor: 0,
+      decor: [],
+      busy: false,
+      connecting: false,
+      workingLabel: "Working",
+      turnStartedAt: null,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: "High",
+      effortLevels: ["low", "high"],
+      hasModeOption: true,
+      hasEffortOption: true,
+      usage: null,
+      tokensPerSec: 0,
+      settings: { ...SETTINGS, compactThinkingLevel: true },
+      now: 2000,
+    });
+    const compactBar = dockCompact.c
+      ?.find((n) => n.id === "dock.composer")
+      ?.c?.find((n) => n.id === "dock.composer.bar");
+    expect(compactBar?.c?.some((n) => n.id === "dock.composer.bar.effort")).toBe(false);
+    expect(
+      compactBar?.c
+        ?.find((n) => n.id === "dock.composer.bar.model")
+        ?.c?.find((n) => n.id === "dock.composer.bar.model.effort")?.p?.levels,
+    ).toEqual(["low", "high"]);
+
+    // Secret paste prompt in dock.dialog
+    const rawSecret = "OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop";
+    const secrets = detectSecretsInText(rawSecret);
+    const dockSecret = buildDockRegion({
+      draftText: "",
+      cursor: 0,
+      decor: [],
+      busy: false,
+      connecting: false,
+      workingLabel: "Working",
+      turnStartedAt: null,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: null,
+      hasModeOption: true,
+      hasEffortOption: false,
+      usage: null,
+      tokensPerSec: 0,
+      secretPaste: { secrets, selected: "redact" },
+      settings: SETTINGS,
+      now: 2000,
+    });
+    const secretDialog = dockSecret.c?.find((n) => n.id === "dock.dialog");
+    expect(secretDialog?.p?.role).toBe("omp.dock.dialog");
+    const secretCard = secretDialog?.c?.[0];
+    expect(secretCard?.p?.role).toBe("omp.overlay.hook-select");
+    const censorText = secretCard?.c
+      ?.find((n) => n.id === "dock.dialog.secret.head")
+      ?.c?.find((n) => n.id === "dock.dialog.secret.line")
+      ?.c?.find((n) => n.id === "dock.dialog.secret.value")
+      ?.c?.find((n) => n.id === "dock.dialog.secret.censor")?.p?.spans as Array<{ t: string }>;
+    expect(censorText[0]?.t).not.toContain("1234567890");
+    const secretList = secretCard?.c?.find((n) => n.id === "dock.dialog.secret.options");
+    expect(secretList?.c?.map((o) => o.id)).toEqual([
+      "dock.dialog.secret.options.redact",
+      "dock.dialog.secret.options.plain",
+      "dock.dialog.secret.options.cancel",
+    ]);
+  });
+
+  test("renders all 9 chatPart values, image preview annotate gating, and /usage + /context native kinds", () => {
+    const main = buildMainRegion({
+      agentName: "Google Antigravity",
+      agentVersion: "1.5.32",
+      cwd: "/workspace",
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLabel: "High",
+      connecting: false,
+      connectionError: null,
+      settings: SETTINGS,
+      now: 3000,
+      items: [
+        { id: "p1", kind: "prompt", at: 1000, text: "Check chatPart" },
+        {
+          id: "th1",
+          kind: "thought",
+          at: 1100,
+          data: { id: "th1", text: "Thinking", startedAt: 1100, endedAt: 1200, live: false },
+        },
+        { id: "r1", kind: "reply", at: 1300, text: "Done", live: false },
+        { id: "n-info", kind: "notice", at: 1400, severity: "info", text: "Folded note" },
+        { id: "n-warn", kind: "notice", at: 1500, severity: "warning", text: "Visible warning" },
+      ],
+    });
+    expect(main.c?.find((n) => n.id === "main.e0")?.p?.chatPart).toBe("welcome");
+    expect(main.c?.find((n) => n.id === "main.p1")?.p?.chatPart).toBe("prompt");
+    expect(main.c?.find((n) => n.id === "main.th1")?.p?.chatPart).toBe("thought");
+    expect(main.c?.find((n) => n.id === "main.r1")?.p?.chatPart).toBe("reply");
+    expect(main.c?.find((n) => n.id === "main.n-info")?.p?.chatPart).toBe("note");
+    expect(main.c?.find((n) => n.id === "main.n-warn")?.p?.chatPart).toBe("notice");
+
+    const dockParts = buildDockRegion({
+      draftText: "",
+      cursor: 0,
+      decor: [],
+      busy: true,
+      connecting: false,
+      workingLabel: "Working",
+      turnStartedAt: 1000,
+      queuedPrompts: ["queued"],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: "High",
+      hasModeOption: true,
+      hasEffortOption: true,
+      usage: null,
+      tokensPerSec: 0,
+      planEntries: [{ content: "Task", status: "in_progress", priority: "high" }],
+      settings: SETTINGS,
+      now: 2000,
+    });
+    expect(dockParts.c?.find((n) => n.id === "dock.hud")?.p?.chatPart).toBe("working");
+    expect(dockParts.c?.find((n) => n.id === "dock.queue")?.p?.chatPart).toBe("queue");
+    expect(dockParts.c?.find((n) => n.id === "dock.todo")?.p?.chatPart).toBe("hud");
+
+    // Image preview with and without annotate feature
+    const img = {
+      id: "img1",
+      name: "snap.png",
+      mimeType: "image/png" as const,
+      data: "AA==",
+      width: 200,
+      height: 120,
+      size: 512,
+      blobId: "blob-snap",
+    };
+    const imgAnnotateLayer = buildLayerRegion({
+      overlay: {
+        type: "image-preview",
+        data: { image: img, supportsAnnotate: true, supportsButtonKind: true, supportsButtonsKind: true },
+      },
+      completion: null,
+      permission: null,
+    });
+    const imgOverlay = imgAnnotateLayer.c?.[0];
+    expect(imgOverlay?.p?.anchor).toEqual({ node: "dock.composer.chips.img:img1", side: "above" });
+    expect(imgOverlay?.c?.[0]).toMatchObject({
+      id: "layer.chipPreview.body",
+      k: "image",
+      p: { blob: "blob-snap", actions: { click: "annotate" } },
+    });
+
+    const imgNoAnnotateLayer = buildLayerRegion({
+      overlay: {
+        type: "image-preview",
+        data: { image: img, supportsAnnotate: false },
+      },
+      completion: null,
+      permission: null,
+    });
+    expect(imgNoAnnotateLayer.c?.[0]?.c?.[0]?.p?.actions).toBeUndefined();
+
+    // Native /usage with tabs, chart, rule, button, buttons
+    const usageNativeLayer = buildLayerRegion({
+      overlay: {
+        type: "usage",
+        data: {
+          snapshot: {
+            fetchedAt: Date.parse("2026-12-17T08:05:00Z"),
+            groups: [
+              {
+                name: "Gemini Models",
+                buckets: [
+                  {
+                    id: "g5h",
+                    name: "Five Hour",
+                    window: "5h",
+                    remainingFraction: 0.2,
+                    usedFraction: 0.8,
+                    remainingPct: 20,
+                    usedPct: 80,
+                    resetTime: "2026-12-17T10:00:00Z",
+                  },
+                ],
+              },
+            ],
+          },
+          loading: false,
+          activeModelLabel: "Gemini 4 Neon",
+          sessionUsage: null,
+          turnCount: 2,
+          tab: "overview",
+          supportsTabsKind: true,
+          supportsChartKind: true,
+          supportsRuleKind: true,
+          supportsButtonKind: true,
+          supportsButtonsKind: true,
+          now: Date.parse("2026-12-17T08:05:00Z"),
+        },
+      },
+      completion: null,
+      permission: null,
+    });
+    const usageBody = usageNativeLayer.c?.[0]?.c?.find((n) => n.id === "layer.usage.body");
+    expect(usageBody?.c?.find((n) => n.id === "layer.usage.body.tabs")?.k).toBe("tabs");
+    expect(usageBody?.c?.find((n) => n.id === "layer.usage.body.chart")?.k).toBe("chart");
+    expect(usageBody?.c?.find((n) => n.id === "layer.usage.body.rule")?.k).toBe("rule");
+    const usageFoot = usageNativeLayer.c?.[0]?.c?.find((n) => n.id === "layer.usage.foot");
+    expect(usageFoot?.c?.find((n) => n.id === "layer.usage.foot.buttons")?.k).toBe("buttons");
+
+    // Native /context with progress (waiting usage), rule, and file tree
+    const tree = buildFileTreeNodes(["src/ui/composer.ts", "src/app.ts", "README.md"]);
+    expect(tree[0]?.label).toBe("src");
+    expect(tree[1]?.label).toBe("README.md");
+
+    const contextNativeLayer = buildLayerRegion({
+      overlay: {
+        type: "context",
+        data: {
+          sessionId: "sess-1",
+          cwd: "/workspace",
+          modelLabel: "Gemini 4 Neon",
+          effortLabel: "High",
+          modeLabel: "Default",
+          isOrchestrator: false,
+          orchestratorSummary: "",
+          usage: null,
+          turnCount: 1,
+          skillCount: 5,
+          toolCount: 3,
+          touchedFiles: ["src/ui/composer.ts", "src/app.ts", "README.md"],
+          supportsProgressKind: true,
+          supportsRuleKind: true,
+          supportsTreeKind: true,
+          supportsButtonKind: true,
+          supportsButtonsKind: true,
+        },
+      },
+      completion: null,
+      permission: null,
+    });
+    const ctxBody = contextNativeLayer.c?.[0]?.c?.find((n) => n.id === "layer.context.body");
+    expect(ctxBody?.c?.find((n) => n.id === "layer.context.body.progress")?.k).toBe("progress");
+    expect(ctxBody?.c?.find((n) => n.id === "layer.context.body.rule")?.k).toBe("rule");
+    const filesTree = ctxBody
+      ?.c?.find((n) => n.id === "layer.context.body.files")
+      ?.c?.find((n) => n.id === "layer.context.body.files.tree");
+    expect(filesTree?.k).toBe("tree");
+    expect((filesTree?.p?.nodes as unknown[])?.length).toBe(2);
   });
 });

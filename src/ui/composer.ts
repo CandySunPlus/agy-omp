@@ -1,9 +1,129 @@
-import { type AgyQuotaSnapshot, formatQuotaSummarySeg } from "../acp/agy-usage.ts";
-import type { AcpPlanEntry, AcpUsageUpdate } from "../acp/types.ts";
+import { type AgyQuotaSnapshot, formatQuotaSummarySeg, formatResetCountdown, selectActiveQuotaGroup } from "../acp/agy-usage.ts";
+import type { AcpPermissionOption, AcpPlanEntry, AcpUsageUpdate } from "../acp/types.ts";
 import { type AttachedImage, formatImageMeta, type PastedTextChip } from "../editor/clipboard.ts";
+import { type DetectedSecret, maskSecretPreview } from "../editor/secrets.ts";
 import type { EditorDecor } from "../editor/state.ts";
-import type { TspNode } from "../tsp/types.ts";
+import type { TspNode, TspPropNode } from "../tsp/types.ts";
+import type { DiffHunk } from "./diff-util.ts";
 import type { UiSettings } from "./transcript.ts";
+
+export const APPROVE_ARM_MS = 500;
+
+export interface DockApprovalData {
+  toolCallId: string;
+  title: string;
+  toolName?: string;
+  detailCode?: { text: string; lang: string };
+  detailDiff?: { hunks: DiffHunk[]; lang?: string };
+  options: AcpPermissionOption[];
+  selectedOptionId: string;
+  drafting: boolean;
+  navigated: boolean;
+  armed: boolean;
+}
+
+export interface SecretPastePromptData {
+  secrets: DetectedSecret[];
+  selected: "redact" | "plain" | "cancel";
+}
+
+export interface ActionButtonOptions {
+  id: string;
+  key: string;
+  label: string;
+  act: string;
+  keys?: string[];
+  icon?: string;
+  variant?: "default" | "primary" | "quiet" | "danger";
+  tone?: string;
+  title?: string;
+  supportsButtonKind?: boolean;
+}
+
+/**
+ * Builds either a native TSP `button` node or the fallback `row` (`role: "omp.btn"`) button.
+ */
+export function buildActionButton(opts: ActionButtonOptions): TspNode {
+  if (opts.supportsButtonKind) {
+    return {
+      id: opts.id,
+      k: "button",
+      p: {
+        key: opts.key,
+        text: opts.label,
+        ...(opts.icon ? { icon: opts.icon } : {}),
+        ...(opts.keys && opts.keys.length > 0 ? { keys: opts.keys } : {}),
+        variant:
+          opts.variant ??
+          (opts.tone === "accent"
+            ? "primary"
+            : opts.tone === "error" || opts.tone === "danger"
+              ? "danger"
+              : "default"),
+        ...(opts.title ? { title: opts.title } : {}),
+        actions: { click: opts.act },
+      },
+    };
+  }
+
+  const rowChildren: TspNode[] = [
+    {
+      id: `${opts.id}.label`,
+      k: "text",
+      p: { text: opts.label, key: "label" },
+    },
+  ];
+  if (opts.keys && opts.keys.length > 0) {
+    rowChildren.push({
+      id: `${opts.id}.keys`,
+      k: "kbd",
+      p: { keys: opts.keys, key: "keys" },
+    });
+  }
+  return {
+    id: opts.id,
+    k: "row",
+    p: {
+      align: "center",
+      gap: "xs",
+      key: opts.key,
+      role: "omp.btn",
+      ...(opts.tone ? { tone: opts.tone } : {}),
+      ...(opts.title ? { title: opts.title } : {}),
+      actions: { click: opts.act },
+    },
+    c: rowChildren,
+  };
+}
+
+/**
+ * Wraps action buttons inside a native `buttons` strip when supported, otherwise returns them flat.
+ */
+export function wrapButtonsGroup(
+  id: string,
+  key: string,
+  buttons: TspNode[],
+  supportsButtonsKind?: boolean,
+  label?: string,
+  variant: "joined" | "split" | "toolbar" = "toolbar",
+): TspNode[] {
+  if (supportsButtonsKind && buttons.length > 0) {
+    return [
+      {
+        id,
+        k: "buttons",
+        p: {
+          key,
+          variant,
+          size: "sm",
+          ...(label ? { label } : {}),
+        },
+        c: buttons,
+      },
+    ];
+  }
+  return buttons;
+}
 
 export interface ComposerContext {
   draftText: string;
@@ -23,6 +143,7 @@ export interface ComposerContext {
   modeLabel: string;
   isYoloMode?: boolean;
   effortLevel: string | null;
+  effortLevels?: string[];
   hasModeOption: boolean;
   hasEffortOption: boolean;
   isOrchestrator?: boolean;
@@ -31,6 +152,11 @@ export interface ComposerContext {
   quota?: AgyQuotaSnapshot | null;
   tokensPerSec: number;
   supportsRateKind?: boolean;
+  supportsAnnotate?: boolean;
+  supportsButtonKind?: boolean;
+  supportsButtonsKind?: boolean;
+  dockApproval?: DockApprovalData | null;
+  secretPaste?: SecretPastePromptData | null;
   planEntries?: AcpPlanEntry[];
   settings: UiSettings;
   now: number;
@@ -54,6 +180,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       p: {
         key: "hud",
         role: "omp.hud.status",
+        chatPart: "working",
       },
       c: [
         {
@@ -232,6 +359,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         gap: "xs",
         key: "queue",
         role: "omp.queue",
+        chatPart: "queue",
       },
       c: queueItems,
     });
@@ -318,6 +446,14 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         blob: img.blobId,
         removable: true,
         ...(img.path ? { path: img.path } : {}),
+        hovercard: buildImageHovercard(img, Boolean(ctx.supportsAnnotate)),
+        actions: [
+          {
+            act: "preview-image",
+            icon: ctx.supportsAnnotate ? "pen" : "eye",
+            title: ctx.supportsAnnotate ? "Preview & annotate" : "Preview image",
+          },
+        ],
       },
     });
   }
@@ -339,6 +475,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         tone: "accent",
         head: [{ t: `Paste #${paste.n}`, s: "strong" }],
         title: "Click to preview & edit · right-click to remove",
+        hovercard: buildPasteHovercard(paste, countLabel),
         actions: {
           click: `preview-paste=${paste.n}`,
           menu: [{ id: `remove-paste=${paste.n}`, label: "Remove", icon: "x", danger: true }],
@@ -404,7 +541,11 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           ...(ctx.decor.length > 0 ? { decor: ctx.decor } : {}),
           ...(ctx.ghost ? { ghost: ctx.ghost } : {}),
           placeholder: "Ask Antigravity — / commands · @ files · Ctrl+V image",
-          sendable: !ctx.connecting && !ctx.hasPendingPermission && !ctx.hasModalOverlay,
+          sendable:
+            !ctx.connecting &&
+            !ctx.hasPendingPermission &&
+            !ctx.hasModalOverlay &&
+            !ctx.secretPaste,
           readonly: ctx.connecting,
           maxLines: 18,
         },
@@ -415,14 +556,21 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
   // Composer bottom bar
   const barChildren: TspNode[] = [];
 
-  // Model selector chip (+ effort ring or model icon)
+  // Model selector chip (plus optional compact effort ring when compactThinkingLevel is enabled)
+  const rawLevels = ctx.effortLevels
+    ?.map((lvl) => normalizeEffortLevel(lvl))
+    .filter((lvl) => lvl.length > 0);
+  const effortLevels = rawLevels && rawLevels.length > 0 ? [...new Set(rawLevels)] : undefined;
+  const compactEffort = Boolean(ctx.settings.compactThinkingLevel);
+
   const modelChildren: TspNode[] = [];
-  if (ctx.effortLevel) {
+  if (ctx.effortLevel && compactEffort) {
     modelChildren.push({
       id: "dock.composer.bar.model.effort",
       k: "effort",
       p: {
         level: normalizeEffortLevel(ctx.effortLevel),
+        ...(effortLevels ? { levels: effortLevels } : {}),
         key: "effort",
         role: "omp.composer.model.effort",
         title: `Thinking: ${capitalize(ctx.effortLevel)} · click to cycle  ⇧⇥`,
@@ -457,10 +605,48 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       role: "omp.composer.model",
       composerPart: "model",
       title: `Model: ${ctx.modelLabel} · click to switch`,
+      hovercard: buildModelHovercard(ctx),
       actions: { click: "open-model" },
     },
     c: modelChildren,
   });
+
+  // Standalone thinking effort chip (`omp.composer.effort`) when not compacted into model chip
+  if (ctx.effortLevel && !compactEffort) {
+    const normEffort = normalizeEffortLevel(ctx.effortLevel);
+    const effortChildren: TspNode[] = [
+      {
+        id: "dock.composer.bar.effort.glyph",
+        k: "effort",
+        p: {
+          key: "glyph",
+          level: normEffort,
+          ...(effortLevels ? { levels: effortLevels } : {}),
+        },
+      },
+    ];
+    if (normEffort !== "persistent") {
+      effortChildren.push({
+        id: "dock.composer.bar.effort.level",
+        k: "text",
+        p: { key: "level", text: normEffort, wrap: "none" },
+      });
+    }
+    barChildren.push({
+      id: "dock.composer.bar.effort",
+      k: "row",
+      p: {
+        align: "center",
+        gap: "xs",
+        key: "effort",
+        role: "omp.composer.effort",
+        title: `Thinking effort: ${capitalize(ctx.effortLevel)} · click to cycle  ⇧⇥`,
+        hovercard: buildEffortHovercard(ctx.effortLevel, ctx.effortLevels),
+        actions: { click: ctx.hasEffortOption ? "cycle-effort" : "open-effort" },
+      },
+      c: effortChildren,
+    });
+  }
 
   // Mode selector chip
   if (!ctx.connecting && ctx.hasModeOption) {
@@ -512,6 +698,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         text: ctx.orchestratorSummary,
         priority: 20,
         title: "Orchestrator Planner → Worker (/orch, Alt+O)",
+        hovercard: buildOrchestratorHovercard(ctx.orchestratorSummary),
         actions: { click: "open-orchestrator" },
       },
     });
@@ -529,6 +716,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           ...(seg.tone ? { tone: seg.tone } : {}),
           priority: 18,
           title: seg.tooltip,
+          hovercard: buildQuotaHovercard(ctx.quota, ctx.modelLabel, ctx.now),
           actions: { click: "open-usage" },
         },
       });
@@ -622,6 +810,30 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     c: barChildren,
   });
 
+  if (ctx.dockApproval) {
+    dockChildren.push({
+      id: "dock.approval",
+      k: "col",
+      p: {
+        key: "approval",
+        role: "omp.dock.dialog",
+        motionKey: "dialog",
+      },
+      c: [buildDockApprovalCard(ctx.dockApproval, ctx)],
+    });
+  } else if (ctx.secretPaste) {
+    dockChildren.push({
+      id: "dock.dialog",
+      k: "col",
+      p: {
+        key: "dialog",
+        role: "omp.dock.dialog",
+        motionKey: "dialog",
+      },
+      c: [buildSecretPasteCard(ctx.secretPaste, ctx)],
+    });
+  }
+
   dockChildren.push({
     id: "dock.composer",
     k: "col",
@@ -631,7 +843,9 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       composerPart: "composer",
       markdown: true,
       foldUnfocused: true,
-      ...(ctx.hasPendingPermission || ctx.hasModalOverlay ? { folded: true } : {}),
+      ...(ctx.hasPendingPermission || ctx.hasModalOverlay || ctx.secretPaste
+        ? { folded: true }
+        : {}),
     },
     c: composerChildren,
   });
@@ -639,7 +853,517 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
   return {
     id: "dock",
     k: "col",
+    p: { transition: "layout" },
     c: dockChildren,
+  };
+}
+
+function buildDockApprovalCard(approval: DockApprovalData, ctx: ComposerContext): TspNode {
+  const termChildren: TspNode[] = [];
+  const barChildren: TspNode[] = [];
+  if (approval.toolName) {
+    const cleanTool = approval.toolName.replace(/_(\w)/g, (_, c: string) => c.toUpperCase());
+    barChildren.push({
+      id: "dock.approval.icon",
+      k: "icon",
+      p: {
+        key: "icon",
+        role: "omp.approval.icon",
+        name: `tool.${cleanTool}`,
+      },
+    });
+  }
+  barChildren.push({
+    id: "dock.approval.title",
+    k: "text",
+    p: {
+      key: "title",
+      role: "omp.approval.title",
+      grow: 1,
+      truncate: "end",
+      text: approval.title || "Allow tool execution?",
+    },
+  });
+  termChildren.push({
+    id: "dock.approval.bar",
+    k: "row",
+    p: {
+      key: "bar",
+      role: "omp.approval.bar",
+      align: "center",
+      gap: "sm",
+    },
+    c: barChildren,
+  });
+
+  if (approval.detailDiff && approval.detailDiff.hunks.length > 0) {
+    termChildren.push({
+      id: "dock.approval.diff",
+      k: "diff",
+      p: {
+        key: "diff",
+        hunks: approval.detailDiff.hunks,
+        ...(approval.detailDiff.lang ? { lang: approval.detailDiff.lang } : {}),
+      },
+    });
+  } else if (approval.detailCode && approval.detailCode.text) {
+    if (approval.detailCode.lang === "bash") {
+      termChildren.push({
+        id: "dock.approval.cmd",
+        k: "row",
+        p: {
+          key: "cmd",
+          role: "omp.approval.cmd",
+          align: "start",
+          gap: "sm",
+        },
+        c: [
+          {
+            id: "dock.approval.ps1",
+            k: "text",
+            p: { key: "ps1", role: "omp.approval.ps1", text: "$" },
+          },
+          {
+            id: "dock.approval.code",
+            k: "code",
+            p: {
+              key: "code",
+              role: "omp.approval.shell",
+              text: approval.detailCode.text,
+              lang: "bash",
+              grow: 1,
+            },
+          },
+        ],
+      });
+    } else {
+      termChildren.push({
+        id: "dock.approval.code",
+        k: "code",
+        p: {
+          key: "code",
+          role: "omp.approval.code",
+          text: approval.detailCode.text,
+          lang: approval.detailCode.lang,
+        },
+      });
+    }
+  }
+
+  const cardChildren: TspNode[] = [
+    {
+      id: "dock.approval.term",
+      k: "col",
+      p: { key: "term", role: "omp.approval.term" },
+      c: termChildren,
+    },
+  ];
+
+  const allowOpts = approval.options.filter(
+    (o) => o.kind !== "reject_once" && o.kind !== "reject_always",
+  );
+  const primaryAllow = allowOpts.find((o) => o.kind === "allow_once") ?? allowOpts[0];
+  const extraAllows = allowOpts.filter((o) => o !== primaryAllow);
+
+  if (extraAllows.length > 0) {
+    const selectedItemId = extraAllows.some((o) => o.optionId === approval.selectedOptionId)
+      ? `dock.approval.choices.${approval.selectedOptionId}`
+      : null;
+    cardChildren.push({
+      id: "dock.approval.choices",
+      k: "list",
+      p: {
+        key: "choices",
+        role: "omp.approval.choices",
+        selected: selectedItemId,
+      },
+      c: extraAllows.map((opt) => ({
+        id: `dock.approval.choices.${opt.optionId}`,
+        k: "item",
+        p: {
+          key: opt.optionId,
+          role: "omp.approval.choice",
+          label: opt.name,
+        },
+      })),
+    });
+  }
+
+  const denySelected =
+    approval.selectedOptionId === "deny" || (approval.drafting && !approval.navigated);
+  const approveSelected =
+    Boolean(primaryAllow) &&
+    approval.selectedOptionId === primaryAllow?.optionId &&
+    !(approval.drafting && !approval.navigated);
+
+  const hintText = !approval.armed
+    ? "Arming…"
+    : approval.drafting && !approval.navigated
+      ? "Enter denies and sends your message"
+      : "";
+
+  const actionBtns: TspNode[] = [
+    buildActionButton({
+      id: "dock.approval.deny",
+      key: "deny",
+      label: "Deny",
+      act: "perm-deny",
+      keys: ["escape"],
+      variant: denySelected ? "danger" : "default",
+      ...(denySelected ? { tone: "error" } : {}),
+      title: "Deny this call  escape",
+      supportsButtonKind: ctx.supportsButtonKind,
+    }),
+  ];
+  if (primaryAllow) {
+    actionBtns.push(
+      buildActionButton({
+        id: "dock.approval.approve",
+        key: "approve",
+        label: primaryAllow.name || "Approve",
+        act: `perm-opt:${primaryAllow.optionId}`,
+        keys: ["enter"],
+        variant: approveSelected ? "primary" : "default",
+        ...(approveSelected ? { tone: "accent" } : {}),
+        title: approval.armed
+          ? `${primaryAllow.name || "Approve"}  enter`
+          : "Arming… (preventing accidental Enter)",
+        supportsButtonKind: ctx.supportsButtonKind,
+      }),
+    );
+  }
+
+  cardChildren.push({
+    id: "dock.approval.actions",
+    k: "row",
+    p: {
+      key: "actions",
+      role: "omp.actions",
+      align: "center",
+      gap: "sm",
+    },
+    c: [
+      {
+        id: "dock.approval.hint",
+        k: "text",
+        p: {
+          key: "hint",
+          role: "omp.approval.hint",
+          truncate: "end",
+          text: hintText,
+        },
+      },
+      { id: "dock.approval.actions.fill", k: "spacer", p: { grow: 1, key: "fill" } },
+      ...wrapButtonsGroup(
+        "dock.approval.buttons",
+        "buttons",
+        actionBtns,
+        ctx.supportsButtonsKind,
+        "Approval actions",
+        "joined",
+      ),
+    ],
+  });
+
+  return {
+    id: "dock.approval.card",
+    k: "col",
+    p: {
+      key: "card",
+      role: "omp.approval",
+      gap: "md",
+    },
+    c: cardChildren,
+  };
+}
+
+function buildSecretPasteCard(prompt: SecretPastePromptData, ctx: ComposerContext): TspNode {
+  const first = prompt.secrets[0];
+  const countSuffix = prompt.secrets.length > 1 ? ` (${prompt.secrets.length} found)` : "";
+  const titleText = `Secret detected${countSuffix}`;
+  const maskedText = first ? maskSecretPreview(first) : "••••";
+  const factsText = first
+    ? `${first.kind} · ${first.length} chars`
+    : `${prompt.secrets.length} secrets`;
+
+  const options = [
+    {
+      id: "redact",
+      icon: "lock",
+      label: "Paste redacted",
+      detail: "Replace detected secrets with [REDACTED] placeholders",
+    },
+    {
+      id: "plain",
+      icon: "eye",
+      label: "Paste as plain text",
+      detail: "Insert original clipboard text that the model can read",
+    },
+    {
+      id: "cancel",
+      icon: "x",
+      label: "Cancel paste",
+      detail: "Discard this paste without modifying your draft",
+    },
+  ] as const;
+
+  const actionButtons = [
+    buildActionButton({
+      id: "dock.dialog.secret.cancel",
+      key: "cancel",
+      label: "Cancel",
+      act: "secret-cancel",
+      keys: ["escape"],
+      variant: "quiet",
+      title: "Cancel paste  escape",
+      supportsButtonKind: ctx.supportsButtonKind,
+    }),
+    buildActionButton({
+      id: "dock.dialog.secret.plain",
+      key: "plain",
+      label: "Paste plain",
+      act: "secret-plain",
+      variant: prompt.selected === "plain" ? "primary" : "default",
+      ...(prompt.selected === "plain" ? { tone: "accent" } : {}),
+      title: "Paste original text",
+      supportsButtonKind: ctx.supportsButtonKind,
+    }),
+    buildActionButton({
+      id: "dock.dialog.secret.redact",
+      key: "redact",
+      label: "Paste redacted",
+      act: "secret-redact",
+      keys: ["enter"],
+      variant: prompt.selected === "redact" ? "primary" : "default",
+      ...(prompt.selected === "redact" ? { tone: "accent" } : {}),
+      title: "Paste redacted text  enter",
+      supportsButtonKind: ctx.supportsButtonKind,
+    }),
+  ];
+
+  return {
+    id: "dock.dialog.secret",
+    k: "col",
+    p: {
+      key: "secret",
+      role: "omp.overlay.hook-select",
+      gap: "sm",
+    },
+    c: [
+      {
+        id: "dock.dialog.secret.head",
+        k: "col",
+        p: { key: "head", role: "omp.hook-select.head", gap: "xs" },
+        c: [
+          {
+            id: "dock.dialog.secret.line",
+            k: "row",
+            p: { key: "line", role: "omp.secret-paste.line", align: "center", gap: "md" },
+            c: [
+              {
+                id: "dock.dialog.secret.title",
+                k: "text",
+                p: { key: "title", role: "omp.hook-select.title", spans: [{ t: titleText }] },
+              },
+              {
+                id: "dock.dialog.secret.value",
+                k: "row",
+                p: { key: "value", role: "omp.secret-paste.value", align: "center" },
+                c: [
+                  {
+                    id: "dock.dialog.secret.censor",
+                    k: "text",
+                    p: {
+                      key: "censor",
+                      role: "omp.secret-paste.censor",
+                      spans: [{ t: maskedText, s: "mono" }],
+                    },
+                  },
+                ],
+              },
+              {
+                id: "dock.dialog.secret.facts",
+                k: "text",
+                p: {
+                  key: "facts",
+                  role: "omp.secret-paste.facts",
+                  spans: [{ t: factsText, s: "muted" }],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "dock.dialog.secret.options",
+        k: "list",
+        p: {
+          key: "list",
+          role: "omp.hook-select.options",
+          selected: `dock.dialog.secret.options.${prompt.selected}`,
+        },
+        c: options.map((opt) => ({
+          id: `dock.dialog.secret.options.${opt.id}`,
+          k: "item",
+          p: {
+            key: opt.id,
+            icon: opt.icon,
+            label: opt.label,
+            detail: [{ t: opt.detail, s: "muted" }],
+          },
+        })),
+      },
+      {
+        id: "dock.dialog.secret.actions",
+        k: "row",
+        p: { key: "actions", role: "omp.actions", align: "center", gap: "sm" },
+        c: [
+          {
+            id: "dock.dialog.secret.help",
+            k: "text",
+            p: {
+              key: "help",
+              spans: [{ t: "↑↓ choose · enter confirm · esc discard", s: "muted" }],
+              truncate: "end",
+              lines: 1,
+            },
+          },
+          { id: "dock.dialog.secret.fill", k: "spacer", p: { grow: 1, key: "fill" } },
+          ...wrapButtonsGroup(
+            "dock.dialog.secret.buttons",
+            "buttons",
+            actionButtons,
+            ctx.supportsButtonsKind,
+            "Secret paste actions",
+            "toolbar",
+          ),
+        ],
+      },
+    ],
+  };
+}
+
+function buildModelHovercard(ctx: ComposerContext): TspPropNode {
+  const children: TspPropNode[] = [
+    { k: "text", p: { spans: [{ t: ctx.modelLabel, s: "strong" }] } },
+  ];
+  const metaParts: string[] = [];
+  if (ctx.effortLevel) metaParts.push(`Effort: ${capitalize(ctx.effortLevel)}`);
+  if (ctx.modeLabel) metaParts.push(`Mode: ${ctx.modeLabel}`);
+  if (metaParts.length > 0) {
+    children.push({ k: "text", p: { spans: [{ t: metaParts.join(" · "), s: "muted" }] } });
+  }
+  if (ctx.isOrchestrator && ctx.orchestratorSummary) {
+    children.push({
+      k: "text",
+      p: { spans: [{ t: `Orchestrator: ${ctx.orchestratorSummary}`, s: "accent" }] },
+    });
+  }
+  children.push({
+    k: "text",
+    p: { spans: [{ t: "Click to switch model · Alt+P", s: "dim" }] },
+  });
+  return { k: "col", p: { gap: "xs" }, c: children };
+}
+
+function buildEffortHovercard(
+  effortLevel: string,
+  effortLevels?: readonly string[],
+): TspPropNode {
+  const children: TspPropNode[] = [
+    {
+      k: "text",
+      p: { spans: [{ t: `Thinking effort: ${capitalize(effortLevel)}`, s: "strong" }] },
+    },
+  ];
+  if (effortLevels && effortLevels.length > 0) {
+    children.push({
+      k: "text",
+      p: { spans: [{ t: `Levels: ${effortLevels.join(" · ")}`, s: "muted" }] },
+    });
+  }
+  children.push({
+    k: "text",
+    p: { spans: [{ t: "Click to cycle · ⇧Tab", s: "dim" }] },
+  });
+  return { k: "col", p: { gap: "xs" }, c: children };
+}
+
+function buildOrchestratorHovercard(summary: string): TspPropNode {
+  return {
+    k: "col",
+    p: { gap: "xs" },
+    c: [
+      { k: "text", p: { spans: [{ t: "Orchestrator Pair", s: "strong" }] } },
+      { k: "text", p: { spans: [{ t: summary, s: "accent" }] } },
+      { k: "text", p: { spans: [{ t: "Click to configure · /orch · Alt+O", s: "dim" }] } },
+    ],
+  };
+}
+
+function buildQuotaHovercard(
+  quota: AgyQuotaSnapshot,
+  modelLabel: string,
+  now: number,
+): TspPropNode {
+  const group = selectActiveQuotaGroup(quota, modelLabel) ?? quota.groups[0];
+  const children: TspPropNode[] = [
+    { k: "text", p: { spans: [{ t: group?.name ?? "Antigravity Quota", s: "strong" }] } },
+  ];
+  for (const b of group?.buckets ?? []) {
+    const winLabel = b.window === "5h" ? "5h" : b.window === "weekly" ? "Weekly" : b.name;
+    const reset = formatResetCountdown(b.resetTime, now);
+    const line = `${winLabel}: ${b.remainingPct}% left${reset ? ` · resets in ${reset}` : ""}`;
+    children.push({ k: "text", p: { spans: [{ t: line, s: "muted" }] } });
+  }
+  children.push({
+    k: "text",
+    p: { spans: [{ t: "Click to inspect · Alt+U", s: "dim" }] },
+  });
+  return { k: "col", p: { gap: "xs" }, c: children };
+}
+
+function buildPasteHovercard(paste: PastedTextChip, countLabel: string): TspPropNode {
+  const excerpt = paste.content.split("\n", 6).join("\n");
+  return {
+    k: "col",
+    p: { gap: "xs", max: { w: "60ch" } },
+    c: [
+      { k: "text", p: { spans: [{ t: `Paste #${paste.n} · ${countLabel}`, s: "strong" }] } },
+      { k: "text", p: { spans: [{ t: excerpt, s: "muted mono" }], wrap: "word", lines: 6 } },
+      { k: "text", p: { spans: [{ t: "Click to preview & edit", s: "dim" }] } },
+    ],
+  };
+}
+
+function buildImageHovercard(img: AttachedImage, supportsAnnotate: boolean): TspPropNode {
+  return {
+    k: "col",
+    p: { gap: "xs" },
+    c: [
+      {
+        k: "image",
+        p: {
+          blob: img.blobId,
+          alt: img.name,
+          ...(img.width ? { w: img.width } : {}),
+          ...(img.height ? { h: img.height } : {}),
+          max: { w: "40ch", h: "12lines" },
+        },
+      },
+      { k: "text", p: { spans: [{ t: img.name, s: "strong" }] } },
+      {
+        k: "text",
+        p: {
+          spans: [
+            {
+              t: `${formatImageMeta(img)}${supportsAnnotate ? " · Click pen to annotate" : ""}`,
+              s: "muted",
+            },
+          ],
+        },
+      },
+    ],
   };
 }
 

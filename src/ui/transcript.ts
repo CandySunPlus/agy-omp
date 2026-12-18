@@ -86,9 +86,11 @@ export interface UiSettings {
   showUsage: boolean;
   syncAgySettings?: boolean;
   recentCommands?: string[];
-  permissionStyle?: "inline" | "modal";
+  permissionStyle?: "inline" | "dock" | "modal";
   showTodoHud?: boolean;
   useToasts?: boolean;
+  compactThinkingLevel?: boolean;
+  secretPasteGuard?: boolean;
   attachmentStyle?: "tile" | "chip" | "pill";
   autocompleteStyle?: "bar" | "list";
   hostChips?: Array<"place" | "git" | "pull">;
@@ -301,6 +303,7 @@ function buildWelcomeCard(ctx: TranscriptContext): TspNode {
     p: {
       key: "e0",
       role: "omp.welcome.block",
+      chatPart: "welcome",
     },
     c: [
       { id: "main.e0.top", k: "spacer", p: { key: "top", size: "sm" } },
@@ -496,7 +499,7 @@ function buildThoughtReplyNode(
     p: {
       key: itemId,
       role: "omp.assistant",
-      chatPart: "reply",
+      chatPart: "thought",
       at,
     },
     c: [
@@ -1055,6 +1058,8 @@ function buildNoticeRowNode(item: Extract<TranscriptItem, { kind: "notice" }>): 
         : "omp.notice.info";
   const iconName =
     item.severity === "error" ? "x-circle" : item.severity === "warning" ? "warn" : "info";
+  const noticeChatPart =
+    item.severity === "info" ? { chatPart: "note" } : { chatPart: "notice" };
 
   return {
     id: baseId,
@@ -1065,7 +1070,7 @@ function buildNoticeRowNode(item: Extract<TranscriptItem, { kind: "notice" }>): 
       gap: "sm",
       align: "start",
       key: item.id,
-      chatPart: "notice",
+      ...noticeChatPart,
     },
     c: [
       {

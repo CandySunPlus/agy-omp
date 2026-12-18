@@ -1,5 +1,20 @@
 export type TspNodeProps = Record<string, unknown>;
 
+export type TspScrollBy = "line-up" | "line-down" | "page-up" | "page-down" | "start" | "end";
+
+export interface TspPicture {
+  mime: "image/png" | "image/jpeg";
+  data: string;
+  w: number;
+  h: number;
+}
+
+export interface TspPropNode {
+  k: string;
+  p?: TspNodeProps;
+  c?: TspPropNode[];
+}
+
 export interface TspNode {
   id: string;
   k: string;
@@ -17,9 +32,14 @@ export type TspOp =
   | ["settle", string]
   | ["focus", string | null]
   | ["reveal", string, "start" | "end" | "nearest"]
-  | ["scroll", string, "line-up" | "line-down" | "page-up" | "page-down" | "start" | "end"]
+  | ["scroll", string, TspScrollBy]
   | ["suspend"]
   | ["resume"];
+
+export interface TspBlobsReply {
+  r: "blobs";
+  have: string[];
+}
 
 export interface TspHelloReply {
   r: "hello";
@@ -79,7 +99,7 @@ export interface KeyEvent {
 }
 
 export type ParsedInput =
-  | { type: "tsp-reply"; payload: TspHelloReply | Record<string, unknown> }
+  | { type: "tsp-reply"; payload: TspHelloReply | TspBlobsReply | Record<string, unknown> }
   | { type: "tsp-event"; payload: TspEvent }
   | { type: "da1" }
   | { type: "paste"; text: string }

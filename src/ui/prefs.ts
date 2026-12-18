@@ -442,13 +442,14 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
       {
         id: "ui:permissionStyle",
         label: "Permission prompts",
-        hint: "Inline renders approval scopes directly inside the tool card like OMP",
+        hint: "Dock dialog rises above composer; inline renders inside tool card",
         changed: permStyle !== "inline",
         defaultLabel: "Inline on tool",
         control: {
           k: "choice",
           value: permStyle,
           options: [
+            { value: "dock", label: "Dock dialog", detail: "Rise above composer like OMP" },
             { value: "inline", label: "Inline on tool", detail: "Show scopes strip inside tool card" },
             { value: "modal", label: "Bottom modal", detail: "Show modal overlay above dock" },
           ],
@@ -681,6 +682,28 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
             { value: "git", label: "Git branch" },
             { value: "pull", label: "Pull request" },
           ],
+        },
+      },
+      {
+        id: "ui:compactThinkingLevel",
+        label: "Compact thinking chip",
+        hint: "Embed the effort ring inside the model chip instead of a standalone chip",
+        changed: Boolean(ctx.settings.compactThinkingLevel),
+        defaultLabel: "Off",
+        control: {
+          k: "switch",
+          on: Boolean(ctx.settings.compactThinkingLevel),
+        },
+      },
+      {
+        id: "ui:secretPasteGuard",
+        label: "Secret paste protection",
+        hint: "Prompt to redact API keys, tokens, and private keys before pasting",
+        changed: ctx.settings.secretPasteGuard === false,
+        defaultLabel: "On",
+        control: {
+          k: "switch",
+          on: ctx.settings.secretPasteGuard !== false,
         },
       },
     ],

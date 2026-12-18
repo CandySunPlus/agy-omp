@@ -261,4 +261,37 @@ describe("Native OMP Prefs Builder", () => {
     expect(crossPage[0]?.page).toBe("composer");
     expect(crossPage[0]?.rows.map((r) => r.id)).toEqual(["ui:hostChips"]);
   });
+
+  test("exposes dock permission style and composer effort/secret-guard toggles with accurate changed tracking", () => {
+    const defaultCtx = makePrefsContext();
+    const sessionRows = getVisiblePrefsRows({ page: "session", query: "", cursor: 0, focus: null }, defaultCtx);
+    const permRow = sessionRows.find((r) => r.id === "ui:permissionStyle");
+    expect(permRow?.control.k).toBe("choice");
+    if (permRow?.control.k === "choice") {
+      expect(permRow.control.options.map((o) => o.value)).toEqual(["dock", "inline", "modal"]);
+    }
+
+    const composerDefault = getVisiblePrefsRows(
+      { page: "composer", query: "", cursor: 0, focus: null },
+      defaultCtx,
+    );
+    const compactRow = composerDefault.find((r) => r.id === "ui:compactThinkingLevel");
+    const secretRow = composerDefault.find((r) => r.id === "ui:secretPasteGuard");
+    expect(compactRow?.control).toEqual({ k: "switch", on: false });
+    expect(compactRow?.changed).toBe(false);
+    expect(secretRow?.control).toEqual({ k: "switch", on: true });
+    expect(secretRow?.changed).toBe(false);
+
+    const modifiedCtx = makePrefsContext({
+      settings: makeSettings({
+        permissionStyle: "dock",
+        compactThinkingLevel: true,
+        secretPasteGuard: false,
+      }),
+    });
+    const pages = buildPrefsPages(modifiedCtx);
+    const byId = Object.fromEntries(pages.map((p) => [p.id, p]));
+    expect(byId.session?.changed).toBe(1);
+    expect(byId.composer?.changed).toBe(2);
+  });
 });

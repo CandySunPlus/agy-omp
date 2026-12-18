@@ -61,6 +61,7 @@ import {
   formatPasteToken,
   getImageDimensions,
   loadImageFromFile,
+  MAX_IMAGE_BYTES,
   type PastedTextChip,
   pruneUnusedPastes,
   readClipboard,
@@ -68,11 +69,18 @@ import {
   shouldCollapseLargePaste,
   type SupportedImageMime,
 } from "./editor/clipboard.ts";
+import { type DetectedSecret, detectSecretsInText, redactSecretsInText } from "./editor/secrets.ts";
 import { type FileEntry, fuzzyMatch, getFileIconName, scanWorkspaceFiles } from "./editor/files.ts";
 import { EditorState } from "./editor/state.ts";
 import { TspClient } from "./tsp/client.ts";
-import type { KeyEvent, TspEvent, TspNode } from "./tsp/types.ts";
-import { buildDockRegion, DRAFT_EDITOR_ID, normalizeEffortLevel } from "./ui/composer.ts";
+import type { KeyEvent, TspEvent, TspNode, TspPicture } from "./tsp/types.ts";
+import {
+  APPROVE_ARM_MS,
+  buildDockRegion,
+  type DockApprovalData,
+  DRAFT_EDITOR_ID,
+  normalizeEffortLevel,
+} from "./ui/composer.ts";
 import { buildDiffHunks } from "./ui/diff-util.ts";
 import {
   type ActiveOverlay,
@@ -111,6 +119,7 @@ import {
   type ThoughtBlock,
   type ToastData,
   type ToolBlock,
+  toRelativePath,
   type TranscriptItem,
   type UiSettings,
 } from "./ui/transcript.ts";
@@ -241,7 +250,17 @@ interface PendingPermission {
   toolCallId: string;
   options: AcpPermissionOption[];
   overlay: PermissionOverlayData;
+  openedAt: number;
+  selectedOptionId: string;
+  navigated: boolean;
   resolve: (res: { outcome: "selected"; optionId: string } | { outcome: "cancelled" }) => void;
+}
+
+interface PendingSecretPaste {
+  text: string;
+  raw: boolean;
+  secrets: DetectedSecret[];
+  selected: "redact" | "plain" | "cancel";
 }
 
 interface QueuedPrompt {
@@ -261,6 +280,8 @@ const DEFAULT_SETTINGS: UiSettings = {
   permissionStyle: "inline",
   showTodoHud: true,
   useToasts: true,
+  compactThinkingLevel: false,
+  secretPasteGuard: true,
   attachmentStyle: "tile",
   autocompleteStyle: "bar",
   hostChips: [...DEFAULT_HOST_CHIPS],
@@ -339,6 +360,9 @@ export class AgyOmpApp {
   private imageSeq = 0;
   private pasteSeq = 0;
   private pendingPermission: PendingPermission | null = null;
+  private permissionArmTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingSecretPaste: PendingSecretPaste | null = null;
+  private usageTab: "overview" | "groups" = "overview";
 
   // UI overlays & completion
   private overlay: ActiveOverlay = { type: "none" };
@@ -523,6 +547,10 @@ export class AgyOmpApp {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;
     }
+    if (this.permissionArmTimer) {
+      clearTimeout(this.permissionArmTimer);
+      this.permissionArmTimer = null;
+    }
     if (this.pendingPermission) {
       this.pendingPermission.resolve({ outcome: "cancelled" });
       this.pendingPermission = null;
@@ -597,8 +625,11 @@ export class AgyOmpApp {
   }
 
   private syncFocus(): void {
-    const hasModal = this.pendingPermission !== null || this.overlay.type !== "none";
-    this.tsp.focus(hasModal ? null : DRAFT_EDITOR_ID);
+    const canFocusDraft =
+      this.overlay.type === "none" &&
+      !this.pendingSecretPaste &&
+      (!this.pendingPermission || this.settings.permissionStyle === "dock");
+    this.tsp.focus(canFocusDraft ? DRAFT_EDITOR_ID : null);
   }
 
   private emitProgramStatus(state: "idle" | "working" | "done" | "blocked"): void {
@@ -1335,13 +1366,15 @@ export class AgyOmpApp {
       (o) => o.kind !== "reject_once" && o.kind !== "reject_always",
     );
     const primaryAllow = allowOpts.find((o) => o.kind === "allow_once") ?? allowOpts[0];
-    const useInline = this.settings.permissionStyle !== "modal";
+    const permStyle = this.settings.permissionStyle ?? "inline";
+    const useInline = permStyle === "inline";
+    const initialOptionId = primaryAllow?.optionId ?? params.options[0]?.optionId ?? "";
 
     if (useInline) {
       tool.pendingApproval = {
         title: overlay.title,
         options: params.options,
-        selectedOptionId: primaryAllow?.optionId ?? params.options[0]?.optionId ?? "",
+        selectedOptionId: initialOptionId,
       };
     } else {
       tool.pendingApproval = undefined;
@@ -1350,13 +1383,28 @@ export class AgyOmpApp {
     this.workingLabel = "Waiting for approval";
     this.emitProgramStatus("blocked");
 
+    if (this.permissionArmTimer) {
+      clearTimeout(this.permissionArmTimer);
+      this.permissionArmTimer = null;
+    }
+
     return new Promise((resolve) => {
-      this.pendingPermission = {
+      const perm: PendingPermission = {
         toolCallId: params.toolCall.toolCallId,
         options: params.options,
         overlay,
+        openedAt: Date.now(),
+        selectedOptionId: initialOptionId,
+        navigated: false,
         resolve,
       };
+      this.pendingPermission = perm;
+      this.permissionArmTimer = setTimeout(() => {
+        this.permissionArmTimer = null;
+        if (this.pendingPermission === perm && !this.disposed) {
+          this.scheduleRender();
+        }
+      }, APPROVE_ARM_MS + 10);
       this.syncFocus();
       this.scheduleRender();
       if (useInline) {
@@ -1369,13 +1417,22 @@ export class AgyOmpApp {
     });
   }
 
+  private isPermissionArmed(): boolean {
+    if (!this.pendingPermission) return false;
+    return Date.now() - this.pendingPermission.openedAt >= APPROVE_ARM_MS;
+  }
+
   private resolvePermission(action: "deny" | "option", optionId?: string): void {
     const perm = this.pendingPermission;
     if (!perm) return;
     this.pendingPermission = null;
+    if (this.permissionArmTimer) {
+      clearTimeout(this.permissionArmTimer);
+      this.permissionArmTimer = null;
+    }
 
     const tool = this.toolsByCallId.get(perm.toolCallId);
-    const fallbackSelectedId = tool?.pendingApproval?.selectedOptionId;
+    const fallbackSelectedId = tool?.pendingApproval?.selectedOptionId ?? perm.selectedOptionId;
     if (tool) {
       tool.pendingApproval = undefined;
     }
@@ -1460,6 +1517,10 @@ export class AgyOmpApp {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;
     }
+    if (this.permissionArmTimer) {
+      clearTimeout(this.permissionArmTimer);
+      this.permissionArmTimer = null;
+    }
     if (this.settings.useToasts === false) {
       this.addNotice(tone === "success" ? "info" : tone, text, sub);
       this.scheduleRender();
@@ -1543,7 +1604,7 @@ export class AgyOmpApp {
     }
   }
 
-  private insertPastedText(text: string, raw = false): void {
+  private insertPastedText(text: string, raw = false, skipSecretCheck = false): void {
     const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
     if (!normalized) return;
 
@@ -1553,31 +1614,66 @@ export class AgyOmpApp {
         void this.attachImagePaths(imagePaths);
         return;
       }
+    }
 
-      if (shouldCollapseLargePaste(normalized)) {
-        const n = ++this.pasteSeq;
-        const lineCount = normalized.split("\n").length;
-        const charCount = normalized.length;
-        const token = formatPasteToken(n, lineCount, charCount);
-        this.pastedTexts.push({
-          n,
-          token,
-          content: normalized,
-          lineCount,
-          charCount,
-        });
-        this.editor.insert(token);
-        this.completionDismissedAtText = null;
-        this.completionSelectedId = null;
+    if (!skipSecretCheck && this.settings.secretPasteGuard !== false) {
+      const secrets = detectSecretsInText(normalized);
+      if (secrets.length > 0) {
+        this.pendingSecretPaste = {
+          text: normalized,
+          raw,
+          secrets,
+          selected: "redact",
+        };
+        this.syncFocus();
         this.scheduleRender();
         return;
       }
+    }
+
+    if (!raw && shouldCollapseLargePaste(normalized)) {
+      const n = ++this.pasteSeq;
+      const lineCount = normalized.split("\n").length;
+      const charCount = normalized.length;
+      const token = formatPasteToken(n, lineCount, charCount);
+      this.pastedTexts.push({
+        n,
+        token,
+        content: normalized,
+        lineCount,
+        charCount,
+      });
+      this.editor.insert(token);
+      this.completionDismissedAtText = null;
+      this.completionSelectedId = null;
+      this.scheduleRender();
+      return;
     }
 
     this.editor.insert(normalized);
     this.completionDismissedAtText = null;
     this.completionSelectedId = null;
     this.scheduleRender();
+  }
+
+  private resolveSecretPaste(choice: "redact" | "plain" | "cancel"): void {
+    const pending = this.pendingSecretPaste;
+    if (!pending) return;
+    this.pendingSecretPaste = null;
+    this.syncFocus();
+
+    if (choice === "cancel") {
+      this.showToast("info", "Paste cancelled");
+      this.scheduleRender();
+      return;
+    }
+    if (choice === "plain") {
+      this.insertPastedText(pending.text, pending.raw, true);
+      return;
+    }
+    const redacted = redactSecretsInText(pending.text, pending.secrets);
+    this.insertPastedText(redacted, pending.raw, true);
+    this.showToast("success", "Secrets redacted before paste");
   }
 
   private async handleClipboardPaste(raw = false): Promise<void> {
@@ -1814,6 +1910,7 @@ export class AgyOmpApp {
         this.latestPlanEntries = [];
         this.toolsByCallId.clear();
         this.lastAssistantText = "";
+        this.tsp.resetSettledState();
         return true;
 
       case "context":
@@ -1965,6 +2062,7 @@ export class AgyOmpApp {
       this.toolsByCallId.clear();
       this.usage = null;
       this.lastAssistantText = "";
+      this.tsp.resetSettledState();
       this.showToast("info", "New session started");
     } catch (err) {
       this.addNotice("error", "Failed to start new session", String(err));
@@ -2037,6 +2135,7 @@ export class AgyOmpApp {
     this.latestPlanEntries = [];
     this.toolsByCallId.clear();
     this.lastAssistantText = "";
+    this.tsp.resetSettledState();
     this.syncFocus();
     this.scheduleRender();
 
@@ -2545,8 +2644,29 @@ export class AgyOmpApp {
       activeModelLabel: this.getModelLabel(),
       sessionUsage: this.usage,
       turnCount: this.items.filter((it) => it.kind === "prompt").length,
+      tab: this.usageTab,
+      supportsTabsKind: this.tsp.hasKind("tabs"),
+      supportsChartKind: this.tsp.hasKind("chart"),
+      supportsRuleKind: this.tsp.hasKind("rule"),
+      supportsButtonKind: this.tsp.hasKind("button"),
+      supportsButtonsKind: this.tsp.hasKind("buttons"),
       now: Date.now(),
     };
+  }
+
+  private collectTouchedFiles(): string[] {
+    const seen = new Set<string>();
+    for (const tool of this.toolsByCallId.values()) {
+      for (const loc of tool.locations) {
+        if (loc.path) seen.add(toRelativePath(loc.path, this.opts.cwd));
+      }
+      for (const part of tool.content) {
+        if (part.type === "diff" && part.path) {
+          seen.add(toRelativePath(part.path, this.opts.cwd));
+        }
+      }
+    }
+    return [...seen];
   }
 
   private openUsagePanel(forceRefresh = true): void {
@@ -2609,6 +2729,12 @@ export class AgyOmpApp {
       turnCount: this.items.filter((it) => it.kind === "prompt").length,
       skillCount: this.commands.getSkills().length,
       toolCount: this.toolsByCallId.size,
+      touchedFiles: this.collectTouchedFiles(),
+      supportsRuleKind: this.tsp.hasKind("rule"),
+      supportsProgressKind: this.tsp.hasKind("progress"),
+      supportsTreeKind: this.tsp.hasKind("tree"),
+      supportsButtonKind: this.tsp.hasKind("button"),
+      supportsButtonsKind: this.tsp.hasKind("buttons"),
     };
     this.overlay = { type: "context", data };
     this.syncFocus();
@@ -2688,7 +2814,26 @@ export class AgyOmpApp {
     if (itemId === "ui:syncAgySettings") {
       this.settings.syncAgySettings = value === null ? true : Boolean(value);
     } else if (itemId === "ui:permissionStyle") {
-      this.settings.permissionStyle = value === "modal" ? "modal" : "inline";
+      const nextStyle = value === "modal" || value === "dock" ? value : "inline";
+      this.settings.permissionStyle = nextStyle;
+      if (this.pendingPermission) {
+        const tool = this.toolsByCallId.get(this.pendingPermission.toolCallId);
+        if (tool) {
+          if (nextStyle === "inline") {
+            tool.pendingApproval = {
+              title: this.pendingPermission.overlay.title,
+              options: this.pendingPermission.options,
+              selectedOptionId: this.pendingPermission.selectedOptionId,
+            };
+          } else {
+            tool.pendingApproval = undefined;
+          }
+        }
+      }
+    } else if (itemId === "ui:compactThinkingLevel") {
+      this.settings.compactThinkingLevel = value === null ? false : Boolean(value);
+    } else if (itemId === "ui:secretPasteGuard") {
+      this.settings.secretPasteGuard = value === null ? true : Boolean(value);
     } else if (itemId === "ui:diffMode") {
       this.settings.diffMode =
         value === "unified" || value === "split" ? value : "auto";
@@ -3192,6 +3337,7 @@ export class AgyOmpApp {
   // ---- Input & TSP Event Handling ----
 
   private handlePaste(text: string): void {
+    if (this.pendingSecretPaste) return;
     if (this.overlay.type === "picker") {
       this.overlay.state.query += text.replace(/[\r\n]+/g, " ");
       this.scheduleRender();
@@ -3206,14 +3352,31 @@ export class AgyOmpApp {
       this.scheduleRender();
       return;
     }
-    if (this.overlay.type === "none" && !this.pendingPermission) {
+    if (
+      this.overlay.type === "none" &&
+      (!this.pendingPermission || this.settings.permissionStyle === "dock")
+    ) {
+      const wasEmpty = this.editor.text.trim().length === 0;
       this.insertPastedText(text, false);
+      if (
+        wasEmpty &&
+        this.editor.text.trim().length > 0 &&
+        this.pendingPermission &&
+        this.settings.permissionStyle === "dock"
+      ) {
+        this.pendingPermission.navigated = false;
+        this.scheduleRender();
+      }
     }
   }
 
   private handleKey(key: KeyEvent): void {
-    // Ctrl+C: close overlay / cancel turn / clear draft / exit on double Ctrl+C
+    // Ctrl+C: cancel secret paste / permission / overlay / turn / clear draft / exit on double Ctrl+C
     if (key.ctrl && key.name === "c") {
+      if (this.pendingSecretPaste) {
+        this.resolveSecretPaste("cancel");
+        return;
+      }
       if (this.pendingPermission) {
         this.resolvePermission("deny");
         return;
@@ -3248,6 +3411,30 @@ export class AgyOmpApp {
       }
       this.lastCtrlC = now;
       this.showToast("info", "Press Ctrl+C again to exit", undefined, 1500);
+      return;
+    }
+
+    if (this.pendingSecretPaste) {
+      if (key.name === "escape") {
+        this.resolveSecretPaste("cancel");
+        return;
+      }
+      const order: Array<"redact" | "plain" | "cancel"> = ["redact", "plain", "cancel"];
+      if (
+        key.name === "up" ||
+        key.name === "down" ||
+        (key.ctrl && (key.name === "n" || key.name === "p"))
+      ) {
+        const cur = order.indexOf(this.pendingSecretPaste.selected);
+        const delta = key.name === "down" || (key.ctrl && key.name === "n") ? 1 : -1;
+        this.pendingSecretPaste.selected = order[(cur + delta + order.length) % order.length]!;
+        this.scheduleRender();
+        return;
+      }
+      if (key.name === "enter") {
+        this.resolveSecretPaste(this.pendingSecretPaste.selected);
+        return;
+      }
       return;
     }
 
@@ -3291,14 +3478,18 @@ export class AgyOmpApp {
         this.overlay = { type: "none" };
         this.syncFocus();
         this.scheduleRender();
+      } else if (key.name === "tab") {
+        this.usageTab = this.usageTab === "overview" ? "groups" : "overview";
+        this.overlay = { type: "usage", data: this.buildUsagePanelData() };
+        this.scheduleRender();
       } else if (key.name === "r" && !key.ctrl && !key.alt && !key.meta) {
         void this.refreshQuota(true);
       }
       return;
     }
 
-    // 1b3. Pasted-text chip preview popover keys
-    if (this.overlay.type === "paste-preview") {
+    // 1b3. Pasted-text / image chip preview popover keys
+    if (this.overlay.type === "paste-preview" || this.overlay.type === "image-preview") {
       if (key.name === "escape") {
         this.overlay = { type: "none" };
         this.syncFocus();
@@ -3321,10 +3512,84 @@ export class AgyOmpApp {
 
     // 3. Pending Permission Prompt keys
     if (this.pendingPermission) {
-      const tool = this.toolsByCallId.get(this.pendingPermission.toolCallId);
-      const allowOpts = this.pendingPermission.options.filter(
+      const perm = this.pendingPermission;
+      const allowOpts = perm.options.filter(
         (o) => o.kind !== "reject_once" && o.kind !== "reject_always",
       );
+      const primaryAllow = allowOpts.find((o) => o.kind === "allow_once") ?? allowOpts[0];
+      const extraAllows = allowOpts.filter((o) => o !== primaryAllow);
+
+      if (key.name === "escape") {
+        this.resolvePermission("deny");
+        return;
+      }
+
+      if (this.settings.permissionStyle === "dock") {
+        const dockChoices = [
+          ...extraAllows.map((o) => o.optionId),
+          ...(primaryAllow ? [primaryAllow.optionId] : []),
+          "deny",
+        ];
+        if (
+          dockChoices.length > 0 &&
+          (key.name === "up" ||
+            key.name === "down" ||
+            key.name === "left" ||
+            key.name === "right")
+        ) {
+          const curIdx = Math.max(0, dockChoices.indexOf(perm.selectedOptionId));
+          const delta = key.name === "down" || key.name === "right" ? 1 : -1;
+          perm.selectedOptionId =
+            dockChoices[(curIdx + delta + dockChoices.length) % dockChoices.length]!;
+          perm.navigated = true;
+          this.scheduleRender();
+          return;
+        }
+        if (key.name === "enter") {
+          if (this.editor.text.trim().length > 0 && !perm.navigated) {
+            this.resolvePermission("deny");
+            void this.submitDraft();
+            return;
+          }
+          if (this.isPermissionArmed()) {
+            if (perm.selectedOptionId === "deny") {
+              this.resolvePermission("deny");
+            } else {
+              this.resolvePermission("option", perm.selectedOptionId);
+            }
+          }
+          return;
+        }
+        if (
+          this.editor.text.length === 0 &&
+          !key.ctrl &&
+          !key.alt &&
+          !key.meta &&
+          key.text &&
+          /^[1-9]$/.test(key.text)
+        ) {
+          if (!this.isPermissionArmed()) return;
+          if (key.text === "1") {
+            this.resolvePermission("option", primaryAllow?.optionId);
+          } else {
+            const idx = Number.parseInt(key.text, 10) - 2;
+            if (extraAllows[idx]) {
+              this.resolvePermission("option", extraAllows[idx]!.optionId);
+            }
+          }
+          return;
+        }
+        const wasEmpty = this.editor.text.trim().length === 0;
+        if (this.handleComposerEditKey(key, false)) {
+          if (wasEmpty && this.editor.text.trim().length > 0 && this.pendingPermission === perm) {
+            perm.navigated = false;
+            this.scheduleRender();
+          }
+        }
+        return;
+      }
+
+      const tool = this.toolsByCallId.get(perm.toolCallId);
       if (
         tool?.pendingApproval &&
         allowOpts.length > 1 &&
@@ -3340,20 +3605,17 @@ export class AgyOmpApp {
         this.scheduleRender();
         return;
       }
-      if (key.name === "escape") {
-        this.resolvePermission("deny");
-        return;
-      }
       if (key.name === "enter" || key.text === "1") {
-        this.resolvePermission("option");
+        if (this.isPermissionArmed()) {
+          this.resolvePermission("option");
+        }
         return;
       }
       if (key.text && /^[2-9]$/.test(key.text)) {
-        const primary = allowOpts.find((o) => o.kind === "allow_once") ?? allowOpts[0];
-        const secondary = allowOpts.filter((o) => o !== primary);
+        if (!this.isPermissionArmed()) return;
         const idx = Number.parseInt(key.text, 10) - 2;
-        if (secondary[idx]) {
-          this.resolvePermission("option", secondary[idx]!.optionId);
+        if (extraAllows[idx]) {
+          this.resolvePermission("option", extraAllows[idx]!.optionId);
         }
         return;
       }
@@ -3501,6 +3763,22 @@ export class AgyOmpApp {
       this.scheduleRender();
       return;
     }
+    if (key.name === "pageup") {
+      this.tsp.scroll("main", "page-up");
+      return;
+    }
+    if (key.name === "pagedown") {
+      this.tsp.scroll("main", "page-down");
+      return;
+    }
+    if (key.name === "home" && (key.shift || (key.ctrl && this.editor.text.length === 0))) {
+      this.tsp.scroll("main", "start");
+      return;
+    }
+    if (key.name === "end" && (key.shift || (key.ctrl && this.editor.text.length === 0))) {
+      this.tsp.scroll("main", "end");
+      return;
+    }
 
     // 6. Composer Editor keys
     if (key.name === "enter") {
@@ -3527,127 +3805,6 @@ export class AgyOmpApp {
       void this.submitDraft();
       return;
     }
-
-    if (key.name === "backspace") {
-      if (this.editor.text.length === 0 && this.attachedImages.length > 0) {
-        this.attachedImages.pop();
-        this.scheduleRender();
-        return;
-      }
-      if (this.editor.backspace(key.ctrl || key.alt)) {
-        this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
-        this.completionDismissedAtText = null;
-        this.completionSelectedId = null;
-        this.scheduleRender();
-      }
-      return;
-    }
-
-    if (key.name === "delete") {
-      if (this.editor.deleteForward(key.ctrl || key.alt)) {
-        this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
-        this.completionDismissedAtText = null;
-        this.scheduleRender();
-      }
-      return;
-    }
-
-    if (key.alt && key.name === "d") {
-      if (this.editor.deleteForward(true)) {
-        this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
-        this.completionDismissedAtText = null;
-        this.scheduleRender();
-      }
-      return;
-    }
-
-    if (key.ctrl && key.name === "u") {
-      if (this.editor.killToLineStart()) {
-        this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
-        this.scheduleRender();
-      }
-      return;
-    }
-    if (key.ctrl && key.name === "k") {
-      if (this.editor.cursor < this.editor.text.length) {
-        if (this.editor.killToLineEnd()) {
-          this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
-          this.scheduleRender();
-        }
-      } else {
-        this.openSkillsPicker();
-      }
-      return;
-    }
-    if (key.ctrl && key.name === "y") {
-      if (this.editor.yank()) {
-        this.completionDismissedAtText = null;
-        this.scheduleRender();
-      }
-      return;
-    }
-    if (key.ctrl && key.name === "w") {
-      if (this.editor.backspace(true)) {
-        this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
-        this.scheduleRender();
-      }
-      return;
-    }
-    if (key.ctrl && key.name === "a") {
-      this.editor.moveHome(false);
-      this.scheduleRender();
-      return;
-    }
-    if (key.ctrl && key.name === "e") {
-      this.editor.moveEnd(false);
-      this.scheduleRender();
-      return;
-    }
-    if (key.ctrl && key.shift && key.name === "z") {
-      if (this.editor.redo()) {
-        this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
-        this.scheduleRender();
-      }
-      return;
-    }
-    if (key.ctrl && key.name === "z") {
-      if (this.editor.undo()) {
-        this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
-        this.scheduleRender();
-      }
-      return;
-    }
-
-    if ((key.alt && key.name === "b") || (key.name === "left" && (key.ctrl || key.alt))) {
-      this.editor.moveLeft(true);
-      this.scheduleRender();
-      return;
-    }
-    if ((key.alt && key.name === "f") || (key.name === "right" && (key.ctrl || key.alt))) {
-      this.editor.moveRight(true);
-      this.scheduleRender();
-      return;
-    }
-    if (key.name === "left") {
-      this.editor.moveLeft(false);
-      this.scheduleRender();
-      return;
-    }
-    if (key.name === "right") {
-      this.editor.moveRight(false);
-      this.scheduleRender();
-      return;
-    }
-    if (key.name === "home") {
-      this.editor.moveHome(key.ctrl);
-      this.scheduleRender();
-      return;
-    }
-    if (key.name === "end") {
-      this.editor.moveEnd(key.ctrl);
-      this.scheduleRender();
-      return;
-    }
     if (key.name === "up") {
       if (this.editor.historyPrev()) this.scheduleRender();
       return;
@@ -3657,12 +3814,149 @@ export class AgyOmpApp {
       return;
     }
 
+    this.handleComposerEditKey(key, true);
+  }
+
+  private handleComposerEditKey(key: KeyEvent, allowShortcuts: boolean): boolean {
+    if (key.name === "backspace") {
+      if (allowShortcuts && this.editor.text.length === 0 && this.attachedImages.length > 0) {
+        this.attachedImages.pop();
+        this.scheduleRender();
+        return true;
+      }
+      if (this.editor.backspace(key.ctrl || key.alt)) {
+        this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
+        this.completionDismissedAtText = null;
+        this.completionSelectedId = null;
+        this.scheduleRender();
+        return true;
+      }
+      return false;
+    }
+
+    if (key.name === "delete") {
+      if (this.editor.deleteForward(key.ctrl || key.alt)) {
+        this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
+        this.completionDismissedAtText = null;
+        this.scheduleRender();
+        return true;
+      }
+      return false;
+    }
+
+    if (key.alt && key.name === "d") {
+      if (this.editor.deleteForward(true)) {
+        this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
+        this.completionDismissedAtText = null;
+        this.scheduleRender();
+        return true;
+      }
+      return false;
+    }
+
+    if (key.ctrl && key.name === "u") {
+      if (this.editor.killToLineStart()) {
+        this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
+        this.scheduleRender();
+        return true;
+      }
+      return false;
+    }
+    if (key.ctrl && key.name === "k") {
+      if (this.editor.cursor < this.editor.text.length) {
+        if (this.editor.killToLineEnd()) {
+          this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
+          this.scheduleRender();
+          return true;
+        }
+      } else if (allowShortcuts) {
+        this.openSkillsPicker();
+        return true;
+      }
+      return false;
+    }
+    if (key.ctrl && key.name === "y") {
+      if (this.editor.yank()) {
+        this.completionDismissedAtText = null;
+        this.scheduleRender();
+        return true;
+      }
+      return false;
+    }
+    if (key.ctrl && key.name === "w") {
+      if (this.editor.backspace(true)) {
+        this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
+        this.scheduleRender();
+        return true;
+      }
+      return false;
+    }
+    if (key.ctrl && key.name === "a") {
+      this.editor.moveHome(false);
+      this.scheduleRender();
+      return true;
+    }
+    if (key.ctrl && key.name === "e") {
+      this.editor.moveEnd(false);
+      this.scheduleRender();
+      return true;
+    }
+    if (key.ctrl && key.shift && key.name === "z") {
+      if (this.editor.redo()) {
+        this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
+        this.scheduleRender();
+        return true;
+      }
+      return false;
+    }
+    if (key.ctrl && key.name === "z") {
+      if (this.editor.undo()) {
+        this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
+        this.scheduleRender();
+        return true;
+      }
+      return false;
+    }
+
+    if ((key.alt && key.name === "b") || (key.name === "left" && (key.ctrl || key.alt))) {
+      this.editor.moveLeft(true);
+      this.scheduleRender();
+      return true;
+    }
+    if ((key.alt && key.name === "f") || (key.name === "right" && (key.ctrl || key.alt))) {
+      this.editor.moveRight(true);
+      this.scheduleRender();
+      return true;
+    }
+    if (key.name === "left") {
+      this.editor.moveLeft(false);
+      this.scheduleRender();
+      return true;
+    }
+    if (key.name === "right") {
+      this.editor.moveRight(false);
+      this.scheduleRender();
+      return true;
+    }
+    if (key.name === "home") {
+      this.editor.moveHome(key.ctrl);
+      this.scheduleRender();
+      return true;
+    }
+    if (key.name === "end") {
+      this.editor.moveEnd(key.ctrl);
+      this.scheduleRender();
+      return true;
+    }
+
     if (key.text && !key.ctrl && !key.alt && !key.meta) {
       this.editor.insert(key.text);
       this.completionDismissedAtText = null;
       this.completionSelectedId = null;
       this.scheduleRender();
+      return true;
     }
+    return false;
   }
 
   private handlePrefsKey(state: PrefsState, key: KeyEvent): void {
@@ -4049,8 +4343,19 @@ export class AgyOmpApp {
   }
 
   private handleTspEvent(ev: TspEvent): void {
+    if (ev.ev === "features" || ev.ev === "theme" || ev.ev === "motion") {
+      this.scheduleRender();
+      return;
+    }
+
     // 1. Native editing events on the composer draft
-    if (ev.ev === "focus" && ev.id === DRAFT_EDITOR_ID && this.overlay.type === "none" && !this.pendingPermission) {
+    if (
+      ev.ev === "focus" &&
+      ev.id === DRAFT_EDITOR_ID &&
+      this.overlay.type === "none" &&
+      !this.pendingSecretPaste &&
+      (!this.pendingPermission || this.settings.permissionStyle === "dock")
+    ) {
       this.tsp.focus(DRAFT_EDITOR_ID);
       return;
     }
@@ -4064,9 +4369,18 @@ export class AgyOmpApp {
       typeof ev.cursor === "number" &&
       typeof ev.len === "number"
     ) {
+      const wasEmpty = this.editor.text.trim().length === 0;
       if (this.editor.applyNativeEdit(ev.from, ev.to, ev.text, ev.cursor, ev.len)) {
         this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
         this.completionDismissedAtText = null;
+        if (
+          wasEmpty &&
+          this.editor.text.trim().length > 0 &&
+          this.pendingPermission &&
+          this.settings.permissionStyle === "dock"
+        ) {
+          this.pendingPermission.navigated = false;
+        }
         this.scheduleRender();
       }
       return;
@@ -4214,6 +4528,73 @@ export class AgyOmpApp {
       return;
     }
 
+    // 4b. Usage dashboard tabs (`Overview` / `Buckets`)
+    if (
+      this.overlay.type === "usage" &&
+      ev.id === "layer.usage.body.tabs" &&
+      (ev.ev === "select" || ev.ev === "activate") &&
+      (ev.item === "overview" || ev.item === "groups")
+    ) {
+      this.usageTab = ev.item;
+      this.overlay = { type: "usage", data: this.buildUsagePanelData() };
+      this.scheduleRender();
+      return;
+    }
+
+    // 4c. Secret paste prompt pointer events
+    if (this.pendingSecretPaste) {
+      if (ev.id === "dock.dialog.secret.options" && typeof ev.item === "string") {
+        const rawOpt = ev.item.startsWith("dock.dialog.secret.options.")
+          ? ev.item.slice("dock.dialog.secret.options.".length)
+          : ev.item;
+        if (rawOpt === "redact" || rawOpt === "plain" || rawOpt === "cancel") {
+          if (ev.ev === "select") {
+            this.pendingSecretPaste.selected = rawOpt;
+            this.scheduleRender();
+          } else if (ev.ev === "activate") {
+            this.resolveSecretPaste(rawOpt);
+          }
+          return;
+        }
+      }
+      if (ev.ev === "action") {
+        if (ev.act === "secret-redact") {
+          this.resolveSecretPaste("redact");
+          return;
+        }
+        if (ev.act === "secret-plain") {
+          this.resolveSecretPaste("plain");
+          return;
+        }
+        if (ev.act === "secret-cancel") {
+          this.resolveSecretPaste("cancel");
+          return;
+        }
+      }
+    }
+
+    // 4d. Dock rising approval choices list (`omp.approval.choices`)
+    if (
+      this.pendingPermission &&
+      this.settings.permissionStyle === "dock" &&
+      ev.id === "dock.approval.choices" &&
+      typeof ev.item === "string"
+    ) {
+      const optId = ev.item.startsWith("dock.approval.choices.")
+        ? ev.item.slice("dock.approval.choices.".length)
+        : ev.item;
+      if (ev.ev === "select" && optId) {
+        this.pendingPermission.selectedOptionId = optId;
+        this.pendingPermission.navigated = true;
+        this.scheduleRender();
+        return;
+      }
+      if (ev.ev === "activate" && optId && this.isPermissionArmed()) {
+        this.resolvePermission("option", optId);
+        return;
+      }
+    }
+
     // 5. Inline tool approval actions (`status: "ask"`, `confirm: "card" | "scopes"`)
     if (
       this.pendingPermission &&
@@ -4224,6 +4605,7 @@ export class AgyOmpApp {
         this.resolvePermission("deny");
         return;
       }
+      if (!this.isPermissionArmed()) return;
       if (ev.act === "allow") {
         const optId = typeof ev.value === "string" && ev.value ? ev.value : undefined;
         this.resolvePermission("option", optId);
@@ -4236,12 +4618,13 @@ export class AgyOmpApp {
       }
     }
 
-    // 5b. Modal permission overlay actions (`perm-deny`, `perm-opt:<optionId>`)
+    // 5b. Dock & modal permission approval actions (`perm-deny`, `perm-opt:<optionId>`)
     if (ev.ev === "action" && this.pendingPermission) {
       if (
         ev.act === "perm-deny" ||
         ev.act === "close" ||
-        ev.id === "layer.permission.foot.deny"
+        ev.id === "layer.permission.foot.deny" ||
+        ev.id === "dock.approval.deny"
       ) {
         this.resolvePermission("deny");
         return;
@@ -4250,16 +4633,45 @@ export class AgyOmpApp {
         typeof ev.act === "string" &&
         (ev.act.startsWith("perm-opt:") || ev.act.startsWith("perm-opt="))
       ) {
-        this.resolvePermission("option", ev.act.slice(9));
+        if (this.isPermissionArmed()) {
+          this.resolvePermission("option", ev.act.slice(9));
+        }
         return;
       }
       if (ev.act === "perm-opt" && typeof ev.value === "string") {
-        this.resolvePermission("option", ev.value);
+        if (this.isPermissionArmed()) {
+          this.resolvePermission("option", ev.value);
+        }
         return;
       }
     }
 
-    // 5c. In-place paste preview (`doc` editor) or native paste chip edits
+    // 5c. Native effort selector (`effort` kind change event)
+    if (
+      ev.ev === "change" &&
+      (ev.id === "dock.composer.bar.effort.glyph" || ev.id === "dock.composer.bar.model.effort") &&
+      typeof ev.value === "string"
+    ) {
+      const bar = this.getEffortBarData();
+      if (bar) {
+        const wanted = normalizeEffortLevel(ev.value);
+        const match =
+          bar.steps.find((s) => s.id === ev.value) ??
+          bar.steps.find(
+            (s) =>
+              normalizeEffortLevel(s.id) === wanted ||
+              normalizeEffortLevel(s.label) === wanted,
+          );
+        if (match) {
+          void this.selectEffort(match.id).catch((e) =>
+            this.addNotice("error", "Effort switch failed", String(e)),
+          );
+        }
+      }
+      return;
+    }
+
+    // 5d. In-place paste preview (`doc` editor), native paste chip edits, and image annotation
     if (
       ev.ev === "change" &&
       ev.id === "layer.chipPreview.body" &&
@@ -4267,6 +4679,15 @@ export class AgyOmpApp {
       this.overlay.type === "paste-preview"
     ) {
       this.updatePastedTextContent(this.overlay.data.paste.n, ev.text);
+      return;
+    }
+    if (
+      ev.ev === "change" &&
+      ev.id === "layer.chipPreview.body" &&
+      this.overlay.type === "image-preview" &&
+      isTspPicture(ev.value)
+    ) {
+      this.applyAnnotatedImage(this.overlay.data.image.id, ev.value);
       return;
     }
     if (
@@ -4291,7 +4712,60 @@ export class AgyOmpApp {
       ) {
         const imgId = ev.id.slice("dock.composer.chips.img:".length);
         this.attachedImages = this.attachedImages.filter((im) => im.id !== imgId);
+        if (this.overlay.type === "image-preview" && this.overlay.data.image.id === imgId) {
+          this.overlay = { type: "none" };
+          this.syncFocus();
+        }
         this.scheduleRender();
+        return;
+      }
+      if (
+        (ev.act === "preview-image" &&
+          typeof ev.id === "string" &&
+          ev.id.startsWith("dock.composer.chips.img:")) ||
+        (typeof ev.act === "string" && ev.act.startsWith("preview-image="))
+      ) {
+        const imgId = ev.act.startsWith("preview-image=")
+          ? ev.act.slice("preview-image=".length)
+          : ev.id!.slice("dock.composer.chips.img:".length);
+        if (this.overlay.type === "image-preview" && this.overlay.data.image.id === imgId) {
+          this.overlay = { type: "none" };
+        } else {
+          const targetImg = this.attachedImages.find((im) => im.id === imgId);
+          if (targetImg) {
+            this.overlay = {
+              type: "image-preview",
+              data: {
+                image: targetImg,
+                supportsAnnotate: this.tsp.hasFeature("annotate"),
+                supportsButtonKind: this.tsp.hasKind("button"),
+                supportsButtonsKind: this.tsp.hasKind("buttons"),
+              },
+            };
+          }
+        }
+        this.syncFocus();
+        this.scheduleRender();
+        return;
+      }
+      if (
+        ev.act === "remove-image" ||
+        (typeof ev.act === "string" && ev.act.startsWith("remove-image="))
+      ) {
+        const imgId =
+          typeof ev.value === "string"
+            ? ev.value
+            : typeof ev.act === "string" && ev.act.includes("=")
+              ? ev.act.slice(ev.act.indexOf("=") + 1)
+              : "";
+        if (imgId) {
+          this.attachedImages = this.attachedImages.filter((im) => im.id !== imgId);
+          if (this.overlay.type === "image-preview" && this.overlay.data.image.id === imgId) {
+            this.overlay = { type: "none" };
+            this.syncFocus();
+          }
+          this.scheduleRender();
+        }
         return;
       }
       if (
@@ -4316,6 +4790,8 @@ export class AgyOmpApp {
                 data: {
                   paste: target,
                   supportsDocKind: this.tsp.hasKind("doc"),
+                  supportsButtonKind: this.tsp.hasKind("button"),
+                  supportsButtonsKind: this.tsp.hasKind("buttons"),
                 },
               };
             }
@@ -4569,6 +5045,74 @@ export class AgyOmpApp {
     this.scheduleRender();
   }
 
+  private applyAnnotatedImage(imgId: string, pic: TspPicture): void {
+    const target = this.attachedImages.find((im) => im.id === imgId);
+    if (!target) return;
+    let bytes: Uint8Array;
+    try {
+      bytes = Uint8Array.from(Buffer.from(pic.data, "base64"));
+    } catch {
+      return;
+    }
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_IMAGE_BYTES) return;
+    const blobId = this.tsp.sendBlob(pic.mime, bytes);
+    const cachedPath = cacheClipboardImageToTemp(bytes, pic.mime, blobId);
+    const ext = pic.mime === "image/jpeg" ? "jpg" : "png";
+    const nextName = /\.(png|jpe?g|gif|webp)$/i.test(target.name)
+      ? target.name.replace(/\.(png|jpe?g|gif|webp)$/i, `.${ext}`)
+      : `${target.name}.${ext}`;
+
+    target.mimeType = pic.mime;
+    target.data = pic.data;
+    target.size = bytes.byteLength;
+    target.width = Math.round(pic.w);
+    target.height = Math.round(pic.h);
+    target.blobId = blobId;
+    target.name = nextName;
+    if (cachedPath) target.path = cachedPath;
+
+    if (this.overlay.type === "image-preview" && this.overlay.data.image.id === imgId) {
+      this.overlay.data.image = target;
+    }
+    this.showToast("success", "Image annotated");
+    this.scheduleRender();
+  }
+
+  private computeSettleableMainIds(): Set<string> {
+    const settleIds = new Set<string>();
+    const cutoff = Math.max(0, this.items.length - 6);
+    for (let i = 0; i < cutoff; i++) {
+      const item = this.items[i]!;
+      switch (item.kind) {
+        case "prompt":
+        case "notice":
+        case "agent-notice":
+          settleIds.add(`main.${item.id}`);
+          break;
+        case "reply":
+          if (!item.live) settleIds.add(`main.${item.id}`);
+          break;
+        case "thought":
+          if (!item.data.live) settleIds.add(`main.${item.id}`);
+          break;
+        case "tool": {
+          const st = item.data.status;
+          if (
+            (st === "completed" || st === "failed" || st === "cancelled") &&
+            !item.data.pendingApproval
+          ) {
+            settleIds.add(`main.tool:${item.data.toolCallId}`);
+          }
+          break;
+        }
+        case "plan":
+          if (item.status === "done") settleIds.add(`main.${item.id}`);
+          break;
+      }
+    }
+    return settleIds;
+  }
+
   // ---- Rendering ----
 
   private scheduleRender(): void {
@@ -4577,7 +5121,7 @@ export class AgyOmpApp {
     queueMicrotask(() => {
       this.renderScheduled = false;
       if (this.disposed) return;
-      this.tsp.render(this.buildRegions());
+      this.tsp.render(this.buildRegions(), undefined, this.computeSettleableMainIds());
     });
   }
 
@@ -4592,15 +5136,34 @@ export class AgyOmpApp {
         this.overlay = { type: "none" };
         this.syncFocus();
       }
+    } else if (this.overlay.type === "image-preview") {
+      const previewImgId = this.overlay.data.image.id;
+      const liveImg = this.attachedImages.find((im) => im.id === previewImgId);
+      if (liveImg) {
+        this.overlay.data.image = liveImg;
+        this.overlay.data.supportsAnnotate = this.tsp.hasFeature("annotate");
+      } else {
+        this.overlay = { type: "none" };
+        this.syncFocus();
+      }
+    } else if (this.overlay.type === "usage") {
+      this.overlay.data = this.buildUsagePanelData();
     }
+
     const modelLabel = this.getModelLabel();
     const modeLabel = this.getModeLabel();
     const effortLabel = this.getEffortLabel();
+    const effortBar = this.getEffortBarData();
+    const effortLevels = effortBar?.steps.map((s) => s.id);
     const isOrch = this.isOrchestratorActive();
     const orchSummary = formatOrchestratorSummary(this.orchestratorConfig);
     const comp = this.getActiveCompletion();
     let ghost: string | undefined;
-    if (this.overlay.type === "none" && !this.pendingPermission) {
+    if (
+      this.overlay.type === "none" &&
+      !this.pendingSecretPaste &&
+      (!this.pendingPermission || this.settings.permissionStyle === "dock")
+    ) {
       ghost = comp
         ? computeGhostText(comp)
         : computeInlineArgHint(this.editor.text, this.editor.cursor, (c) =>
@@ -4614,6 +5177,26 @@ export class AgyOmpApp {
       this.overlay.state.previewMode !== "none"
     ) {
       this.overlay.state.previewChildren = this.buildPickerPreview(this.overlay.state);
+    }
+
+    const supportsButtonKind = this.tsp.hasKind("button");
+    const supportsButtonsKind = this.tsp.hasKind("buttons");
+
+    let dockApproval: DockApprovalData | null = null;
+    if (this.pendingPermission && this.settings.permissionStyle === "dock") {
+      const tool = this.toolsByCallId.get(this.pendingPermission.toolCallId);
+      dockApproval = {
+        toolCallId: this.pendingPermission.toolCallId,
+        title: this.pendingPermission.overlay.title,
+        toolName: inferToolIconName(tool),
+        detailCode: this.pendingPermission.overlay.detailCode,
+        detailDiff: this.pendingPermission.overlay.detailDiff,
+        options: this.pendingPermission.options,
+        selectedOptionId: this.pendingPermission.selectedOptionId,
+        drafting: this.editor.text.trim().length > 0,
+        navigated: this.pendingPermission.navigated,
+        armed: this.isPermissionArmed(),
+      };
     }
 
     const main = buildMainRegion({
@@ -4657,21 +5240,35 @@ export class AgyOmpApp {
         return `${imgNote}${q.displayText ?? q.text}`.trim();
       }),
       hasPendingPermission: this.pendingPermission !== null,
-      hasModalOverlay: this.overlay.type !== "none" && this.overlay.type !== "paste-preview",
+      hasModalOverlay:
+        this.overlay.type !== "none" &&
+        this.overlay.type !== "paste-preview" &&
+        this.overlay.type !== "image-preview",
       modelLabel,
       modeLabel,
       isYoloMode: this.yoloMode,
       effortLevel: effortLabel,
+      effortLevels,
       hasModeOption: Boolean(
         this.getModeConfigOption() || (this.modes && this.modes.availableModes.length > 0) || this.yoloMode,
       ),
-      hasEffortOption: Boolean(this.getEffortBarData()),
+      hasEffortOption: Boolean(effortBar),
       isOrchestrator: isOrch,
       orchestratorSummary: orchSummary,
       usage: this.usage,
       quota: this.quota,
       tokensPerSec: this.tokensPerSec,
       supportsRateKind: this.tsp.hasKind("rate"),
+      supportsAnnotate: this.tsp.hasFeature("annotate"),
+      supportsButtonKind,
+      supportsButtonsKind,
+      dockApproval,
+      secretPaste: this.pendingSecretPaste
+        ? {
+            secrets: this.pendingSecretPaste.secrets,
+            selected: this.pendingSecretPaste.selected,
+          }
+        : null,
       planEntries: this.latestPlanEntries,
       settings: this.settings,
       now,
@@ -4689,10 +5286,49 @@ export class AgyOmpApp {
       acpCommands: this.availableCommands,
       prefsContext: this.overlay.type === "prefs" ? this.buildPrefsContext() : undefined,
       autocompleteStyle: this.settings.autocompleteStyle ?? "bar",
+      supportsButtonKind,
+      supportsButtonsKind,
     });
 
     return { main, dock, layer };
   }
+}
+
+function isTspPicture(value: unknown): value is TspPicture {
+  if (!value || typeof value !== "object") return false;
+  const v = value as Record<string, unknown>;
+  return (
+    (v.mime === "image/png" || v.mime === "image/jpeg") &&
+    typeof v.data === "string" &&
+    v.data.length > 0 &&
+    typeof v.w === "number" &&
+    Number.isFinite(v.w) &&
+    v.w > 0 &&
+    typeof v.h === "number" &&
+    Number.isFinite(v.h) &&
+    v.h > 0
+  );
+}
+
+function inferToolIconName(tool: ToolBlock | undefined): string {
+  if (!tool) return "tool";
+  const raw = (tool.name ?? "").toLowerCase();
+  if (
+    tool.kind === "execute" ||
+    raw.includes("command") ||
+    raw.includes("bash") ||
+    raw.includes("shell")
+  ) {
+    return "bash";
+  }
+  if (tool.kind === "edit" || raw.includes("edit") || raw.includes("replace")) return "edit";
+  if (raw.includes("write") || raw.includes("create")) return "write";
+  if (tool.kind === "read" || raw.includes("read") || raw.includes("view")) return "read";
+  if (tool.kind === "search" || raw.includes("grep") || raw.includes("search")) {
+    return raw.includes("glob") || raw.includes("find") ? "glob" : "grep";
+  }
+  if (tool.kind === "fetch" || raw.includes("web") || raw.includes("url")) return "web";
+  return tool.name || "tool";
 }
 
 function buildPermissionDataFromToolCall(

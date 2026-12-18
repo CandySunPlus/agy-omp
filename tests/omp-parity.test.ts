@@ -188,6 +188,13 @@ describe("scanDirectoryAssets on real agy-omp workspace", () => {
       "attachment",
       "diff",
       "json",
+      "button",
+      "buttons",
+      "chart",
+      "progress",
+      "rule",
+      "tabs",
+      "tree",
     ]) {
       expect(inv.kinds).toContain(expectedKind);
     }
@@ -196,7 +203,22 @@ describe("scanDirectoryAssets on real agy-omp workspace", () => {
       expect(inv.kinds).not.toContain(unexpectedKind);
     }
 
-    expect(inv.chatParts).toEqual(["hud", "notice", "prompt", "reply"]);
+    expect(inv.roles).toContain("omp.dock.dialog");
+    expect(inv.roles).toContain("omp.approval");
+    expect(inv.roles).toContain("omp.composer.effort");
+    expect(inv.roles).toContain("omp.secret-paste.line");
+
+    expect(inv.chatParts).toEqual([
+      "hud",
+      "note",
+      "notice",
+      "prompt",
+      "queue",
+      "reply",
+      "thought",
+      "welcome",
+      "working",
+    ]);
     expect(inv.composerParts).toEqual([
       "attachments",
       "bar",
@@ -205,7 +227,16 @@ describe("scanDirectoryAssets on real agy-omp workspace", () => {
       "fold-row",
       "model",
     ]);
-    expect(inv.features).toEqual(["edit", "send", "styles", "undo"]);
+    expect(inv.features).toEqual([
+      "annotate",
+      "blobs",
+      "edit",
+      "scroll",
+      "send",
+      "settle",
+      "styles",
+      "undo",
+    ]);
   });
 });
 

@@ -1,15 +1,17 @@
 import { createHash } from "node:crypto";
-import { diffChildren } from "./differ.ts";
+import { deepEqual, diffChildren } from "./differ.ts";
 import { PtyInputParser } from "./parser.ts";
 import type {
   KeyEvent,
   SurfaceOpenOptions,
   SurfaceRegions,
+  TspBlobsReply,
   TspClientOptions,
   TspEvent,
   TspHelloReply,
   TspNode,
   TspOp,
+  TspScrollBy,
 } from "./types.ts";
 
 const ESC = "\x1b";
@@ -19,6 +21,7 @@ const KITTY_PUSH = "\x1b[>1u";
 const KITTY_POP = "\x1b[<u";
 const BRACKETED_PASTE_ON = "\x1b[?2004h";
 const BRACKETED_PASTE_OFF = "\x1b[?2004l";
+const BLOB_REPLY_MS = 400;
 
 export interface TspClientCallbacks {
   onKey: (key: KeyEvent) => void;
@@ -51,10 +54,18 @@ export class TspClient {
   private rawModeEnabled = false;
   private escTimer: ReturnType<typeof setTimeout> | null = null;
   private helloTimer: ReturnType<typeof setTimeout> | null = null;
+  private blobTimer: ReturnType<typeof setTimeout> | null = null;
   private prevRoots: TspNode[] = [];
   private pendingRender: SurfaceRegions | null = null;
+  private pendingSettleIds: ReadonlySet<string> | null = null;
   private pendingOps: TspOp[] = [];
-  private pendingBlobs: Array<{ mime: string; b64: string }> = [];
+  private pendingBlobs: Array<{ id: string; mime: string; b64: string }> = [];
+  private blobStore = new Map<string, { mime: string; b64: string }>();
+  private heldBlobs = new Set<string>();
+  private askingBlobs = new Set<string>();
+  private pendingBlobBatches: string[][] = [];
+  private settledMainIds = new Set<string>();
+  private evictedMainIds = new Set<string>();
   private pendingStylesheets = new Map<string, string | null>();
   private callbacks: TspClientCallbacks;
   private appName: string;
@@ -110,6 +121,11 @@ export class TspClient {
     return this.surfaceOpen && !this.closed;
   }
 
+  resetSettledState(): void {
+    this.settledMainIds.clear();
+    this.evictedMainIds.clear();
+  }
+
   /**
    * Starts raw TTY mode, performs TSP hello handshake, and opens the surface.
    * Uses optimistic start when `TERM_PROGRAM=tern` (same as `omp`) to eliminate first-paint latency.
@@ -135,7 +151,7 @@ export class TspClient {
       v: [1],
       app: this.appName,
       ver: this.appVer,
-      features: ["edit", "undo", "send"],
+      features: ["edit", "undo", "send", "blobs"],
     });
     this.writeRaw(DA1_QUERY);
 
@@ -164,6 +180,7 @@ export class TspClient {
   private pendingOpen: {
     openOpts: SurfaceOpenOptions;
     initialRegions?: SurfaceRegions;
+    initialSettleIds?: ReadonlySet<string>;
   } | null = null;
 
   private openSurface(opts: SurfaceOpenOptions): void {
@@ -182,9 +199,7 @@ export class TspClient {
     if (this.pendingBlobs.length > 0) {
       const queued = this.pendingBlobs;
       this.pendingBlobs = [];
-      for (const blob of queued) {
-        this.writeBlobFrames(blob.mime, blob.b64);
-      }
+      this.requestOrUploadBlobs(queued.map((blob) => blob.id));
     }
     if (this.pendingStylesheets.size > 0) {
       const sheets = [...this.pendingStylesheets.entries()];
@@ -218,7 +233,7 @@ export class TspClient {
 
   /**
    * Uploads binary data (e.g. SVG/PNG logo) as a content-addressed TSP blob (`b` verb)
-   * and returns its lowercase hex SHA-256 digest.
+   * and returns its lowercase hex SHA-256 digest. Uses `{ q: "blobs", ids }` dedup when supported.
    */
   sendBlob(mime: string, data: Buffer | Uint8Array | string): string {
     const bytes =
@@ -228,14 +243,113 @@ export class TspClient {
     const id = createHash("sha256")
       .update(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength))
       .digest("hex");
-    if (this.closed) return id;
+    if (this.closed || this.heldBlobs.has(id) || this.askingBlobs.has(id)) return id;
+
     const b64 = bytes.toString("base64");
+    this.blobStore.set(id, { mime, b64 });
+
     if (!this.surfaceOpen && this.pendingOpen) {
-      this.pendingBlobs.push({ mime, b64 });
+      if (!this.pendingBlobs.some((b) => b.id === id)) {
+        this.pendingBlobs.push({ id, mime, b64 });
+      }
       return id;
     }
-    this.writeBlobFrames(mime, b64);
+
+    this.requestOrUploadBlobs([id]);
     return id;
+  }
+
+  private requestOrUploadBlobs(ids: string[]): void {
+    const fresh: string[] = [];
+    for (const id of ids) {
+      if (this.heldBlobs.has(id) || this.askingBlobs.has(id) || !this.blobStore.has(id)) continue;
+      if (!fresh.includes(id)) fresh.push(id);
+    }
+    if (fresh.length === 0) return;
+
+    if (this.helloReceived && this.hasFeature("blobs")) {
+      for (const id of fresh) this.askingBlobs.add(id);
+      this.pendingBlobBatches.push(fresh);
+      this.sendMessage("q", { q: "blobs", ids: fresh });
+      if (this.blobTimer) clearTimeout(this.blobTimer);
+      this.blobTimer = setTimeout(() => {
+        this.blobTimer = null;
+        this.flushAllAskingBlobs([]);
+      }, BLOB_REPLY_MS);
+      return;
+    }
+
+    for (const id of fresh) {
+      this.uploadStoredBlob(id);
+    }
+  }
+
+  private uploadStoredBlob(id: string): void {
+    if (this.heldBlobs.has(id)) return;
+    const stored = this.blobStore.get(id);
+    if (!stored) return;
+    this.heldBlobs.add(id);
+    this.writeBlobFrames(stored.mime, stored.b64);
+  }
+
+  private answerBlobsReply(have: readonly string[]): void {
+    for (const id of have) {
+      if (this.askingBlobs.has(id) || this.blobStore.has(id)) {
+        this.heldBlobs.add(id);
+        this.askingBlobs.delete(id);
+      }
+    }
+    const batch = this.pendingBlobBatches.shift();
+    if (batch) {
+      for (const id of batch) {
+        this.askingBlobs.delete(id);
+        if (!this.heldBlobs.has(id)) {
+          this.uploadStoredBlob(id);
+        }
+      }
+    } else {
+      const remaining = [...this.askingBlobs];
+      this.askingBlobs.clear();
+      for (const id of remaining) {
+        if (!this.heldBlobs.has(id)) {
+          this.uploadStoredBlob(id);
+        }
+      }
+    }
+
+    const stillPending = this.pendingBlobBatches.some((b) =>
+      b.some((id) => !this.heldBlobs.has(id)),
+    );
+    if (!stillPending) {
+      this.pendingBlobBatches = [];
+      this.askingBlobs.clear();
+      if (this.blobTimer) {
+        clearTimeout(this.blobTimer);
+        this.blobTimer = null;
+      }
+    } else {
+      if (this.blobTimer) clearTimeout(this.blobTimer);
+      this.blobTimer = setTimeout(() => {
+        this.blobTimer = null;
+        this.flushAllAskingBlobs([]);
+      }, BLOB_REPLY_MS);
+    }
+  }
+
+  private flushAllAskingBlobs(have: readonly string[]): void {
+    for (const id of have) {
+      if (this.askingBlobs.has(id) || this.blobStore.has(id)) {
+        this.heldBlobs.add(id);
+      }
+    }
+    const remaining = [...this.askingBlobs];
+    this.askingBlobs.clear();
+    this.pendingBlobBatches = [];
+    for (const id of remaining) {
+      if (!this.heldBlobs.has(id)) {
+        this.uploadStoredBlob(id);
+      }
+    }
   }
 
   private writeBlobFrames(mime: string, b64: string): void {
@@ -302,9 +416,12 @@ export class TspClient {
     this.writeRaw(`${ESC}]0;${title.replace(/[\x00-\x1f\x7f]/g, "")}${ST}`);
   }
 
-  render(regions: SurfaceRegions, extraOps?: TspOp[]): void {
+  render(regions: SurfaceRegions, extraOps?: TspOp[], settleIds?: ReadonlySet<string>): void {
     if (this.closed || !this.surfaceOpen) {
-      if (this.pendingOpen) this.pendingOpen.initialRegions = regions;
+      if (this.pendingOpen) {
+        this.pendingOpen.initialRegions = regions;
+        this.pendingOpen.initialSettleIds = settleIds;
+      }
       return;
     }
 
@@ -315,10 +432,11 @@ export class TspClient {
     if (this.inFlight >= this.maxCredits) {
       // Fold renders while waiting for ack credits
       this.pendingRender = regions;
+      this.pendingSettleIds = settleIds ?? null;
       return;
     }
 
-    this.flushRender(regions);
+    this.flushRender(regions, settleIds);
   }
 
   sendOps(ops: TspOp[]): void {
@@ -338,12 +456,22 @@ export class TspClient {
     this.sendOps([["reveal", nodeId, align]]);
   }
 
+  scroll(nodeId: string, by: TspScrollBy): boolean {
+    if (this.closed || !this.surfaceOpen || !this.hasFeature("scroll")) return false;
+    this.sendOps([["scroll", nodeId, by]]);
+    return true;
+  }
+
   close(keep = false): void {
     if (this.closed) return;
     this.closed = true;
 
     if (this.helloTimer) clearTimeout(this.helloTimer);
     if (this.escTimer) clearTimeout(this.escTimer);
+    if (this.blobTimer) {
+      clearTimeout(this.blobTimer);
+      this.blobTimer = null;
+    }
 
     if (this.surfaceOpen) {
       this.sendMessage("x", { id: this.surfaceId, keep });
@@ -364,21 +492,109 @@ export class TspClient {
     }
   }
 
-  private flushRender(regions: SurfaceRegions): void {
+  private flushRender(regions: SurfaceRegions, settleIds?: ReadonlySet<string>): void {
     const nextRoots: TspNode[] = [];
-    if (regions.main) nextRoots.push({ ...regions.main, id: "main" });
+    let nextMain: TspNode | undefined;
+    if (regions.main) {
+      const filteredChildren = regions.main.c
+        ? regions.main.c.filter((child) => !this.evictedMainIds.has(child.id))
+        : undefined;
+      nextMain = {
+        ...regions.main,
+        id: "main",
+        ...(filteredChildren !== undefined ? { c: filteredChildren } : {}),
+      };
+      nextRoots.push(nextMain);
+    }
     if (regions.dock) nextRoots.push({ ...regions.dock, id: "dock" });
     if (regions.layer) nextRoots.push({ ...regions.layer, id: "layer" });
 
-    const ops = diffChildren(this.surfaceId, this.prevRoots, nextRoots);
+    // Re-describe any previously settled main block that mutated after settling (del + add).
+    const preOps: TspOp[] = [];
+    const nextMainById = new Map<string, TspNode>();
+    for (const child of nextMain?.c ?? []) {
+      nextMainById.set(child.id, child);
+    }
+    const mutatedSettledIds = new Set<string>();
+    const prevMain = this.prevRoots.find((r) => r.id === "main");
+    if (prevMain?.c) {
+      for (const prevChild of prevMain.c) {
+        if (!this.settledMainIds.has(prevChild.id)) continue;
+        const nextChild = nextMainById.get(prevChild.id);
+        if (!nextChild) {
+          this.settledMainIds.delete(prevChild.id);
+          continue;
+        }
+        if (prevChild.k !== nextChild.k || !deepEqual(prevChild, nextChild)) {
+          this.settledMainIds.delete(prevChild.id);
+          mutatedSettledIds.add(prevChild.id);
+          preOps.push(["del", prevChild.id]);
+        }
+      }
+    }
+
+    const prevRootsForDiff =
+      mutatedSettledIds.size > 0
+        ? this.prevRoots.map((root) =>
+            root.id === "main" && root.c
+              ? { ...root, c: root.c.filter((child) => !mutatedSettledIds.has(child.id)) }
+              : root,
+          )
+        : this.prevRoots;
+
+    const ops: TspOp[] = [...preOps];
+    diffChildren(this.surfaceId, prevRootsForDiff, nextRoots, ops);
     if (this.pendingOps.length > 0) {
       ops.push(...this.pendingOps);
       this.pendingOps = [];
     }
+
+    for (const settledId of [...this.settledMainIds]) {
+      if (!nextMainById.has(settledId)) {
+        this.settledMainIds.delete(settledId);
+      }
+    }
+
+    if (this.hasFeature("settle") && settleIds && settleIds.size > 0 && nextMain?.c) {
+      for (const child of nextMain.c) {
+        if (
+          settleIds.has(child.id) &&
+          !this.settledMainIds.has(child.id) &&
+          !this.evictedMainIds.has(child.id)
+        ) {
+          ops.push(["settle", child.id]);
+          this.settledMainIds.add(child.id);
+        }
+      }
+    }
+
     this.prevRoots = nextRoots;
 
     if (ops.length > 0) {
       this.sendFrame(ops);
+    }
+  }
+
+  private handleGoneIds(ids: string[]): void {
+    if (ids.length === 0) return;
+    const gone = new Set(ids);
+    for (const id of ids) {
+      this.evictedMainIds.add(id);
+      this.settledMainIds.delete(id);
+    }
+    this.prevRoots = this.prevRoots.map((root) =>
+      root.id === "main" && root.c
+        ? { ...root, c: root.c.filter((child) => !gone.has(child.id)) }
+        : root,
+    );
+    if (this.pendingRender?.main?.c) {
+      this.pendingRender = {
+        ...this.pendingRender,
+        main: {
+          ...this.pendingRender.main,
+          c: this.pendingRender.main.c.filter((child) => !gone.has(child.id)),
+        },
+      };
     }
   }
 
@@ -449,7 +665,13 @@ export class TspClient {
     if (this.closed) return;
 
     if (item.type === "tsp-reply") {
-      const reply = item.payload as TspHelloReply;
+      const payload = item.payload as Record<string, unknown>;
+      if (payload.r === "blobs") {
+        const blobsReply = payload as unknown as TspBlobsReply;
+        this.answerBlobsReply(Array.isArray(blobsReply.have) ? blobsReply.have : []);
+        return;
+      }
+      const reply = payload as unknown as TspHelloReply;
       if (reply.r === "hello") {
         this.helloReceived = true;
         if (this.helloTimer) {
@@ -469,10 +691,10 @@ export class TspClient {
           this.supportedKinds = new Set(reply.kinds);
         }
         if (this.pendingOpen) {
-          const { openOpts, initialRegions } = this.pendingOpen;
+          const { openOpts, initialRegions, initialSettleIds } = this.pendingOpen;
           this.pendingOpen = null;
           this.openSurface(openOpts);
-          if (initialRegions) this.render(initialRegions);
+          if (initialRegions) this.render(initialRegions, undefined, initialSettleIds);
         }
         this.callbacks.onHello?.(reply);
       }
@@ -500,8 +722,10 @@ export class TspClient {
         this.inFlight = Math.max(0, this.inFlight - 1);
         if (this.pendingRender && this.inFlight < this.maxCredits) {
           const next = this.pendingRender;
+          const nextSettle = this.pendingSettleIds ?? undefined;
           this.pendingRender = null;
-          this.flushRender(next);
+          this.pendingSettleIds = null;
+          this.flushRender(next, nextSettle);
         } else if (this.pendingOps.length > 0 && this.inFlight < this.maxCredits) {
           const ops = this.pendingOps;
           this.pendingOps = [];
@@ -521,6 +745,8 @@ export class TspClient {
         this.supportedFeatures = new Set(ev.features);
       } else if (ev.ev === "checkout" && typeof ev.shown === "boolean") {
         this.checkoutShown = ev.shown;
+      } else if (ev.ev === "gone" && Array.isArray(ev.ids) && (!ev.sf || ev.sf === this.surfaceId)) {
+        this.handleGoneIds(ev.ids.filter((id): id is string => typeof id === "string"));
       } else if (ev.ev === "error") {
         this.callbacks.onError?.(ev);
       }

@@ -4,13 +4,28 @@ import {
   selectActiveQuotaGroup,
 } from "../acp/agy-usage.ts";
 import type { AcpAvailableCommand, AcpPermissionOption, AcpUsageUpdate } from "../acp/types.ts";
-import type { PastedTextChip } from "../editor/clipboard.ts";
+import { type AttachedImage, formatImageMeta, type PastedTextChip } from "../editor/clipboard.ts";
 import { fuzzyMatch } from "../editor/files.ts";
 import type { CompletionTrigger } from "../editor/state.ts";
 import type { TspNode } from "../tsp/types.ts";
-import { DRAFT_EDITOR_ID, formatCompact } from "./composer.ts";
+import {
+  buildActionButton,
+  DRAFT_EDITOR_ID,
+  formatCompact,
+  wrapButtonsGroup,
+} from "./composer.ts";
 import type { DiffHunk } from "./diff-util.ts";
 import { buildPrefsNode, type PrefsBuildContext, type PrefsState } from "./prefs.ts";
+
+export { buildActionButton } from "./composer.ts";
+
+export interface FileTreeNode {
+  id: string;
+  label: string;
+  icon?: string;
+  open?: boolean;
+  children?: FileTreeNode[];
+}
 
 export interface PickerScope {
   id: string;
@@ -55,6 +70,12 @@ export interface ContextPanelData {
   turnCount: number;
   skillCount: number;
   toolCount: number;
+  touchedFiles?: string[];
+  supportsRuleKind?: boolean;
+  supportsProgressKind?: boolean;
+  supportsTreeKind?: boolean;
+  supportsButtonKind?: boolean;
+  supportsButtonsKind?: boolean;
 }
 
 export interface UsagePanelData {
@@ -63,6 +84,12 @@ export interface UsagePanelData {
   activeModelLabel: string;
   sessionUsage: AcpUsageUpdate | null;
   turnCount: number;
+  tab?: "overview" | "groups";
+  supportsTabsKind?: boolean;
+  supportsChartKind?: boolean;
+  supportsRuleKind?: boolean;
+  supportsButtonKind?: boolean;
+  supportsButtonsKind?: boolean;
   now: number;
 }
 
@@ -161,6 +188,15 @@ export interface PermissionOverlayData {
 export interface PastePreviewData {
   paste: PastedTextChip;
   supportsDocKind: boolean;
+  supportsButtonKind?: boolean;
+  supportsButtonsKind?: boolean;
+}
+
+export interface ImagePreviewData {
+  image: AttachedImage;
+  supportsAnnotate: boolean;
+  supportsButtonKind?: boolean;
+  supportsButtonsKind?: boolean;
 }
 
 export type ActiveOverlay =
@@ -170,6 +206,7 @@ export type ActiveOverlay =
   | { type: "context"; data: ContextPanelData }
   | { type: "usage"; data: UsagePanelData }
   | { type: "paste-preview"; data: PastePreviewData }
+  | { type: "image-preview"; data: ImagePreviewData }
   | { type: "help" };
 
 export interface LayerContext {
@@ -179,6 +216,8 @@ export interface LayerContext {
   acpCommands?: AcpAvailableCommand[];
   prefsContext?: PrefsBuildContext;
   autocompleteStyle?: "bar" | "list";
+  supportsButtonKind?: boolean;
+  supportsButtonsKind?: boolean;
 }
 
 export const COMPLETE_LIST_ID = "layer.complete.select.list";
@@ -237,7 +276,13 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
   const acStyle = ctx.autocompleteStyle ?? "list";
 
   if (ctx.permission) {
-    children.push(buildPermissionOverlay(ctx.permission));
+    children.push(
+      buildPermissionOverlay(
+        ctx.permission,
+        ctx.supportsButtonKind,
+        ctx.supportsButtonsKind,
+      ),
+    );
   } else if (ctx.overlay.type === "prefs" && ctx.prefsContext) {
     children.push(buildPrefsNode(ctx.overlay.state, ctx.prefsContext));
   } else if (ctx.overlay.type === "context") {
@@ -246,10 +291,18 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
     children.push(buildUsageOverlay(ctx.overlay.data));
   } else if (ctx.overlay.type === "paste-preview") {
     children.push(buildPastePreviewOverlay(ctx.overlay.data));
+  } else if (ctx.overlay.type === "image-preview") {
+    children.push(buildImagePreviewOverlay(ctx.overlay.data));
   } else if (ctx.overlay.type === "picker") {
     children.push(buildModalPicker(ctx.overlay.state));
   } else if (ctx.overlay.type === "help") {
-    children.push(buildHelpOverlay(ctx.acpCommands ?? []));
+    children.push(
+      buildHelpOverlay(
+        ctx.acpCommands ?? [],
+        ctx.supportsButtonKind,
+        ctx.supportsButtonsKind,
+      ),
+    );
   } else if (
     ctx.completion &&
     (ctx.completion.items.length > 0 ||
@@ -265,7 +318,11 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
   };
 }
 
-function buildPermissionOverlay(perm: PermissionOverlayData): TspNode {
+function buildPermissionOverlay(
+  perm: PermissionOverlayData,
+  supportsButtonKind?: boolean,
+  supportsButtonsKind?: boolean,
+): TspNode {
   const bodyChildren: TspNode[] = [
     {
       id: "layer.permission.body.question",
@@ -307,96 +364,67 @@ function buildPermissionOverlay(perm: PermissionOverlayData): TspNode {
     allowOpts.find((o) => o.kind === "allow_once") ?? allowOpts[0];
   const secondaryAllows = allowOpts.filter((o) => o !== primaryAllow);
 
+  const actionButtons: TspNode[] = [
+    buildActionButton({
+      id: "layer.permission.foot.deny",
+      key: "deny",
+      label: "Deny",
+      act: "perm-deny",
+      keys: ["escape"],
+      variant: "default",
+      title: "Deny  escape",
+      supportsButtonKind,
+    }),
+  ];
+
+  // Secondary allow buttons sit left of primary, keyed 2, 3, ...
+  secondaryAllows.forEach((opt, idx) => {
+    const numKey = String(idx + 2);
+    actionButtons.push(
+      buildActionButton({
+        id: `layer.permission.foot.${idx + 1}`,
+        key: String(idx + 1),
+        label: opt.name,
+        act: `perm-opt:${opt.optionId}`,
+        keys: [numKey],
+        variant: "default",
+        title: `${opt.name}  ${numKey}`,
+        supportsButtonKind,
+      }),
+    );
+  });
+
+  if (primaryAllow) {
+    actionButtons.push(
+      buildActionButton({
+        id: "layer.permission.foot.0",
+        key: "0",
+        label: primaryAllow.name,
+        act: `perm-opt:${primaryAllow.optionId}`,
+        keys: ["enter"],
+        variant: "primary",
+        tone: "accent",
+        title: `${primaryAllow.name}  enter`,
+        supportsButtonKind,
+      }),
+    );
+  }
+
   const footChildren: TspNode[] = [
     {
       id: "layer.permission.foot.fill",
       k: "spacer",
       p: { grow: 1, key: "fill" },
     },
-    {
-      id: "layer.permission.foot.deny",
-      k: "row",
-      p: {
-        align: "center",
-        gap: "xs",
-        key: "deny",
-        role: "omp.btn",
-        title: "Deny  escape",
-        actions: { click: "perm-deny" },
-      },
-      c: [
-        {
-          id: "layer.permission.foot.deny.label",
-          k: "text",
-          p: { text: "Deny", key: "label" },
-        },
-        {
-          id: "layer.permission.foot.deny.keys",
-          k: "kbd",
-          p: { keys: ["escape"], key: "keys" },
-        },
-      ],
-    },
+    ...wrapButtonsGroup(
+      "layer.permission.foot.buttons",
+      "buttons",
+      actionButtons,
+      supportsButtonsKind,
+      "Permission choices",
+      "toolbar",
+    ),
   ];
-
-  // Secondary allow buttons sit left of primary, keyed 2, 3, ...
-  secondaryAllows.forEach((opt, idx) => {
-    const numKey = String(idx + 2);
-    const btnId = `layer.permission.foot.${idx + 1}`;
-    footChildren.push({
-      id: btnId,
-      k: "row",
-      p: {
-        align: "center",
-        gap: "xs",
-        key: String(idx + 1),
-        role: "omp.btn",
-        title: `${opt.name}  ${numKey}`,
-        actions: { click: `perm-opt:${opt.optionId}` },
-      },
-      c: [
-        {
-          id: `${btnId}.label`,
-          k: "text",
-          p: { text: opt.name, key: "label" },
-        },
-        {
-          id: `${btnId}.keys`,
-          k: "kbd",
-          p: { keys: [numKey], key: "keys" },
-        },
-      ],
-    });
-  });
-
-  if (primaryAllow) {
-    const btnId = "layer.permission.foot.0";
-    footChildren.push({
-      id: btnId,
-      k: "row",
-      p: {
-        align: "center",
-        gap: "xs",
-        key: "0",
-        role: "omp.btn",
-        title: `${primaryAllow.name}  enter`,
-        tone: "accent",
-        actions: { click: `perm-opt:${primaryAllow.optionId}` },
-      },
-      c: [
-        {
-          id: `${btnId}.label`,
-          k: "text",
-          p: { text: primaryAllow.name, key: "label" },
-        },
-        {
-          id: `${btnId}.keys`,
-          k: "kbd",
-          p: { keys: ["enter"], key: "keys" },
-        },
-      ],
-    });
-  }
 
   return {
     id: "layer.permission",
@@ -880,6 +908,89 @@ function buildModalPicker(state: ModalPickerState): TspNode {
   };
 }
 
+function buildUsageGroupCard(
+  group: NonNullable<UsagePanelData["snapshot"]>["groups"][number],
+  gIdx: number,
+  isAct: boolean,
+  now: number,
+): TspNode {
+  const cardChildren: TspNode[] = [];
+  if (group.description) {
+    cardChildren.push({
+      id: `layer.usage.body.group.${gIdx}.desc`,
+      k: "text",
+      p: {
+        key: "desc",
+        role: "omp.usage.label",
+        text: group.description,
+        tone: "muted",
+        size: "xs",
+      },
+    });
+  }
+
+  group.buckets.forEach((b, bIdx) => {
+    const reset = formatResetCountdown(b.resetTime, now);
+    const resetText = reset ? `Resets in ${reset}` : "Full";
+    const winTitle = b.window === "5h" ? "Five Hour" : b.window === "weekly" ? "Weekly" : b.name;
+    cardChildren.push({
+      id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}`,
+      k: "col",
+      p: { gap: "xs", key: `bucket-${bIdx}`, role: "omp.usage.window" },
+      c: [
+        {
+          id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.head`,
+          k: "row",
+          p: { align: "center", gap: "sm", key: "head" },
+          c: [
+            {
+              id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.name`,
+              k: "text",
+              p: { key: "name", text: winTitle, weight: "medium" },
+            },
+            {
+              id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.fill`,
+              k: "spacer",
+              p: { grow: 1, key: "fill" },
+            },
+            {
+              id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.reset`,
+              k: "text",
+              p: { key: "reset", role: "omp.usage.reset", text: resetText, tone: "muted", size: "xs" },
+            },
+          ],
+        },
+        {
+          id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.meter`,
+          k: "meter",
+          p: {
+            key: "meter",
+            role: "omp.usage.limits",
+            style: "bar",
+            value: b.usedFraction,
+            label: `${b.remainingPct}% left`,
+            thresholds: { warn: 0.75, bad: 0.9 },
+          },
+        },
+      ],
+    });
+  });
+
+  const headRuns: Array<{ t: string; s?: string }> = [{ t: group.name, s: "strong" }];
+  if (isAct) headRuns.push({ t: "  active", s: "accent" });
+
+  return {
+    id: `layer.usage.body.group.${gIdx}`,
+    k: "card",
+    p: {
+      key: `group-${gIdx}`,
+      role: "omp.usage.provider",
+      head: headRuns,
+    },
+    c: cardChildren,
+  };
+}
+
 function buildUsageOverlay(data: UsagePanelData): TspNode {
   const snap = data.snapshot;
   const activeGroup = snap ? selectActiveQuotaGroup(snap, data.activeModelLabel) : null;
@@ -910,136 +1021,141 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
       },
     });
   } else if (snap && snap.groups.length > 0) {
-    const b5h = activeGroup?.buckets.find((b) => b.window === "5h");
-    const bWeekly = activeGroup?.buckets.find((b) => b.window === "weekly");
-    const ctxUsed = data.sessionUsage && data.sessionUsage.size > 0
-      ? `${Math.min(100, Math.round((Math.max(0, data.sessionUsage.used) / data.sessionUsage.size) * 100))}%`
-      : "—";
-    const ctxSub = data.sessionUsage && data.sessionUsage.size > 0
-      ? `${formatCompact(Math.max(0, data.sessionUsage.used))} / ${formatCompact(data.sessionUsage.size)}`
-      : data.activeModelLabel;
+    const activeTab = data.supportsTabsKind ? (data.tab ?? "overview") : "overview";
+    if (data.supportsTabsKind) {
+      bodyChildren.push({
+        id: "layer.usage.body.tabs",
+        k: "tabs",
+        p: {
+          key: "tabs",
+          variant: "segmented",
+          active: activeTab,
+          items: [
+            { id: "overview", label: "Overview" },
+            { id: "groups", label: "Buckets", badge: String(snap.groups.length) },
+          ],
+        },
+      });
+    }
 
-    const statItems: Array<{ label: string; value: string; sub?: string; tone?: string }> = [
-      {
-        label: "5-Hour Left",
-        value: b5h ? `${b5h.remainingPct}%` : "—",
-        ...(b5h
-          ? {
-              sub: formatResetCountdown(b5h.resetTime, data.now)
-                ? `resets in ${formatResetCountdown(b5h.resetTime, data.now)}`
-                : "Full",
-              ...(b5h.remainingPct <= 10 ? { tone: "error" } : b5h.remainingPct <= 25 ? { tone: "warning" } : {}),
-            }
-          : { sub: activeGroup?.name ?? "Antigravity" }),
-      },
-      {
-        label: "Weekly Left",
-        value: bWeekly ? `${bWeekly.remainingPct}%` : "—",
-        ...(bWeekly
-          ? {
-              sub: formatResetCountdown(bWeekly.resetTime, data.now)
-                ? `resets in ${formatResetCountdown(bWeekly.resetTime, data.now)}`
-                : "Full",
-              ...(bWeekly.remainingPct <= 10 ? { tone: "error" } : bWeekly.remainingPct <= 25 ? { tone: "warning" } : {}),
-            }
-          : { sub: activeGroup?.name ?? "Antigravity" }),
-      },
-      {
-        label: "Context Used",
-        value: ctxUsed,
-        sub: ctxSub,
-      },
-      {
-        label: "Turns",
-        value: String(data.turnCount),
-        sub: activeGroup ? activeGroup.name : data.activeModelLabel,
-      },
-    ];
+    if (activeTab === "overview") {
+      const b5h = activeGroup?.buckets.find((b) => b.window === "5h");
+      const bWeekly = activeGroup?.buckets.find((b) => b.window === "weekly");
+      const ctxUsed =
+        data.sessionUsage && data.sessionUsage.size > 0
+          ? `${Math.min(100, Math.round((Math.max(0, data.sessionUsage.used) / data.sessionUsage.size) * 100))}%`
+          : "—";
+      const ctxSub =
+        data.sessionUsage && data.sessionUsage.size > 0
+          ? `${formatCompact(Math.max(0, data.sessionUsage.used))} / ${formatCompact(data.sessionUsage.size)}`
+          : data.activeModelLabel;
 
-    bodyChildren.push({
-      id: "layer.usage.body.stats",
-      k: "stats",
-      p: { key: "stats", items: statItems },
-    });
+      const statItems: Array<{ label: string; value: string; sub?: string; tone?: string }> = [
+        {
+          label: "5-Hour Left",
+          value: b5h ? `${b5h.remainingPct}%` : "—",
+          ...(b5h
+            ? {
+                sub: formatResetCountdown(b5h.resetTime, data.now)
+                  ? `resets in ${formatResetCountdown(b5h.resetTime, data.now)}`
+                  : "Full",
+                ...(b5h.remainingPct <= 10 ? { tone: "error" } : b5h.remainingPct <= 25 ? { tone: "warning" } : {}),
+              }
+            : { sub: activeGroup?.name ?? "Antigravity" }),
+        },
+        {
+          label: "Weekly Left",
+          value: bWeekly ? `${bWeekly.remainingPct}%` : "—",
+          ...(bWeekly
+            ? {
+                sub: formatResetCountdown(bWeekly.resetTime, data.now)
+                  ? `resets in ${formatResetCountdown(bWeekly.resetTime, data.now)}`
+                  : "Full",
+                ...(bWeekly.remainingPct <= 10 ? { tone: "error" } : bWeekly.remainingPct <= 25 ? { tone: "warning" } : {}),
+              }
+            : { sub: activeGroup?.name ?? "Antigravity" }),
+        },
+        {
+          label: "Context Used",
+          value: ctxUsed,
+          sub: ctxSub,
+        },
+        {
+          label: "Turns",
+          value: String(data.turnCount),
+          sub: activeGroup ? activeGroup.name : data.activeModelLabel,
+        },
+      ];
 
-    snap.groups.forEach((group, gIdx) => {
-      const isAct = activeGroup?.name === group.name;
-      const cardChildren: TspNode[] = [];
-      if (group.description) {
-        cardChildren.push({
-          id: `layer.usage.body.group.${gIdx}.desc`,
-          k: "text",
-          p: {
-            key: "desc",
-            role: "omp.usage.label",
-            text: group.description,
-            tone: "muted",
-            size: "xs",
-          },
+      bodyChildren.push({
+        id: "layer.usage.body.stats",
+        k: "stats",
+        p: { key: "stats", items: statItems },
+      });
+
+      if (data.supportsChartKind) {
+        const series = snap.groups.flatMap((group) => {
+          const shortGroup = group.name.split(/\s+/)[0] ?? group.name;
+          return group.buckets.map((b) => {
+            const winShort = b.window === "5h" ? "5h" : b.window === "weekly" ? "wk" : b.name;
+            return {
+              label: `${shortGroup} ${winShort}`,
+              value: b.usedPct,
+              ...(b.usedPct >= 90
+                ? { tone: "error" }
+                : b.usedPct >= 75
+                  ? { tone: "warning" }
+                  : {}),
+              title: `${group.name} · ${b.name}: ${b.usedPct}% used (${b.remainingPct}% left)`,
+            };
+          });
+        });
+        if (series.length > 0) {
+          bodyChildren.push({
+            id: "layer.usage.body.chart",
+            k: "chart",
+            p: {
+              key: "chart",
+              kind: "bars",
+              size: "sm",
+              min: 0,
+              max: 100,
+              marks: [
+                { value: 75, tone: "warning", title: "75% warning" },
+                { value: 90, tone: "error", title: "90% critical" },
+              ],
+              series,
+              summary: "Used quota % by window",
+            },
+          });
+        }
+      }
+
+      if (data.supportsRuleKind) {
+        bodyChildren.push({
+          id: "layer.usage.body.rule",
+          k: "rule",
+          p: { key: "rule", label: "Quota groups" },
         });
       }
 
-      group.buckets.forEach((b, bIdx) => {
-        const reset = formatResetCountdown(b.resetTime, data.now);
-        const resetText = reset ? `Resets in ${reset}` : "Full";
-        const winTitle = b.window === "5h" ? "Five Hour" : b.window === "weekly" ? "Weekly" : b.name;
-        cardChildren.push({
-          id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}`,
-          k: "col",
-          p: { gap: "xs", key: `bucket-${bIdx}`, role: "omp.usage.window" },
-          c: [
-            {
-              id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.head`,
-              k: "row",
-              p: { align: "center", gap: "sm", key: "head" },
-              c: [
-                {
-                  id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.name`,
-                  k: "text",
-                  p: { key: "name", text: winTitle, weight: "medium" },
-                },
-                {
-                  id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.fill`,
-                  k: "spacer",
-                  p: { grow: 1, key: "fill" },
-                },
-                {
-                  id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.reset`,
-                  k: "text",
-                  p: { key: "reset", role: "omp.usage.reset", text: resetText, tone: "muted", size: "xs" },
-                },
-              ],
-            },
-            {
-              id: `layer.usage.body.group.${gIdx}.bucket.${bIdx}.meter`,
-              k: "meter",
-              p: {
-                key: "meter",
-                role: "omp.usage.limits",
-                style: "bar",
-                value: b.usedFraction,
-                label: `${b.remainingPct}% left`,
-                thresholds: { warn: 0.75, bad: 0.9 },
-              },
-            },
-          ],
-        });
+      snap.groups.forEach((group, gIdx) => {
+        const isAct = activeGroup?.name === group.name;
+        bodyChildren.push(buildUsageGroupCard(group, gIdx, isAct, data.now));
       });
-
-      const headRuns: Array<{ t: string; s?: string }> = [{ t: group.name, s: "strong" }];
-      if (isAct) headRuns.push({ t: "  active", s: "accent" });
-
-      bodyChildren.push({
-        id: `layer.usage.body.group.${gIdx}`,
-        k: "card",
-        p: {
-          key: `group-${gIdx}`,
-          role: "omp.usage.provider",
-          head: headRuns,
-        },
-        c: cardChildren,
+    } else {
+      snap.groups.forEach((group, gIdx) => {
+        if (gIdx > 0 && data.supportsRuleKind) {
+          bodyChildren.push({
+            id: `layer.usage.body.rule.${gIdx}`,
+            k: "rule",
+            p: { key: `rule-${gIdx}` },
+          });
+        }
+        const isAct = activeGroup?.name === group.name;
+        bodyChildren.push(buildUsageGroupCard(group, gIdx, isAct, data.now));
       });
-    });
+    }
 
     const updatedStr = new Date(snap.fetchedAt).toTimeString().slice(0, 8);
     bodyChildren.push({
@@ -1055,61 +1171,45 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
     });
   }
 
+  const footButtons: TspNode[] = [
+    buildActionButton({
+      id: "layer.usage.foot.refresh",
+      key: "refresh",
+      label: "Refresh",
+      act: "refresh-usage",
+      keys: ["r"],
+      icon: "refresh",
+      variant: "default",
+      title: "Refresh quota  R",
+      supportsButtonKind: data.supportsButtonKind,
+    }),
+    buildActionButton({
+      id: "layer.usage.foot.close",
+      key: "close",
+      label: "Close",
+      act: "close-overlay",
+      keys: ["escape"],
+      variant: "primary",
+      tone: "accent",
+      title: "Close  escape",
+      supportsButtonKind: data.supportsButtonKind,
+    }),
+  ];
+
   const footChildren: TspNode[] = [
     {
       id: "layer.usage.foot.fill",
       k: "spacer",
       p: { grow: 1, key: "fill" },
     },
-    {
-      id: "layer.usage.foot.refresh",
-      k: "row",
-      p: {
-        align: "center",
-        gap: "xs",
-        key: "refresh",
-        role: "omp.btn",
-        title: "Refresh quota  R",
-        actions: { click: "refresh-usage" },
-      },
-      c: [
-        {
-          id: "layer.usage.foot.refresh.label",
-          k: "text",
-          p: { text: "Refresh", key: "label" },
-        },
-        {
-          id: "layer.usage.foot.refresh.keys",
-          k: "kbd",
-          p: { keys: ["r"], key: "keys" },
-        },
-      ],
-    },
-    {
-      id: "layer.usage.foot.close",
-      k: "row",
-      p: {
-        align: "center",
-        gap: "xs",
-        key: "close",
-        role: "omp.btn",
-        title: "Close  escape",
-        tone: "accent",
-        actions: { click: "close-overlay" },
-      },
-      c: [
-        {
-          id: "layer.usage.foot.close.label",
-          k: "text",
-          p: { text: "Close", key: "label" },
-        },
-        {
-          id: "layer.usage.foot.close.keys",
-          k: "kbd",
-          p: { keys: ["escape"], key: "keys" },
-        },
-      ],
-    },
+    ...wrapButtonsGroup(
+      "layer.usage.foot.buttons",
+      "buttons",
+      footButtons,
+      data.supportsButtonsKind,
+      "Usage actions",
+      "toolbar",
+    ),
   ];
 
   return {
@@ -1140,6 +1240,68 @@ function buildUsageOverlay(data: UsagePanelData): TspNode {
       },
     ],
   };
+}
+
+/**
+ * Builds a deterministic hierarchical directory tree for TSP `tree` nodes.
+ */
+export function buildFileTreeNodes(paths: readonly string[]): FileTreeNode[] {
+  interface MutableDir {
+    dirs: Map<string, MutableDir>;
+    files: string[];
+  }
+  const root: MutableDir = { dirs: new Map(), files: [] };
+  const cleanPaths = [
+    ...new Set(
+      paths
+        .map((p) => p.replace(/\\/g, "/").replace(/^\.\//, "").trim())
+        .filter((p) => p.length > 0),
+    ),
+  ].sort();
+
+  for (const rel of cleanPaths) {
+    const parts = rel.split("/").filter((seg) => seg.length > 0);
+    if (parts.length === 0) continue;
+    let cur = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const dirName = parts[i]!;
+      let child = cur.dirs.get(dirName);
+      if (!child) {
+        child = { dirs: new Map(), files: [] };
+        cur.dirs.set(dirName, child);
+      }
+      cur = child;
+    }
+    const fileName = parts[parts.length - 1]!;
+    if (!cur.files.includes(fileName)) {
+      cur.files.push(fileName);
+    }
+  }
+
+  const toNodes = (dir: MutableDir, prefix: string): FileTreeNode[] => {
+    const nodes: FileTreeNode[] = [];
+    for (const [name, sub] of [...dir.dirs.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const nextPrefix = prefix ? `${prefix}/${name}` : name;
+      nodes.push({
+        id: `dir:${nextPrefix}`,
+        label: name,
+        icon: "folder",
+        open: true,
+        children: toNodes(sub, nextPrefix),
+      });
+    }
+    for (const file of [...dir.files].sort((a, b) => a.localeCompare(b))) {
+      const fullPath = prefix ? `${prefix}/${file}` : file;
+      nodes.push({
+        id: `file:${fullPath}`,
+        label: file,
+        icon: "file",
+      });
+    }
+    return nodes;
+  };
+
+  return toNodes(root, "");
 }
 
 function buildContextOverlay(data: ContextPanelData): TspNode {
@@ -1196,6 +1358,27 @@ function buildContextOverlay(data: ContextPanelData): TspNode {
         thresholds: { warn: 0.6, bad: 0.85 },
       },
     });
+  } else if (data.supportsProgressKind) {
+    bodyChildren.push({
+      id: "layer.context.body.progress",
+      k: "progress",
+      p: {
+        key: "progress",
+        value: null,
+        label: "Waiting for token telemetry…",
+      },
+    });
+  }
+
+  if (data.supportsRuleKind) {
+    bodyChildren.push({
+      id: "layer.context.body.rule",
+      k: "rule",
+      p: {
+        key: "rule",
+        label: "Session details",
+      },
+    });
   }
 
   const kvItems: Array<{ k: string; v: string }> = [
@@ -1220,61 +1403,71 @@ function buildContextOverlay(data: ContextPanelData): TspNode {
     },
   });
 
+  if (data.supportsTreeKind && data.touchedFiles && data.touchedFiles.length > 0) {
+    const treeNodes = buildFileTreeNodes(data.touchedFiles);
+    if (treeNodes.length > 0) {
+      bodyChildren.push({
+        id: "layer.context.body.files",
+        k: "section",
+        p: {
+          key: "files",
+          head: `Session files (${data.touchedFiles.length})`,
+          collapsible: true,
+          collapsed: false,
+        },
+        c: [
+          {
+            id: "layer.context.body.files.tree",
+            k: "tree",
+            p: {
+              key: "tree",
+              nodes: treeNodes,
+            },
+          },
+        ],
+      });
+    }
+  }
+
+  const footButtons: TspNode[] = [
+    buildActionButton({
+      id: "layer.context.foot.settings",
+      key: "settings",
+      label: "Settings",
+      act: "open-settings",
+      keys: ["s"],
+      icon: "gear",
+      variant: "default",
+      title: "Open Settings  S",
+      supportsButtonKind: data.supportsButtonKind,
+    }),
+    buildActionButton({
+      id: "layer.context.foot.close",
+      key: "close",
+      label: "Close",
+      act: "close-overlay",
+      keys: ["escape"],
+      variant: "primary",
+      tone: "accent",
+      title: "Close  escape",
+      supportsButtonKind: data.supportsButtonKind,
+    }),
+  ];
+
   const footChildren: TspNode[] = [
     {
       id: "layer.context.foot.fill",
       k: "spacer",
       p: { grow: 1, key: "fill" },
     },
-    {
-      id: "layer.context.foot.settings",
-      k: "row",
-      p: {
-        align: "center",
-        gap: "xs",
-        key: "settings",
-        role: "omp.btn",
-        title: "Open Settings  S",
-        actions: { click: "open-settings" },
-      },
-      c: [
-        {
-          id: "layer.context.foot.settings.label",
-          k: "text",
-          p: { text: "Settings", key: "label" },
-        },
-        {
-          id: "layer.context.foot.settings.keys",
-          k: "kbd",
-          p: { keys: ["s"], key: "keys" },
-        },
-      ],
-    },
-    {
-      id: "layer.context.foot.close",
-      k: "row",
-      p: {
-        align: "center",
-        gap: "xs",
-        key: "close",
-        role: "omp.btn",
-        title: "Close  escape",
-        tone: "accent",
-        actions: { click: "close-overlay" },
-      },
-      c: [
-        {
-          id: "layer.context.foot.close.label",
-          k: "text",
-          p: { text: "Close", key: "label" },
-        },
-        {
-          id: "layer.context.foot.close.keys",
-          k: "kbd",
-          p: { keys: ["escape"], key: "keys" },
-        },
-      ],
-    },
+    ...wrapButtonsGroup(
+      "layer.context.foot.buttons",
+      "buttons",
+      footButtons,
+      data.supportsButtonsKind,
+      "Context actions",
+      "toolbar",
+    ),
   ];
 
   return {
@@ -1345,57 +1538,44 @@ function buildPastePreviewOverlay(data: PastePreviewData): TspNode {
         },
       };
 
+  const footButtons = [
+    buildActionButton({
+      id: "layer.chipPreview.foot.remove",
+      key: "remove",
+      label: "Remove",
+      act: `remove-paste=${paste.n}`,
+      variant: "danger",
+      tone: "error",
+      title: "Remove pasted text",
+      supportsButtonKind: data.supportsButtonKind,
+    }),
+    buildActionButton({
+      id: "layer.chipPreview.foot.close",
+      key: "close",
+      label: "Close",
+      act: "close-overlay",
+      keys: ["escape"],
+      variant: "primary",
+      tone: "accent",
+      title: "Close  escape",
+      supportsButtonKind: data.supportsButtonKind,
+    }),
+  ];
+
   const footNode: TspNode = {
     id: "layer.chipPreview.foot",
     k: "row",
     p: { align: "center", gap: "sm", key: "foot", role: "omp.actions" },
     c: [
       { id: "layer.chipPreview.foot.fill", k: "spacer", p: { grow: 1, key: "fill" } },
-      {
-        id: "layer.chipPreview.foot.remove",
-        k: "row",
-        p: {
-          align: "center",
-          gap: "xs",
-          key: "remove",
-          role: "omp.btn",
-          tone: "error",
-          title: "Remove pasted text",
-          actions: { click: `remove-paste=${paste.n}` },
-        },
-        c: [
-          {
-            id: "layer.chipPreview.foot.remove.label",
-            k: "text",
-            p: { text: "Remove", key: "label" },
-          },
-        ],
-      },
-      {
-        id: "layer.chipPreview.foot.close",
-        k: "row",
-        p: {
-          align: "center",
-          gap: "xs",
-          key: "close",
-          role: "omp.btn",
-          tone: "accent",
-          title: "Close  escape",
-          actions: { click: "close-overlay" },
-        },
-        c: [
-          {
-            id: "layer.chipPreview.foot.close.label",
-            k: "text",
-            p: { text: "Close", key: "label" },
-          },
-          {
-            id: "layer.chipPreview.foot.close.keys",
-            k: "kbd",
-            p: { keys: ["escape"], key: "keys" },
-          },
-        ],
-      },
+      ...wrapButtonsGroup(
+        "layer.chipPreview.foot.buttons",
+        "buttons",
+        footButtons,
+        data.supportsButtonsKind,
+        "Paste preview actions",
+        "toolbar",
+      ),
     ],
   };
 
@@ -1418,7 +1598,106 @@ function buildPastePreviewOverlay(data: PastePreviewData): TspNode {
   };
 }
 
-function buildHelpOverlay(acpCommands: AcpAvailableCommand[]): TspNode {
+function buildImagePreviewOverlay(data: ImagePreviewData): TspNode {
+  const { image, supportsAnnotate } = data;
+  const footButtons = [
+    buildActionButton({
+      id: "layer.chipPreview.foot.remove",
+      key: "remove",
+      label: "Remove",
+      act: `remove-image=${image.id}`,
+      variant: "danger",
+      tone: "error",
+      title: "Remove attached image",
+      supportsButtonKind: data.supportsButtonKind,
+    }),
+    buildActionButton({
+      id: "layer.chipPreview.foot.close",
+      key: "close",
+      label: "Close",
+      act: "close-overlay",
+      keys: ["escape"],
+      variant: "primary",
+      tone: "accent",
+      title: "Close  escape",
+      supportsButtonKind: data.supportsButtonKind,
+    }),
+  ];
+
+  const footChildren: TspNode[] = [];
+  if (supportsAnnotate) {
+    footChildren.push({
+      id: "layer.chipPreview.foot.hint",
+      k: "text",
+      p: {
+        key: "hint",
+        spans: [{ t: "Click image to annotate", s: "muted" }],
+        wrap: "none",
+      },
+    });
+  }
+  footChildren.push({
+    id: "layer.chipPreview.foot.fill",
+    k: "spacer",
+    p: { grow: 1, key: "fill" },
+  });
+  footChildren.push(
+    ...wrapButtonsGroup(
+      "layer.chipPreview.foot.buttons",
+      "buttons",
+      footButtons,
+      data.supportsButtonsKind,
+      "Image preview actions",
+      "toolbar",
+    ),
+  );
+
+  return {
+    id: "layer.chipPreview",
+    k: "overlay",
+    p: {
+      key: "preview",
+      role: "omp.composer.chipPreview",
+      anchor: { node: `dock.composer.chips.img:${image.id}`, side: "above" },
+      size: "md",
+      modal: true,
+      lightDismiss: true,
+      head: image.name,
+      meta: formatImageMeta(image),
+      actions: { outside: "close-overlay" },
+      foot: "layer.chipPreview.foot",
+    },
+    c: [
+      {
+        id: "layer.chipPreview.body",
+        k: "image",
+        p: {
+          key: "body",
+          blob: image.blobId,
+          alt: image.name,
+          ...(image.width ? { w: image.width } : {}),
+          ...(image.height ? { h: image.height } : {}),
+          max: { w: "80ch", h: "24lines" },
+          ...(supportsAnnotate
+            ? { actions: { click: "annotate" }, title: "Click image to annotate" }
+            : {}),
+        },
+      },
+      {
+        id: "layer.chipPreview.foot",
+        k: "row",
+        p: { align: "center", gap: "sm", key: "foot", role: "omp.actions" },
+        c: footChildren,
+      },
+    ],
+  };
+}
+
+function buildHelpOverlay(
+  acpCommands: AcpAvailableCommand[],
+  supportsButtonKind?: boolean,
+  supportsButtonsKind?: boolean,
+): TspNode {
   const editingRows = [
     hotkeyRow("0", [{ s: "key", t: "enter" }], "Send message"),
     hotkeyRow(
@@ -1520,6 +1799,11 @@ function buildHelpOverlay(acpCommands: AcpAvailableCommand[]): TspNode {
     hotkeyRow("12", [{ s: "key", t: "?" }], "Show these shortcuts (empty prompt)"),
     hotkeyRow("13", [{ s: "key", t: "ctrl+c" }], "Clear the draft / stop / exit (twice)"),
     hotkeyRow("14", [{ s: "key", t: "ctrl+d" }], "Exit (empty prompt)"),
+    hotkeyRow(
+      "15",
+      [{ s: "key", t: "pgup" }, { s: "dim", t: " " }, { s: "key", t: "pgdn" }],
+      "Scroll transcript",
+    ),
   ];
 
   const sessionCmdRows = [
@@ -1585,30 +1869,25 @@ function buildHelpOverlay(acpCommands: AcpAvailableCommand[]): TspNode {
         k: "spacer",
         p: { grow: 1, key: "fill" },
       },
-      {
-        id: "layer.help.body.actions.close",
-        k: "row",
-        p: {
-          align: "center",
-          gap: "xs",
-          key: "close",
-          role: "omp.btn",
-          title: "Close  escape",
-          actions: { click: "close-overlay" },
-        },
-        c: [
-          {
-            id: "layer.help.body.actions.close.label",
-            k: "text",
-            p: { text: "Close", key: "label" },
-          },
-          {
-            id: "layer.help.body.actions.close.keys",
-            k: "kbd",
-            p: { keys: ["escape"], key: "keys" },
-          },
+      ...wrapButtonsGroup(
+        "layer.help.body.actions.buttons",
+        "buttons",
+        [
+          buildActionButton({
+            id: "layer.help.body.actions.close",
+            key: "close",
+            label: "Close",
+            act: "close-overlay",
+            keys: ["escape"],
+            variant: "default",
+            title: "Close  escape",
+            supportsButtonKind,
+          }),
         ],
-      },
+        supportsButtonsKind,
+        "Help actions",
+        "toolbar",
+      ),
     ],
   });
 
