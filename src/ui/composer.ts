@@ -730,26 +730,6 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       },
     });
   }
-  if (ctx.busy) {
-    extraSegs.push({
-      id: "dock.composer.bar.extras.delivery",
-      k: "seg",
-      p: {
-        side: "right",
-        text:
-          queuedMode === "send-immediately"
-            ? t(locale, "composer.delivery.steer")
-            : t(locale, "composer.delivery.queue"),
-        tone: queuedMode === "send-immediately" ? "accent" : "muted",
-        priority: 15,
-        title:
-          queuedMode === "send-immediately"
-            ? t(locale, "composer.delivery.steerTitle")
-            : t(locale, "composer.delivery.queueTitle"),
-        actions: { click: "toggle-queued-messages" },
-      },
-    });
-  }
   const showRate = ctx.settings.showRate && ctx.busy && ctx.tokensPerSec > 0;
   if (showRate && !ctx.supportsRateKind) {
     extraSegs.push({

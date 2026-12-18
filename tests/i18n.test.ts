@@ -20,6 +20,7 @@ import {
 import type { AcpConfigOption, AcpLegacyModel } from "../src/acp/types.ts";
 import { formatExitResumeHint } from "../src/app.ts";
 import { CommandRegistry } from "../src/commands/registry.ts";
+import { AGY_OMP_VERSION } from "../src/version.ts";
 import {
   createTranslator,
   detectSystemLocale,
@@ -238,7 +239,7 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
     expect(
       welcome?.c?.find((n) => n.id === "main.e0.lockup")?.c?.find((n) => n.id === "main.e0.lockup.mark")
         ?.c?.find((n) => n.id === "main.e0.lockup.mark.version")?.p?.spans,
-    ).toEqual([{ t: "正在连接…", s: "dim mono" }]);
+    ).toEqual([{ t: `正在连接… · agy-omp ${AGY_OMP_VERSION}`, s: "dim mono" }]);
     expect(main.c?.[1]?.c?.[0]?.c?.[0]?.c?.[1]?.p?.spans).toEqual([{ t: "思考中…", s: "muted" }]);
     expect(main.c?.[2]?.c?.[0]?.c?.[0]?.p?.spans).toEqual([{ t: "已思考", s: "muted" }]);
     expect(main.c?.[3]?.p?.title).toBe("命令");
@@ -272,7 +273,7 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
     const extras = composer?.c
       ?.find((n) => n.id === "dock.composer.bar")
       ?.c?.find((n) => n.id === "dock.composer.bar.extras");
-    expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")?.p?.text).toBe("排队");
+    expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")).toBeUndefined();
 
     const steerDock = buildDockRegion({
       draftText: "",
@@ -295,10 +296,14 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
       settings: { ...zhSettings, queuedMessages: "send-immediately" },
       now: 2000,
     });
-    const steerExtras = steerDock.c?.[1]
+    const steerComposer = steerDock.c?.[1];
+    expect(steerComposer?.c?.find((n) => n.id === "dock.composer.line")?.c?.[0]?.p?.placeholder).toContain(
+      "直接引导当前轮次",
+    );
+    const steerExtras = steerComposer
       ?.c?.find((n) => n.id === "dock.composer.bar")
       ?.c?.find((n) => n.id === "dock.composer.bar.extras");
-    expect(steerExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")?.p?.text).toBe("引导");
+    expect(steerExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")).toBeUndefined();
 
     const idleDock = buildDockRegion({
       draftText: "",
@@ -518,7 +523,7 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
       permission: null,
     });
     expect(compLayer.c?.[0]?.p?.placeholder).toBe("筛选参数…");
-    expect((compLayer.c?.[0]?.p?.items as Array<{ badges?: Array<{ text: string }> }>)[0]?.badges).toEqual([
+    expect((compLayer.c?.[0]?.p?.items as Array<{ badges?: Array<{ text: string; tone?: string }> }>)[0]?.badges).toEqual([
       { text: "推荐", tone: "accent" },
     ]);
   });
@@ -623,6 +628,7 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
     expect(modes?.availableModes.find((m) => m.id === "yolo")?.description).toContain("自动批准");
 
     reg.setLocale("zh");
+    expect(reg.getByName("update")?.description).toContain("更新");
     reg.setLocalSkills([
       { name: "proj-check", description: "项目检查", skillPath: "/tmp/SKILL.md", source: "project" },
     ]);

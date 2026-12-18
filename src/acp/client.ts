@@ -1,4 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises";
+import { AGY_OMP_VERSION } from "../version.ts";
 import type {
   AcpContentBlock,
   AcpInitializeResult,
@@ -100,7 +101,7 @@ export class AcpClient {
       clientInfo: {
         name: "agy-omp",
         title: "Antigravity OMP",
-        version: "0.1.0",
+        version: AGY_OMP_VERSION,
       },
     });
     this.initResult = result;

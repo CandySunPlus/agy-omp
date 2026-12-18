@@ -10,7 +10,60 @@ Uses Tern's native `omp.editor`, `omp.working`, `omp.welcome`, `omp.user`, `omp.
 - Google Antigravity CLI (`agy`) on `PATH`
 - [Tern](https://stencil.so/tern) terminal
 
-## Installation (Cross-Platform)
+## Installation
+
+### Quick Install (Release)
+
+> Requires [Bun](https://bun.sh/) on your machine. If `bun` is not installed yet, the installer will prompt you with the Bun install command (`curl -fsSL https://bun.sh/install | bash` on Linux/macOS or `powershell -c "irm bun.sh/install.ps1 | iex"` on Windows).
+
+#### Linux / macOS
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.sh | bash
+```
+
+Or install directly from the latest GitHub Release asset:
+
+```sh
+curl -fsSL https://github.com/CandySunPlus/agy-omp/releases/latest/download/install.sh | bash
+```
+
+Install a specific version, skip the Tern plugin, or uninstall:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.sh | bash -s -- --version v0.1.0
+curl -fsSL https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.sh | bash -s -- --no-plugin
+curl -fsSL https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.sh | bash -s -- --uninstall
+```
+
+#### Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1 | iex
+```
+
+With options (pinned version, skip plugin, or uninstall):
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1))) -Version v0.1.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1))) -NoPlugin
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1))) -Uninstall
+```
+
+Both installers set up `agy-omp`, `agy-acp-omp`, and the Tern Luau plugin (`plugin/`).
+
+### Updating
+
+Check whether a newer release is available or update your installation (bundles + Tern plugin) directly via CLI:
+
+```sh
+agy-omp update --check
+agy-omp update
+```
+
+Or run `/update` (checks for updates) / `/update apply` inside the `agy-omp` TUI.
+
+### Install from Source (Development)
 
 ```sh
 git clone https://github.com/CandySunPlus/agy-omp.git
@@ -99,6 +152,7 @@ You can bind any preferred shortcuts to these commands in **Settings › Keyboar
 | `/sessions` (`/resume`) / `/fork` | Browse & resume previous sessions (with folder scope toggle), or fork current conversation |
 | `/new` / `/copy` / `/clear` | Start a new session / Copy last answer (OSC 52) / Clear visible transcript |
 | `/config` (`/settings`) | Open unified settings & ACP config picker (`Ctrl+O` toggles all tool outputs, `Ctrl+T` toggles to-do) |
+| `/update` | Check for updates (`/update` or `/update check`) or install the latest release + Tern plugin (`/update apply`) |
 | `/help` or `?` (empty prompt) | Show commands, skills & shortcuts modal (`Esc` twice clears draft; `Alt+Up` / `Shift+Up` or clicking a queued item edits it before dispatch) |
 | `/`, `--`, or `@` in composer | Caret-anchored inline autocomplete (`Tab` accepts ghost completion without sending, `/skill:` opens skills inline) |
 | `Ctrl+V` / `Alt+V` (or drag-drop) | Paste clipboard images, copied/dropped image files (PNG/JPEG/GIF/WebP/BMP), or auto-collapse large pastes (`Ctrl+Shift+V` pastes raw text) |
@@ -114,7 +168,12 @@ bun test
 ### Branching & Releases
 
 - All active development happens on `dev`.
-- `main` is the release branch, updated from `dev` when publishing releases.
+- `main` is the release branch. Pushing to `main` automatically runs tests, builds release archives (`agy-omp-v<version>.tar.gz`, `agy-omp-v<version>.zip`, `install.sh`, `install.ps1`, `SHA256SUMS.txt`), verifies installers across Linux/macOS/Windows, and publishes a GitHub Release when `v<version>` does not yet exist.
+- Before merging `dev` into `main` for a new release, bump the synced version in `package.json` and `plugin/plugin.toml`:
+
+```sh
+bun run release:bump patch   # or minor | major | X.Y.Z
+```
 
 ## License
 

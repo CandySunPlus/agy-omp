@@ -11,6 +11,7 @@ import {
   computeInlineArgHint,
 } from "../src/ui/overlays.ts";
 import { buildMainRegion, type TranscriptItem, type UiSettings } from "../src/ui/transcript.ts";
+import { AGY_OMP_VERSION } from "../src/version.ts";
 
 const SETTINGS: UiSettings = {
   diffMode: "auto",
@@ -61,9 +62,30 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(lockup?.c?.find((n) => n.id === "main.e0.lockup.logo")?.p?.blob).toBe("sha256-test");
     const mark = lockup?.c?.find((n) => n.id === "main.e0.lockup.mark");
     expect(mark?.c?.find((n) => n.id === "main.e0.lockup.mark.version")?.p?.spans).toEqual([
-      { t: "1.5.30", s: "dim mono" },
+      { t: `agy 1.5.30 · agy-omp ${AGY_OMP_VERSION}`, s: "dim mono" },
     ]);
     expect(welcome?.c?.some((n) => n.id === "main.e0.tip")).toBe(true);
+
+    const noAgentMain = buildMainRegion({
+      agentName: "Google Antigravity",
+      agentVersion: "",
+      appVersion: "9.9.9",
+      cwd: "/workspace",
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLabel: null,
+      connecting: false,
+      connectionError: null,
+      items: [],
+      settings: SETTINGS,
+      now: 1000,
+    });
+    const noAgentMark = noAgentMain.c?.[0]?.c?.[1]?.c
+      ?.find((n) => n.id === "main.e0.lockup")
+      ?.c?.find((n) => n.id === "main.e0.lockup.mark");
+    expect(noAgentMark?.c?.find((n) => n.id === "main.e0.lockup.mark.version")?.p?.spans).toEqual([
+      { t: "agy-omp 9.9.9", s: "dim mono" },
+    ]);
   });
 
   test("renders flat main children for prompts, thoughts, todo plan, bash, edit, read, reply, and notices", () => {
@@ -318,10 +340,7 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     const extras = bar?.c?.find((n) => n.id === "dock.composer.bar.extras");
     expect(extras?.k).toBe("status");
     expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.orch")?.p?.text).toBe("Carbon → Neon");
-    const deliverySeg = extras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery");
-    expect(deliverySeg?.p?.text).toBe("Queue");
-    expect(deliverySeg?.p?.tone).toBe("muted");
-    expect(deliverySeg?.p?.actions).toEqual({ click: "toggle-queued-messages" });
+    expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")).toBeUndefined();
     expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.rate")?.p?.text).toBe("42.3 tok/s");
     // Draft is non-empty so send kbd is shown instead of Stop
     const sendBtn = bar?.c?.find((n) => n.id === "dock.composer.bar.send");
@@ -334,7 +353,7 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(sendBtn?.p?.title).toContain("⌥⏎ / ⌃⏎");
     expect(sendBtn?.p?.title).toContain("⌃Q");
 
-    // Busy + send-immediately mode flips delivery seg, placeholder, and send tooltip
+    // Busy + send-immediately mode flips placeholder and send tooltip
     const steerBusy = buildDockRegion({
       draftText: "redirect",
       cursor: 8,
@@ -362,10 +381,7 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(steerEditor?.p?.placeholder).toContain("Queue after turn (Alt+Enter / Ctrl+Enter)");
     const steerBar = steerComposer?.c?.find((n) => n.id === "dock.composer.bar");
     const steerExtras = steerBar?.c?.find((n) => n.id === "dock.composer.bar.extras");
-    const steerDeliverySeg = steerExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery");
-    expect(steerDeliverySeg?.p?.text).toBe("Steer");
-    expect(steerDeliverySeg?.p?.tone).toBe("accent");
-    expect(steerDeliverySeg?.p?.actions).toEqual({ click: "toggle-queued-messages" });
+    expect(steerExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")).toBeUndefined();
     const steerSendBtn = steerBar?.c?.find((n) => n.id === "dock.composer.bar.send");
     expect(steerSendBtn?.k).toBe("kbd");
     expect(steerSendBtn?.p?.tone).toBe("accent");
@@ -1007,6 +1023,8 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
         data: {
           sessionId: "sess-123",
           cwd: "D:/Vsense/Light/platform",
+          agentVersion: "1.5.32",
+          appVersion: AGY_OMP_VERSION,
           modelLabel: "Orchestrator (Neon)",
           effortLabel: "High",
           modeLabel: "Default",
@@ -1030,6 +1048,10 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(ctxBody?.c?.some((n) => n.id === "layer.context.body.meter" && n.k === "meter")).toBe(true);
     const kvNode = ctxBody?.c?.find((n) => n.id === "layer.context.body.kv");
     expect(kvNode?.k).toBe("kv");
+    expect(kvNode?.p?.items).toContainEqual({
+      k: "Version",
+      v: `agy 1.5.32 · agy-omp ${AGY_OMP_VERSION}`,
+    });
     expect(kvNode?.p?.items).toContainEqual({ k: "Orchestrator", v: "Neon H -> Hydrogen H" });
 
     // Quota bar segment in dock + omp.overlay.usage modal

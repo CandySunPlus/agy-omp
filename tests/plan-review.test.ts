@@ -77,6 +77,7 @@ describe("plan-review view", () => {
     // Create first comment
     expect(
       applyPlanDocComment(state, {
+        ev: "annotate",
         id: PLAN_DOC_ID,
         k: "comment",
         quote: step2Quote,
@@ -88,13 +89,14 @@ describe("plan-review view", () => {
     expect(state.comments[0]!.id).toBe("c1");
 
     // Empty comment without quote/note is rejected
-    expect(applyPlanDocComment(state, { id: PLAN_DOC_ID, k: "comment", quote: "", note: "  " })).toBe(
-      false,
-    );
+    expect(
+      applyPlanDocComment(state, { ev: "annotate", id: PLAN_DOC_ID, k: "comment", quote: "", note: "  " }),
+    ).toBe(false);
 
     // Update existing comment
     expect(
       applyPlanDocComment(state, {
+        ev: "annotate",
         id: PLAN_DOC_ID,
         k: "comment",
         comment: "c1",
@@ -107,6 +109,7 @@ describe("plan-review view", () => {
     const docTypesQuote = "Add `TspDocComment` and `TspMenuItem`.";
     expect(
       applyPlanDocComment(state, {
+        ev: "annotate",
         id: PLAN_DOC_ID,
         k: "comment",
         quote: docTypesQuote,
@@ -121,6 +124,7 @@ describe("plan-review view", () => {
     // Updating existing comment with blank note removes it
     expect(
       applyPlanDocComment(state, {
+        ev: "annotate",
         id: PLAN_DOC_ID,
         k: "comment",
         comment: "c1",
@@ -151,6 +155,7 @@ describe("plan-review view", () => {
     expect(editedApprove).toContain("Do X and Y.");
 
     applyPlanDocComment(state, {
+      ev: "annotate",
       id: PLAN_DOC_ID,
       k: "comment",
       quote: "Do X and Y.",
@@ -171,6 +176,7 @@ describe("plan-review view", () => {
       filePath: "/repo/docs/plan.md",
     });
     applyPlanDocComment(state, {
+      ev: "annotate",
       id: PLAN_DOC_ID,
       k: "comment",
       quote: "Implement overlays.",
@@ -211,7 +217,8 @@ describe("plan-review view", () => {
     expect(menu?.k).toBe("menu");
     const menuItems = menu?.p?.items as TspMenuItem[];
     const saveItem = menuItems.find(
-      (item): item is Exclude<TspMenuItem, "-"> => typeof item !== "string" && item.id === "plan-save",
+      (item): item is Extract<TspMenuItem, { id: string }> =>
+        typeof item !== "string" && "id" in item && item.id === "plan-save",
     );
     expect(saveItem?.disabled).toBe(true);
 

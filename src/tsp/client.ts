@@ -68,6 +68,7 @@ export class TspClient {
   private settledMainIds = new Set<string>();
   private evictedMainIds = new Set<string>();
   private pendingStylesheets = new Map<string, string | null>();
+  private appliedStylesheets = new Map<string, string | null>();
   private callbacks: TspClientCallbacks;
   private appName: string;
   private appVer: string;
@@ -83,6 +84,10 @@ export class TspClient {
     this.appName = options.app ?? "agy";
     this.appVer = options.ver ?? "0.1.0";
     this.onDataBound = (chunk: Buffer) => this.handleStdin(chunk.toString("utf8"));
+  }
+
+  getSurfaceId(): string {
+    return this.surfaceId;
   }
 
   getCols(): number {
@@ -144,6 +149,8 @@ export class TspClient {
       return;
     }
 
+    this.surfaceId = openOpts.id;
+
     // Enter raw mode before writing hello so replies are never echoed
     process.stdin.setRawMode(true);
     process.stdin.resume();
@@ -191,10 +198,8 @@ export class TspClient {
     initialSettleIds?: ReadonlySet<string>;
   } | null = null;
 
-  private openSurface(opts: SurfaceOpenOptions): void {
-    if (this.surfaceOpen) return;
-    this.surfaceOpen = true;
-    this.sendMessage("o", {
+  private buildOpenPayload(opts: SurfaceOpenOptions): Record<string, unknown> {
+    return {
       id: opts.id,
       mode: opts.mode ?? "inline",
       title: opts.title ?? "Antigravity",
@@ -203,7 +208,15 @@ export class TspClient {
       ...(opts.inline !== undefined ? { inline: opts.inline } : {}),
       ...(opts.font ? { font: opts.font } : {}),
       ...(opts.closable !== undefined ? { closable: opts.closable } : {}),
-    });
+    };
+  }
+
+  private openSurface(opts: SurfaceOpenOptions): void {
+    if (this.surfaceOpen) return;
+    this.surfaceId = opts.id;
+    this.surfaceOpen = true;
+    this.appliedStylesheets.clear();
+    this.sendMessage("o", this.buildOpenPayload(opts));
     if (this.pendingBlobs.length > 0) {
       const queued = this.pendingBlobs;
       this.pendingBlobs = [];
@@ -212,9 +225,75 @@ export class TspClient {
     if (this.pendingStylesheets.size > 0) {
       const sheets = [...this.pendingStylesheets.entries()];
       this.pendingStylesheets.clear();
-      for (const [name, css] of sheets) {
-        this.sendStylesheetMessage(name, css);
+      if (!this.helloReceived || this.hasFeature("styles")) {
+        for (const [name, css] of sheets) {
+          this.sendStylesheetMessage(name, css);
+        }
       }
+    }
+  }
+
+  /**
+   * Transitions atomically from the current surface (e.g. fullscreen splash) to a new surface
+   * (e.g. inline session) by opening, styling, and rendering the target before closing the previous one.
+   */
+  transitionToSurface(
+    nextOpts: SurfaceOpenOptions,
+    options?: {
+      stylesheet?: { name: string; css: string | null };
+      regions?: SurfaceRegions;
+      extraOps?: TspOp[];
+      settleIds?: ReadonlySet<string>;
+      keepPrevious?: boolean;
+    },
+  ): void {
+    if (this.closed) return;
+
+    if (!this.surfaceOpen && this.pendingOpen) {
+      this.surfaceId = nextOpts.id;
+      this.pendingOpen = {
+        openOpts: nextOpts,
+        initialRegions: options?.regions,
+        initialSettleIds: options?.settleIds,
+      };
+      this.pendingStylesheets.clear();
+      if (options?.stylesheet) {
+        const cleanName = sanitizeStylesheetName(options.stylesheet.name);
+        if (cleanName) {
+          this.pendingStylesheets.set(cleanName, options.stylesheet.css);
+        }
+      }
+      this.pendingOps = options?.extraOps ? [...options.extraOps] : [];
+      return;
+    }
+
+    const prevId = this.surfaceOpen ? this.surfaceId : null;
+    if (!this.surfaceOpen) {
+      this.openSurface(nextOpts);
+    } else {
+      this.surfaceId = nextOpts.id;
+      this.seq = 0;
+      this.inFlight = 0;
+      this.prevRoots = [];
+      this.pendingRender = null;
+      this.pendingSettleIds = null;
+      this.pendingOps = [];
+      this.settledMainIds.clear();
+      this.evictedMainIds.clear();
+      this.appliedStylesheets.clear();
+      this.sendMessage("o", this.buildOpenPayload(nextOpts));
+    }
+
+    if (options?.stylesheet && (!this.helloReceived || this.hasFeature("styles"))) {
+      this.sendStylesheet(options.stylesheet.name, options.stylesheet.css);
+    }
+    if (options?.regions) {
+      this.render(options.regions, options.extraOps, options.settleIds);
+    } else if (options?.extraOps && options.extraOps.length > 0) {
+      this.sendOps(options.extraOps);
+    }
+    if (prevId !== null && prevId !== nextOpts.id) {
+      this.sendMessage("x", { id: prevId, keep: options?.keepPrevious ?? false });
     }
   }
 
@@ -232,10 +311,15 @@ export class TspClient {
   }
 
   private sendStylesheetMessage(name: string, css: string | null): void {
+    const normalized = css && css.length > 0 ? css : null;
+    if (this.appliedStylesheets.has(name) && this.appliedStylesheets.get(name) === normalized) {
+      return;
+    }
+    this.appliedStylesheets.set(name, normalized);
     this.sendMessage("s", {
       sf: this.surfaceId,
       name,
-      css: css && css.length > 0 ? css : null,
+      css: normalized,
     });
   }
 
@@ -705,7 +789,11 @@ export class TspClient {
           const { openOpts, initialRegions, initialSettleIds } = this.pendingOpen;
           this.pendingOpen = null;
           this.openSurface(openOpts);
-          if (initialRegions) this.render(initialRegions, undefined, initialSettleIds);
+          if (initialRegions) {
+            this.render(initialRegions, undefined, initialSettleIds);
+          } else if (this.pendingOps.length > 0) {
+            this.sendOps(this.pendingOps.splice(0));
+          }
         }
         this.callbacks.onHello?.(reply);
       }
@@ -730,6 +818,7 @@ export class TspClient {
     if (item.type === "tsp-event") {
       const ev = item.payload;
       if (ev.ev === "ack") {
+        if (ev.sf && ev.sf !== this.surfaceId) return;
         this.inFlight = Math.max(0, this.inFlight - 1);
         if (this.pendingRender && this.inFlight < this.maxCredits) {
           const next = this.pendingRender;

@@ -247,6 +247,15 @@ describe("Native OMP Prefs Builder", () => {
       min: 3,
       max: 30,
     });
+    expect(displayRows.find((r) => r.id === "ui:startupSplash")).toMatchObject({
+      changed: false,
+      control: { k: "switch", on: true },
+    });
+
+    const disabledSplashPages = buildPrefsPages(
+      makePrefsContext({ settings: makeSettings({ startupSplash: false }) }),
+    );
+    expect(disabledSplashPages.find((p) => p.id === "display")?.changed).toBe(1);
 
     const modelRows = getVisiblePrefsRows({ page: "models", query: "", cursor: 0, focus: null }, ctx);
     expect(modelRows.find((r) => r.id === "orch:reload")?.control).toMatchObject({

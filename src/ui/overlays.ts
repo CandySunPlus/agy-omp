@@ -69,6 +69,8 @@ export interface PickerConfirm {
 export interface ContextPanelData {
   sessionId: string | null;
   cwd: string;
+  agentVersion?: string;
+  appVersion?: string;
   modelLabel: string;
   effortLabel: string | null;
   modeLabel: string;
@@ -1570,8 +1572,20 @@ function buildContextOverlay(data: ContextPanelData, locale: Locale): TspNode {
     });
   }
 
+  const agentVer = (data.agentVersion ?? "").trim().replace(/^v/, "");
+  const appVer = (data.appVersion ?? "").trim().replace(/^v/, "");
+  const versionStr =
+    agentVer && appVer
+      ? `agy ${agentVer} · agy-omp ${appVer}`
+      : agentVer
+        ? `agy ${agentVer}`
+        : appVer
+          ? `agy-omp ${appVer}`
+          : "";
+
   const kvItems: Array<{ k: string; v: string }> = [
     { k: t(locale, "context.kv.model"), v: data.modelLabel },
+    ...(versionStr ? [{ k: t(locale, "context.kv.version"), v: versionStr }] : []),
     ...(data.effortLabel ? [{ k: t(locale, "context.kv.effort"), v: data.effortLabel }] : []),
     { k: t(locale, "context.kv.mode"), v: data.modeLabel },
     ...(data.isOrchestrator
@@ -2025,8 +2039,9 @@ function buildHelpOverlay(
     cmdRow("15", "/fork", t(locale, "help.cmd.fork")),
     cmdRow("16", "/copy", t(locale, "help.cmd.copy")),
     cmdRow("17", "/clear", t(locale, "help.cmd.clear")),
-    cmdRow("18", "/help", t(locale, "help.cmd.help")),
-    cmdRow("19", "/quit", t(locale, "help.cmd.quit")),
+    cmdRow("18", "/update", t(locale, "help.cmd.update")),
+    cmdRow("19", "/help", t(locale, "help.cmd.help")),
+    cmdRow("20", "/quit", t(locale, "help.cmd.quit")),
   ];
 
   const keyCol = t(locale, "help.col.key");
