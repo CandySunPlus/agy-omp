@@ -10,39 +10,70 @@ import {
   flattenConfigOptions,
 } from "./types.ts";
 
-export const DEFAULT_OMP_SETTINGS_PATH = join(homedir(), ".agy-omp-settings.json");
+export const LEGACY_OMP_SETTINGS_PATH = join(homedir(), ".agy-omp-settings.json");
+
+export function resolveOmpSettingsPath(
+  env: Record<string, string | undefined> = process.env,
+  home = homedir(),
+): string {
+  const xdg = env.XDG_CONFIG_HOME?.trim();
+  const baseDir = xdg && xdg.length > 0 ? xdg : join(home, ".config");
+  return join(baseDir, "agy-omp", "settings.json");
+}
+
+export const DEFAULT_OMP_SETTINGS_PATH = resolveOmpSettingsPath();
 
 export const YOLO_MODE_ID = "yolo";
 export const YOLO_MODE_LABEL = "YOLO";
 export const YOLO_MODE_DESCRIPTION =
   "Auto-approve all tool permission requests without prompting";
 
-/**
- * Reads `~/.agy-omp-settings.json` safely, returning `{}` when missing or malformed.
- */
-export function readOmpSettings(filePath = DEFAULT_OMP_SETTINGS_PATH): Record<string, unknown> {
+function readJsonObject(filePath: string): Record<string, unknown> | null {
   try {
-    if (!existsSync(filePath)) return {};
+    if (!existsSync(filePath)) return null;
     const raw = readFileSync(filePath, "utf8");
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return parsed as Record<string, unknown>;
     }
-    return {};
+    return null;
   } catch {
-    return {};
+    return null;
   }
 }
 
 /**
- * Atomically merges `patch` into `~/.agy-omp-settings.json` while preserving all
- * unrelated fields (e.g. UI preferences written by `agy-omp` when `agy-acp-omp` updates `defaultMode`).
+ * Reads `${XDG_CONFIG_HOME:-~/.config}/agy-omp/settings.json` safely,
+ * falling back to legacy `~/.agy-omp-settings.json` before migration.
+ */
+export function readOmpSettings(
+  filePath?: string,
+  legacyFilePath?: string,
+): Record<string, unknown> {
+  const target = filePath ?? resolveOmpSettingsPath();
+  if (existsSync(target)) {
+    return readJsonObject(target) ?? {};
+  }
+
+  const fallback = filePath ? legacyFilePath : (legacyFilePath ?? LEGACY_OMP_SETTINGS_PATH);
+  if (fallback && fallback !== target && existsSync(fallback)) {
+    return readJsonObject(fallback) ?? {};
+  }
+
+  return {};
+}
+
+/**
+ * Atomically merges `patch` into `${XDG_CONFIG_HOME:-~/.config}/agy-omp/settings.json`
+ * while preserving all unrelated fields (and migrating legacy `~/.agy-omp-settings.json` on first write).
  */
 export function updateOmpSettings(
   patch: Record<string, unknown>,
-  filePath = DEFAULT_OMP_SETTINGS_PATH,
+  filePath?: string,
+  legacyFilePath?: string,
 ): { ok: boolean; error?: string; settings: Record<string, unknown> } {
-  const current = readOmpSettings(filePath);
+  const target = filePath ?? resolveOmpSettingsPath();
+  const current = readOmpSettings(filePath, legacyFilePath);
   const next: Record<string, unknown> = { ...current };
 
   for (const [key, value] of Object.entries(patch)) {
@@ -52,13 +83,13 @@ export function updateOmpSettings(
   }
 
   try {
-    const dir = dirname(filePath);
+    const dir = dirname(target);
     if (!existsSync(dir)) {
       mkdirSync(dir, { recursive: true });
     }
-    const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+    const tmp = `${target}.tmp.${process.pid}.${Date.now()}`;
     writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, "utf8");
-    renameSync(tmp, filePath);
+    renameSync(tmp, target);
     return { ok: true, settings: next };
   } catch (err) {
     return {
@@ -70,27 +101,33 @@ export function updateOmpSettings(
 }
 
 /**
- * Reads the persisted `defaultMode` from `~/.agy-omp-settings.json`, if present.
+ * Reads the persisted `defaultMode` from `${XDG_CONFIG_HOME:-~/.config}/agy-omp/settings.json`
+ * (or legacy `~/.agy-omp-settings.json`), if present.
  */
-export function readSavedMode(filePath = DEFAULT_OMP_SETTINGS_PATH): string | undefined {
-  const raw = readOmpSettings(filePath).defaultMode;
+export function readSavedMode(filePath?: string, legacyFilePath?: string): string | undefined {
+  const raw = readOmpSettings(filePath, legacyFilePath).defaultMode;
   if (typeof raw !== "string") return undefined;
   const trimmed = raw.trim();
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
 /**
- * Persists `defaultMode` atomically to `~/.agy-omp-settings.json`.
+ * Persists `defaultMode` atomically to `${XDG_CONFIG_HOME:-~/.config}/agy-omp/settings.json`.
  */
 export function saveDefaultMode(
   modeId: string,
-  filePath = DEFAULT_OMP_SETTINGS_PATH,
+  filePath?: string,
+  legacyFilePath?: string,
 ): { ok: boolean; error?: string; settings: Record<string, unknown> } {
   const clean = modeId.trim();
   if (!clean) {
-    return { ok: false, error: "Mode ID cannot be empty", settings: readOmpSettings(filePath) };
+    return {
+      ok: false,
+      error: "Mode ID cannot be empty",
+      settings: readOmpSettings(filePath, legacyFilePath),
+    };
   }
-  return updateOmpSettings({ defaultMode: clean }, filePath);
+  return updateOmpSettings({ defaultMode: clean }, filePath, legacyFilePath);
 }
 
 export function isYoloModeId(modeId?: string | null): boolean {

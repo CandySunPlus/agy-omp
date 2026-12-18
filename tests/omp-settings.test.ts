@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,6 +8,7 @@ import {
   readOmpSettings,
   readSavedMode,
   resolveCanonicalModeId,
+  resolveOmpSettingsPath,
   resolveYoloBackingMode,
   saveDefaultMode,
   updateOmpSettings,
@@ -58,6 +59,46 @@ describe("omp-settings & virtual YOLO helpers", () => {
     expect(uiSave.ok).toBe(true);
     expect(readOmpSettings(file).foldThinking).toBe(true);
     expect(readSavedMode(file)).toBe("yolo");
+  });
+
+  test("resolves XDG_CONFIG_HOME path and migrates legacy settings non-destructively", () => {
+    expect(
+      resolveOmpSettingsPath({ XDG_CONFIG_HOME: "/custom/xdg" }, "/home/tester"),
+    ).toBe(join("/custom/xdg", "agy-omp", "settings.json"));
+    expect(
+      resolveOmpSettingsPath({ XDG_CONFIG_HOME: "   " }, "/home/tester"),
+    ).toBe(join("/home/tester", ".config", "agy-omp", "settings.json"));
+    expect(
+      resolveOmpSettingsPath({}, "/home/tester"),
+    ).toBe(join("/home/tester", ".config", "agy-omp", "settings.json"));
+
+    const dir = mkdtempSync(join(tmpdir(), "agy-omp-xdg-"));
+    tempDirs.push(dir);
+    const xdgTarget = join(dir, "xdg", "agy-omp", "settings.json");
+    const legacyFile = join(dir, ".agy-omp-settings.json");
+
+    writeFileSync(
+      legacyFile,
+      JSON.stringify({ diffMode: "split", defaultMode: "auto" }, null, 2),
+      "utf8",
+    );
+
+    // Before target exists, reads fall back to legacy file
+    expect(readOmpSettings(xdgTarget, legacyFile).diffMode).toBe("split");
+    expect(readSavedMode(xdgTarget, legacyFile)).toBe("auto");
+
+    // First write creates parent dirs, migrates legacy keys into XDG target, and leaves legacy intact
+    const writeRes = saveDefaultMode("yolo", xdgTarget, legacyFile);
+    expect(writeRes.ok).toBe(true);
+    expect(existsSync(xdgTarget)).toBe(true);
+    expect(JSON.parse(readFileSync(xdgTarget, "utf8"))).toEqual({
+      diffMode: "split",
+      defaultMode: "yolo",
+    });
+    expect(JSON.parse(readFileSync(legacyFile, "utf8")).defaultMode).toBe("auto");
+
+    // Subsequent reads use XDG target rather than legacy
+    expect(readSavedMode(xdgTarget, legacyFile)).toBe("yolo");
   });
 
   test("resolveYoloBackingMode prefers auto > accept-edits > default and skips plan", () => {

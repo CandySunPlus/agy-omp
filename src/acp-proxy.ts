@@ -11,7 +11,7 @@
  *    - Adds `input.hint` showing ClaudeKit/OMP flags (`--interactive | --fast | --tdd | --hard ...`)
  *    - Injects local Project & OMP skills (`~/.omp/agent/skills`, `.claude/skills`, `.agents/skills`)
  *    - Adds instant local `/orch`, `/skills`, `/usage`, and `/yolo` commands (zero LLM tokens)
- *    - Adds virtual `YOLO` mode + persistent `defaultMode` in `~/.agy-omp-settings.json`
+ *    - Adds virtual `YOLO` mode + persistent `defaultMode` in `${XDG_CONFIG_HOME:-~/.config}/agy-omp/settings.json`
  *    - Normalizes `/skill:<name>` (leading or inline) & expands local-only `SKILL.md` skills on prompt
  */
 
