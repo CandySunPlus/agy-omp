@@ -49,9 +49,9 @@ EOF
 
 shell_quote() {
   local val="$1"
-  local escaped
-  escaped="$(printf '%s' "$val" | sed "s/'/'\\\\''/g")"
-  printf "'%s'" "$escaped"
+  local sq="'"
+  local rep="'\\''"
+  printf "'%s'" "${val//$sq/$rep}"
 }
 
 strip_trailing_slash() {
@@ -429,17 +429,24 @@ uninstall_all() {
 path_contains_dir() {
   local target_dir
   target_dir="$(strip_trailing_slash "$1")"
-  local old_ifs="$IFS"
-  IFS=':'
+  local remaining="${PATH:-}"
   local entry
-  for entry in ${PATH:-}; do
+  while [ -n "$remaining" ]; do
+    case "$remaining" in
+      *:*)
+        entry="${remaining%%:*}"
+        remaining="${remaining#*:}"
+        ;;
+      *)
+        entry="$remaining"
+        remaining=""
+        ;;
+    esac
     [ -z "$entry" ] && continue
     if [ "$(strip_trailing_slash "$entry")" = "$target_dir" ]; then
-      IFS="$old_ifs"
       return 0
     fi
   done
-  IFS="$old_ifs"
   return 1
 }
 
