@@ -191,6 +191,7 @@ describe("scanDirectoryAssets on real agy-omp workspace", () => {
       "button",
       "buttons",
       "chart",
+      "menu",
       "progress",
       "rule",
       "tabs",
@@ -207,6 +208,13 @@ describe("scanDirectoryAssets on real agy-omp workspace", () => {
     expect(inv.roles).toContain("omp.approval");
     expect(inv.roles).toContain("omp.composer.effort");
     expect(inv.roles).toContain("omp.secret-paste.line");
+    expect(inv.roles).toContain("omp.overlay.sessionInfo");
+    expect(inv.roles).toContain("omp.overlay.planReview");
+    expect(inv.roles).toContain("omp.plan.doc");
+    expect(inv.roles).toContain("omp.plan.toc");
+    expect(inv.roles).toContain("omp.app.logs");
+    expect(inv.roles).toContain("omp.app.git");
+    expect(inv.roles).toContain("omp.app.git.side");
 
     expect(inv.chatParts).toEqual([
       "hud",

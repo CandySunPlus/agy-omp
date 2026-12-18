@@ -158,4 +158,35 @@ describe("CommandRegistry (OMP-style skills & slash commands)", () => {
       expect(invalidIcons.has(entry.icon)).toBe(false);
     }
   });
+
+  test("registers Tier 2 OMP views (/session, /plan-review, /logs, /git) without colliding with ACP /plan", () => {
+    const reg = new CommandRegistry();
+    reg.setAcpCommands([
+      ...sampleAcpCommands,
+      { name: "plan", description: "Switch into planning workflow" },
+    ]);
+
+    const checks: Array<[string, string]> = [
+      ["session", "info"],
+      ["plan-review", "review-plan"],
+      ["logs", "log"],
+      ["git", "diff"],
+    ];
+
+    for (const [canonical, alias] of checks) {
+      const primary = reg.getByName(canonical);
+      expect(primary?.name).toBe(canonical);
+      expect(primary?.category).toBe("session");
+      expect(primary?.isBuiltin).toBe(true);
+      expect(primary?.instant).toBe(true);
+      expect(reg.getByName(alias)?.name).toBe(canonical);
+    }
+
+    // Native Antigravity `/plan` remains untouchable (`category === "antigravity"`)
+    const nativePlan = reg.getByName("plan");
+    expect(nativePlan?.name).toBe("plan");
+    expect(nativePlan?.category).toBe("antigravity");
+    expect(nativePlan?.isBuiltin).toBe(false);
+    expect(nativePlan?.instant).toBe(false);
+  });
 });

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -57,6 +57,24 @@ import type {
 import { flattenConfigOptions } from "./acp/types.ts";
 import { CommandRegistry, scanLocalSkills } from "./commands/registry.ts";
 import {
+  DiagnosticLogger,
+  formatLogEntriesJsonl,
+  formatLogEntryJson,
+  type LogEntry,
+} from "./diagnostics/logger.ts";
+import {
+  commitChanges,
+  discardFile,
+  getGitFileDiff,
+  getGitSnapshot,
+  stageAll,
+  stageFile,
+  stageHunk,
+  unstageAll,
+  unstageFile,
+  unstageHunk,
+} from "./git/client.ts";
+import {
   type AttachedImage,
   cacheClipboardImageToTemp,
   expandPasteTokens,
@@ -112,6 +130,50 @@ import {
   pickerNodeId,
   type UsagePanelData,
 } from "./ui/overlays.ts";
+import {
+  DEFAULT_HOST_CHIPS,
+  DEFAULT_ORCH_EXECUTOR,
+  DEFAULT_ORCH_PLANNER,
+  DEFAULT_TOOL_PREVIEW_LINES,
+  getVisiblePrefsRows,
+} from "./ui/prefs.ts";
+import {
+  buildGitFileKey,
+  createInitialGitAppState,
+  findSelectedGitFile,
+  GIT_DESC_EDITOR_ID,
+  GIT_HEAD_LIST_ID,
+  GIT_STAGED_LIST_ID,
+  GIT_STYLE_TABS_ID,
+  GIT_SUMMARY_INPUT_ID,
+  GIT_UNSTAGED_LIST_ID,
+  GIT_VIEW_TABS_ID,
+  type GitAppState,
+  type GitViewMode,
+  orderedGitFiles,
+} from "./ui/git-app.ts";
+import {
+  createInitialLogViewerState,
+  filterLogEntries,
+  LOG_VIEWER_PICKER_ID,
+  type LogLevelFilter,
+  type LogViewerState,
+} from "./ui/log-viewer.ts";
+import {
+  applyPlanDocComment,
+  applyPlanDocUncomment,
+  createPlanReviewState,
+  formatPlanReviewPrompt,
+  parsePlanHeadings,
+  PLAN_APPROVE_MENU_ID,
+  PLAN_DOC_ID,
+  PLAN_TOC_ID,
+  type PlanReviewState,
+} from "./ui/plan-review.ts";
+import {
+  formatSessionInfoSummary,
+  type SessionInfoData,
+} from "./ui/session-info.ts";
 import {
   DEFAULT_HOST_CHIPS,
   DEFAULT_ORCH_EXECUTOR,
@@ -417,6 +479,10 @@ export class AgyOmpApp {
   private permissionArmTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSecretPaste: PendingSecretPaste | null = null;
   private usageTab: "overview" | "groups" = "overview";
+  private logger = new DiagnosticLogger(2000);
+  private sessionStartedAt = Date.now();
+  private ternTerm: string | null = null;
+  private ternVer: string | null = null;
 
   private get busy(): boolean {
     return this.inFlightPrompts.size > 0;
@@ -458,6 +524,7 @@ export class AgyOmpApp {
     this.settings.queuedMessages =
       normalizeQueuedMessageMode(this.settings.queuedMessages) ?? "queue";
     this.orchestratorConfig = readOrchestratorConfig();
+    this.logger.info("app", "Initialized AgyOmpApp", { cwd: opts.cwd });
 
     this.tsp = new TspClient(
       "acp",
@@ -465,13 +532,24 @@ export class AgyOmpApp {
         onKey: (k) => this.handleKey(k),
         onPaste: (text) => this.handlePaste(text),
         onEvent: (ev) => this.handleTspEvent(ev),
-        onHello: () => {
+        onHello: (reply) => {
+          this.ternTerm = reply.term ?? null;
+          this.ternVer = reply.ver ?? null;
+          this.logger.info("tsp", "hello", {
+            term: reply.term,
+            ver: reply.ver,
+            kinds: reply.kinds?.length ?? 0,
+            features: reply.features ?? [],
+          });
           this.commands.setLocale(this.getLocale());
           if (this.tsp.hasFeature("styles")) {
             this.tsp.sendStylesheet("agy-omp", AGY_OMP_SURFACE_CSS);
           }
           this.syncFocus();
           this.scheduleRender();
+        },
+        onError: (ev) => {
+          this.logger.error("tsp", ev.msg ?? "TSP error", { id: ev.id, op: ev.op });
         },
         onNoTsp: () => this.handleNoTsp(),
       },
@@ -489,6 +567,7 @@ export class AgyOmpApp {
       onPermissionRequest: (params) => this.handlePermissionRequest(params),
       onStderr: (line) => this.handleAcpStderr(line),
       onExit: (code) => {
+        this.logger.error("acp", "ACP process exited", { code });
         if (!this.disposed) {
           this.connecting = false;
           this.inFlightPrompts.clear();
@@ -602,6 +681,10 @@ export class AgyOmpApp {
       this.syncPaneRecoveryState();
       this.connecting = false;
       this.connectionError = null;
+      this.logger.info("acp", "Session ready", {
+        sessionId: this.sessionId,
+        model: this.getModelLabel(),
+      });
 
       if (this.opts.initialModel) {
         await this.selectModel(this.opts.initialModel, false).catch(() => {});
@@ -630,6 +713,7 @@ export class AgyOmpApp {
         err instanceof Error
           ? err.message
           : this.t("notice.connectFailed.fallback", { error: String(err) });
+      this.logger.error("acp", "Connect failed", { error: this.connectionError });
       this.addNotice("error", this.t("notice.connectFailed.title"), this.connectionError);
       this.scheduleRender();
     }
@@ -719,6 +803,20 @@ export class AgyOmpApp {
   }
 
   private syncFocus(): void {
+    if (this.overlay.type === "log-viewer") {
+      this.tsp.focus(LOG_VIEWER_PICKER_ID);
+      return;
+    }
+    if (this.overlay.type === "git-app") {
+      const target =
+        this.overlay.state.editingField === "summary"
+          ? GIT_SUMMARY_INPUT_ID
+          : this.overlay.state.editingField === "description"
+            ? GIT_DESC_EDITOR_ID
+            : null;
+      this.tsp.focus(target);
+      return;
+    }
     const canFocusDraft =
       this.overlay.type === "none" &&
       !this.pendingSecretPaste &&
@@ -1239,6 +1337,16 @@ export class AgyOmpApp {
 
       case "tool_call":
       case "tool_call_update": {
+        if (update.sessionUpdate === "tool_call") {
+          this.logger.debug("acp.tool", `tool_call: ${update.title}`, {
+            toolCallId: update.toolCallId,
+            kind: update.kind,
+          });
+        } else if (update.status === "completed" || update.status === "failed") {
+          this.logger.info("acp.tool", `tool ${update.status}: ${update.toolCallId}`, {
+            title: update.title,
+          });
+        }
         this.upsertToolCall(update, now);
         break;
       }
@@ -1246,6 +1354,7 @@ export class AgyOmpApp {
       case "plan": {
         const entries = update.entries ?? [];
         this.latestPlanEntries = entries;
+        this.logger.debug("acp.plan", `Updated plan (${entries.length} entries)`);
         const allDone = entries.length > 0 && entries.every((e) => e.status === "completed");
         if (this.activePlanItem) {
           this.activePlanItem.entries = entries;
@@ -1270,11 +1379,13 @@ export class AgyOmpApp {
 
       case "available_commands_update": {
         this.availableCommands = update.availableCommands ?? [];
+        this.logger.debug("acp", `available_commands_update (${this.availableCommands.length})`);
         this.commands.setAcpCommands(this.availableCommands);
         break;
       }
 
       case "current_mode_update": {
+        this.logger.info("acp", `Mode updated to ${update.currentModeId}`);
         if (this.modes) this.modes.currentModeId = update.currentModeId;
         const opt = this.getModeConfigOption();
         if (opt) opt.currentValue = update.currentModeId;
@@ -1286,6 +1397,7 @@ export class AgyOmpApp {
 
       case "config_option_update": {
         this.configOptions = update.configOptions ?? [];
+        this.logger.debug("acp", `config_option_update (${this.configOptions.length})`);
         if (this.yoloMode && this.getUpstreamModeId().toLowerCase() === "plan") {
           this.yoloMode = false;
         }
@@ -1459,6 +1571,9 @@ export class AgyOmpApp {
     params: AcpRequestPermissionParams,
   ): Promise<{ outcome: "selected"; optionId: string } | { outcome: "cancelled" }> {
     const now = Date.now();
+    this.logger.info("perm", `Permission requested: ${params.toolCall.title}`, {
+      toolCallId: params.toolCall.toolCallId,
+    });
     this.upsertToolCall({ ...params.toolCall, status: "in_progress" }, now);
     const tool = this.toolsByCallId.get(params.toolCall.toolCallId)!;
 
@@ -1547,6 +1662,10 @@ export class AgyOmpApp {
   private resolvePermission(action: "deny" | "option", optionId?: string): void {
     const perm = this.pendingPermission;
     if (!perm) return;
+    this.logger.info("perm", `Permission ${action}`, {
+      toolCallId: perm.toolCallId,
+      ...(optionId ? { optionId } : {}),
+    });
     this.pendingPermission = null;
     if (this.permissionArmTimer) {
       clearTimeout(this.permissionArmTimer);
@@ -1605,6 +1724,10 @@ export class AgyOmpApp {
   }
 
   private handleAcpStderr(line: string): void {
+    const clean = line.trim();
+    if (clean) {
+      this.logger.warn("acp.stderr", clean);
+    }
     if (/login|unauthenticated|permission denied|fatal/i.test(line) && !this.sessionId) {
       this.connectionError = line;
       this.scheduleRender();
@@ -2146,6 +2269,26 @@ export class AgyOmpApp {
         this.openContextPanel();
         return true;
 
+      case "session":
+      case "info":
+        this.openSessionInfoPanel();
+        return true;
+
+      case "plan-review":
+      case "review-plan":
+        this.openPlanReview(arg);
+        return true;
+
+      case "logs":
+      case "log":
+        this.openLogViewer();
+        return true;
+
+      case "git":
+      case "diff":
+        this.openGitApp();
+        return true;
+
       case "usage":
       case "quota":
         this.openUsagePanel(true);
@@ -2235,6 +2378,11 @@ export class AgyOmpApp {
       ...(images.length > 0 ? { images } : {}),
     });
     this.inFlightPrompts.add(promptId);
+    this.logger.info("acp.prompt", isSteer ? "Steer prompt started" : "Turn started", {
+      promptId,
+      chars: promptText.length,
+      images: images.length,
+    });
     if (!isSteer) {
       this.emitProgramStatus("working");
     }
@@ -2251,6 +2399,10 @@ export class AgyOmpApp {
 
     try {
       const res = await this.acp.prompt(this.sessionId, blocks);
+      this.logger.info("acp.prompt", "Prompt finished", {
+        promptId,
+        stopReason: res.stopReason,
+      });
       const isLastInFlight =
         this.inFlightPrompts.size === 1 && this.inFlightPrompts.has(promptId);
       if (isLastInFlight) {
@@ -2271,6 +2423,10 @@ export class AgyOmpApp {
         }
       }
     } catch (err) {
+      this.logger.error("acp.prompt", "Prompt error", {
+        promptId,
+        error: err instanceof Error ? err.message : String(err),
+      });
       const otherStillRunning = this.inFlightPrompts.size > 1;
       if (isSteer && otherStillRunning) {
         const idx = this.items.findIndex((it) => it.id === promptItemId);
@@ -3173,6 +3329,186 @@ export class AgyOmpApp {
     this.scheduleRender();
   }
 
+  private openSessionInfoPanel(): void {
+    const data: SessionInfoData = {
+      sessionId: this.sessionId,
+      cwd: this.opts.cwd,
+      agentName: this.agentName,
+      agentVersion: this.agentVersion,
+      modelLabel: this.getModelLabel(),
+      effortLabel: this.getEffortLabel(),
+      modeLabel: this.getModeLabel(),
+      isOrchestrator: this.isOrchestratorActive(),
+      orchestratorSummary: `${this.orchestratorConfig.planner} → ${this.orchestratorConfig.executor}`,
+      startedAt: this.sessionStartedAt,
+      now: Date.now(),
+      turnCount: this.items.filter((it) => it.kind === "prompt").length,
+      promptCount: this.items.filter((it) => it.kind === "prompt").length,
+      replyCount: this.items.filter((it) => it.kind === "reply").length,
+      thoughtCount: this.items.filter((it) => it.kind === "thought").length,
+      toolCount: this.toolsByCallId.size,
+      touchedFilesCount: this.collectTouchedFiles().length,
+      skillCount: this.commands.getSkills().length,
+      logCount: this.logger.getEntries().length,
+      usage: this.usage,
+      ternTerm: this.ternTerm,
+      ternVersion: this.ternVer,
+      supportedFeatures: this.tsp?.getSupportedFeatures?.() ?? [],
+      supportsProgressKind: this.tsp?.hasKind?.("progress") ?? false,
+      supportsButtonKind: this.tsp?.hasKind?.("button") ?? false,
+      supportsButtonsKind: this.tsp?.hasKind?.("buttons") ?? false,
+    };
+    this.overlay = { type: "session-info", data };
+    this.syncFocus();
+    this.scheduleRender();
+  }
+
+  private openPlanReview(arg = ""): void {
+    const trimmed = arg.trim();
+    let markdown = "";
+    let sourceLabel = "Session plan";
+    let filePath: string | undefined;
+
+    if (trimmed) {
+      const candidate = resolve(this.opts.cwd, trimmed);
+      try {
+        if (!existsSync(candidate) || !statSync(candidate).isFile()) {
+          this.addNotice("warning", this.t("planReview.noPlanTitle"), candidate);
+          this.scheduleRender();
+          return;
+        }
+        markdown = readFileSync(candidate, "utf8");
+        sourceLabel = trimmed;
+        filePath = candidate;
+      } catch (err) {
+        this.addNotice("error", this.t("planReview.noPlanTitle"), String(err));
+        this.scheduleRender();
+        return;
+      }
+    } else {
+      for (let i = this.items.length - 1; i >= 0; i--) {
+        const it = this.items[i]!;
+        if (it.kind === "reply" && parsePlanHeadings(it.text).length > 0) {
+          markdown = it.text;
+          sourceLabel = "Latest structured reply";
+          break;
+        }
+      }
+      if (!markdown && this.latestPlanEntries.length > 0) {
+        const lines = ["# Execution Plan", ""];
+        for (const entry of this.latestPlanEntries) {
+          const box = entry.status === "completed" ? "x" : entry.status === "in_progress" ? "~" : " ";
+          lines.push(`- [${box}] ${entry.content}`);
+        }
+        markdown = lines.join("\n");
+        sourceLabel = "Active Todo Checklist";
+      }
+      if (!markdown) {
+        for (let i = this.items.length - 1; i >= 0; i--) {
+          const it = this.items[i]!;
+          if (it.kind === "reply" && it.text.trim().length > 0) {
+            markdown = it.text;
+            sourceLabel = "Latest reply";
+            break;
+          }
+        }
+      }
+    }
+
+    if (!markdown.trim()) {
+      this.addNotice("warning", this.t("planReview.noPlanTitle"), this.t("planReview.noPlanBody"));
+      this.scheduleRender();
+      return;
+    }
+
+    const state = createPlanReviewState({
+      markdown,
+      sourceLabel,
+      ...(filePath ? { filePath } : {}),
+      fallbackTitle: this.t("planReview.defaultHead"),
+    });
+    this.logger.info("plan", "Opened plan review", { source: sourceLabel });
+    this.overlay = { type: "plan-review", state };
+    this.syncFocus();
+    this.scheduleRender();
+  }
+
+  private submitPlanReview(
+    state: PlanReviewState,
+    mode: "approve" | "approve-edits" | "refine",
+  ): void {
+    const prompt = formatPlanReviewPrompt(state, mode);
+    this.logger.info("plan", "Submitted plan review", {
+      mode,
+      comments: state.comments.length,
+      edited: state.text !== state.initialText,
+    });
+    this.overlay = { type: "none" };
+    this.syncFocus();
+    this.scheduleRender();
+    void this.submitPromptText(prompt);
+  }
+
+  private openLogViewer(): void {
+    const entries = [...this.logger.getEntries()];
+    this.overlay = {
+      type: "log-viewer",
+      state: createInitialLogViewerState(entries),
+      entries,
+    };
+    this.syncFocus();
+    this.scheduleRender();
+  }
+
+  private openGitApp(): void {
+    const snapshot = getGitSnapshot(this.opts.cwd);
+    const first = orderedGitFiles(snapshot)[0];
+    const diff =
+      snapshot.isRepo && first
+        ? getGitFileDiff(snapshot.root, first, { includeFileContent: true })
+        : null;
+    this.logger.info("git", "Opened Git app", {
+      isRepo: snapshot.isRepo,
+      branch: snapshot.branch,
+      staged: snapshot.staged.length,
+      unstaged: snapshot.unstaged.length,
+    });
+    this.overlay = {
+      type: "git-app",
+      state: createInitialGitAppState(snapshot, diff),
+    };
+    this.syncFocus();
+    this.scheduleRender();
+  }
+
+  private refreshGitAppState(state: GitAppState, preserveSelection = true): void {
+    const snapshot = getGitSnapshot(state.snapshot.isRepo ? state.snapshot.root : this.opts.cwd);
+    state.snapshot = snapshot;
+    state.confirmDiscardKey = null;
+    const files = orderedGitFiles(snapshot);
+    let selected = preserveSelection
+      ? files.find((f) => buildGitFileKey(f.area, f.path) === state.selectedKey)
+      : undefined;
+    if (!selected && preserveSelection && state.selectedKey) {
+      const idx = state.selectedKey.indexOf(":");
+      const prevPath = idx >= 0 ? state.selectedKey.slice(idx + 1) : "";
+      if (prevPath) {
+        selected = files.find((f) => f.path === prevPath);
+      }
+    }
+    if (!selected) selected = files[0];
+    state.selectedKey = selected ? buildGitFileKey(selected.area, selected.path) : null;
+    state.currentDiff =
+      snapshot.isRepo && selected
+        ? getGitFileDiff(snapshot.root, selected, {
+            ignoreWhitespace: state.ignoreWhitespace,
+            includeFileContent: state.viewMode === "file",
+          })
+        : null;
+    const hunkLen = state.currentDiff?.hunks.length ?? 0;
+    state.hunkCursor = hunkLen > 0 ? Math.min(state.hunkCursor, hunkLen - 1) : 0;
+  }
+
   private buildPrefsContext(): PrefsBuildContext {
     const effortBar = this.getEffortBarData();
     return {
@@ -3955,6 +4291,30 @@ export class AgyOmpApp {
         this.syncFocus();
         this.scheduleRender();
       }
+      return;
+    }
+
+    // 1b4. Structured Session Info overlay keys
+    if (this.overlay.type === "session-info") {
+      this.handleSessionInfoKey(this.overlay.data, key);
+      return;
+    }
+
+    // 1b5. Interactive Plan Review overlay keys
+    if (this.overlay.type === "plan-review") {
+      this.handlePlanReviewKey(this.overlay.state, key);
+      return;
+    }
+
+    // 1b6. Recent Logs picker keys
+    if (this.overlay.type === "log-viewer") {
+      this.handleLogViewerKey(this.overlay.state, this.overlay.entries, key);
+      return;
+    }
+
+    // 1b7. Interactive Git app keys
+    if (this.overlay.type === "git-app") {
+      this.handleGitAppKey(this.overlay.state, key);
       return;
     }
 
@@ -4997,6 +5357,27 @@ export class AgyOmpApp {
       return;
     }
 
+    // 4b2. Plan Review events (`doc` edits/comments, TOC, menu, actions)
+    if (this.overlay.type === "plan-review") {
+      if (this.handlePlanReviewEvent(this.overlay.state, ev)) {
+        return;
+      }
+    }
+
+    // 4b3. Log viewer events (`picker` search, tabs, selection, copy/clear/refresh)
+    if (this.overlay.type === "log-viewer") {
+      if (this.handleLogViewerEvent(this.overlay.state, ev)) {
+        return;
+      }
+    }
+
+    // 4b4. Git app events (`tabs`, `list`, `input`/`editor` native edit, git-* actions)
+    if (this.overlay.type === "git-app") {
+      if (this.handleGitAppEvent(this.overlay.state, ev)) {
+        return;
+      }
+    }
+
     // 4c. Secret paste prompt pointer events
     if (this.pendingSecretPaste) {
       if (ev.id === "dock.dialog.secret.options" && typeof ev.item === "string") {
@@ -5383,6 +5764,31 @@ export class AgyOmpApp {
         case "open-usage":
           this.openUsagePanel(true);
           break;
+        case "open-session":
+          this.openSessionInfoPanel();
+          break;
+        case "session-copy-id":
+          if (this.sessionId) {
+            this.tsp.copyToClipboard(this.sessionId);
+            this.showToast("success", this.t("toast.copiedSessionId"));
+          }
+          break;
+        case "session-copy-cwd":
+          this.tsp.copyToClipboard(this.opts.cwd);
+          this.showToast("success", this.t("toast.copiedWorkspace"));
+          break;
+        case "session-copy-summary":
+          if (this.overlay.type === "session-info") {
+            this.tsp.copyToClipboard(formatSessionInfoSummary(this.overlay.data));
+            this.showToast("success", this.t("toast.copiedSessionSummary"));
+          }
+          break;
+        case "session-open-context":
+          this.openContextPanel();
+          break;
+        case "session-open-logs":
+          this.openLogViewer();
+          break;
         case "refresh-usage":
           void this.refreshQuota(true);
           break;
@@ -5414,6 +5820,781 @@ export class AgyOmpApp {
           break;
       }
     }
+  }
+
+  private handleSessionInfoKey(data: SessionInfoData, key: KeyEvent): void {
+    if (key.name === "escape") {
+      this.overlay = { type: "none" };
+      this.syncFocus();
+      this.scheduleRender();
+      return;
+    }
+    if (key.name === "c" && !key.ctrl && !key.alt && !key.meta) {
+      this.tsp.copyToClipboard(formatSessionInfoSummary(data));
+      this.showToast("success", this.t("toast.copiedSessionSummary"));
+      return;
+    }
+    if (key.name === "l" && !key.ctrl && !key.alt && !key.meta) {
+      this.openLogViewer();
+      return;
+    }
+    if (key.name === "x" && !key.ctrl && !key.alt && !key.meta) {
+      this.openContextPanel();
+    }
+  }
+
+  private handlePlanReviewKey(state: PlanReviewState, key: KeyEvent): void {
+    if (state.editing) {
+      return;
+    }
+    if (key.name === "escape") {
+      if (state.approveMenuOpen) {
+        state.approveMenuOpen = false;
+        this.scheduleRender();
+        return;
+      }
+      this.overlay = { type: "none" };
+      this.syncFocus();
+      this.scheduleRender();
+      return;
+    }
+    const headings = parsePlanHeadings(state.text);
+    if ((key.name === "up" || key.name === "down") && headings.length > 0) {
+      const delta = key.name === "down" ? 1 : -1;
+      const next = (state.tocCursor + delta + headings.length) % headings.length;
+      state.tocCursor = next;
+      state.jumpHeading = next;
+      state.jumpNonce += 1;
+      this.scheduleRender();
+      return;
+    }
+    if (key.name === "c" && !key.ctrl && !key.alt && !key.meta) {
+      this.tsp.copyToClipboard(state.text);
+      this.showToast("success", this.t("toast.copiedPlan"));
+      this.scheduleRender();
+    }
+  }
+
+  private handlePlanReviewEvent(state: PlanReviewState, ev: TspEvent): boolean {
+    if (ev.id === PLAN_DOC_ID) {
+      if (ev.ev === "change" && typeof ev.text === "string") {
+        state.text = ev.text;
+        state.statusMessage = undefined;
+        this.scheduleRender();
+        return true;
+      }
+      if (ev.ev === "comment") {
+        if (applyPlanDocComment(state, ev)) {
+          state.statusMessage = undefined;
+          this.scheduleRender();
+        }
+        return true;
+      }
+      if (ev.ev === "uncomment" && typeof ev.comment === "string") {
+        if (applyPlanDocUncomment(state, ev.comment)) {
+          this.scheduleRender();
+        }
+        return true;
+      }
+      if (ev.ev === "editing" && typeof ev.on === "boolean") {
+        state.editing = ev.on;
+        this.scheduleRender();
+        return true;
+      }
+    }
+
+    if (ev.id === PLAN_TOC_ID && typeof ev.item === "string") {
+      const prefix = `${PLAN_TOC_ID}.h`;
+      const rawIdx = ev.item.startsWith(prefix)
+        ? ev.item.slice(prefix.length)
+        : ev.item.startsWith("h")
+          ? ev.item.slice(1)
+          : ev.item;
+      const idx = Number.parseInt(rawIdx, 10);
+      if (Number.isInteger(idx) && idx >= 0) {
+        state.tocCursor = idx;
+        state.jumpHeading = idx;
+        state.jumpNonce += 1;
+        this.scheduleRender();
+        return true;
+      }
+    }
+
+    if (ev.id === PLAN_APPROVE_MENU_ID && ev.ev === "toggle") {
+      state.approveMenuOpen = Boolean(ev.open);
+      this.scheduleRender();
+      return true;
+    }
+
+    if (ev.ev === "action") {
+      if (ev.act === "plan-approve") {
+        this.submitPlanReview(state, "approve");
+        return true;
+      }
+      if (ev.act === "plan-refine") {
+        this.submitPlanReview(state, "refine");
+        return true;
+      }
+      if (ev.act === "plan-copy") {
+        state.approveMenuOpen = false;
+        this.tsp.copyToClipboard(state.text);
+        this.showToast("success", this.t("toast.copiedPlan"));
+        this.scheduleRender();
+        return true;
+      }
+      if (ev.act === "plan-save") {
+        state.approveMenuOpen = false;
+        if (state.filePath) {
+          try {
+            writeFileSync(state.filePath, state.text, "utf8");
+            state.initialText = state.text;
+            state.dirtySaved = true;
+            this.showToast("success", this.t("toast.savedPlan", { path: state.sourceLabel }));
+          } catch (err) {
+            state.statusMessage = err instanceof Error ? err.message : String(err);
+          }
+          this.scheduleRender();
+        }
+        return true;
+      }
+      if (ev.act === "plan-close") {
+        this.overlay = { type: "none" };
+        this.syncFocus();
+        this.scheduleRender();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private handleLogViewerKey(
+    state: LogViewerState,
+    entries: readonly LogEntry[],
+    key: KeyEvent,
+  ): void {
+    if (key.name === "escape") {
+      this.overlay = { type: "none" };
+      this.syncFocus();
+      this.scheduleRender();
+      return;
+    }
+    const { rows } = filterLogEntries(entries, state);
+    if (key.name === "tab") {
+      const levels: LogLevelFilter[] = ["all", "error", "warn", "info", "debug"];
+      const idx = levels.indexOf(state.levelFilter);
+      state.levelFilter = levels[(idx + (key.shift ? -1 : 1) + levels.length) % levels.length]!;
+      this.scheduleRender();
+      return;
+    }
+    if (
+      key.name === "up" ||
+      key.name === "down" ||
+      key.name === "pageup" ||
+      key.name === "pagedown" ||
+      (key.ctrl && (key.name === "n" || key.name === "p"))
+    ) {
+      if (rows.length === 0) return;
+      const curIdx = Math.max(
+        0,
+        rows.findIndex((r) => r.itemId === state.selectedId),
+      );
+      if (key.name === "pageup" || key.name === "pagedown") {
+        const step = key.name === "pagedown" ? 10 : -10;
+        const nextIdx = Math.max(0, Math.min(rows.length - 1, curIdx + step));
+        state.selectedId = rows[nextIdx]!.itemId;
+      } else {
+        const delta = key.name === "down" || (key.ctrl && key.name === "n") ? 1 : -1;
+        state.selectedId = rows[(curIdx + delta + rows.length) % rows.length]!.itemId;
+      }
+      this.scheduleRender();
+      return;
+    }
+    if (key.ctrl && key.name === "a") {
+      const allIds = rows.map((r) => r.itemId);
+      state.checkedIds = state.checkedIds.length === allIds.length ? [] : allIds;
+      this.scheduleRender();
+      return;
+    }
+    if (key.name === "enter") {
+      this.copyLogViewerSelection(state, entries);
+      return;
+    }
+    if (key.name === "backspace") {
+      if (state.query.length > 0) {
+        state.query = state.query.slice(0, -1);
+        this.scheduleRender();
+      }
+      return;
+    }
+    if (key.text && !key.ctrl && !key.alt && !key.meta) {
+      state.query += key.text;
+      this.scheduleRender();
+    }
+  }
+
+  private copyLogViewerSelection(
+    state: LogViewerState,
+    entries: readonly LogEntry[],
+  ): void {
+    const { rows } = filterLogEntries(entries, state);
+    if (state.checkedIds.length > 0) {
+      const wanted = new Set(state.checkedIds);
+      const chosen = rows.filter((r) => wanted.has(r.itemId)).map((r) => r.entry);
+      if (chosen.length > 0) {
+        this.tsp.copyToClipboard(formatLogEntriesJsonl(chosen));
+        this.showToast("success", this.t("toast.copiedLogs", { count: chosen.length }));
+      }
+      return;
+    }
+    const selected =
+      (state.selectedId ? rows.find((r) => r.itemId === state.selectedId) : undefined) ?? rows[0];
+    if (selected) {
+      this.tsp.copyToClipboard(formatLogEntryJson(selected.entry));
+      this.showToast("success", this.t("toast.copiedLogs", { count: 1 }));
+    }
+  }
+
+  private handleLogViewerEvent(state: LogViewerState, ev: TspEvent): boolean {
+    if (ev.id !== LOG_VIEWER_PICKER_ID) return false;
+    const entries = [...this.logger.getEntries()];
+    if (this.overlay.type === "log-viewer") {
+      this.overlay.entries = entries;
+    }
+    if (ev.ev === "select" && typeof ev.item === "string") {
+      state.selectedId = ev.item;
+      this.scheduleRender();
+      return true;
+    }
+    if (ev.ev === "activate" && typeof ev.item === "string") {
+      state.selectedId = ev.item;
+      this.copyLogViewerSelection(state, entries);
+      this.scheduleRender();
+      return true;
+    }
+    if (ev.ev === "search" || ev.ev === "change") {
+      const next =
+        typeof ev.text === "string"
+          ? ev.text
+          : typeof ev.value === "string"
+            ? ev.value
+            : null;
+      if (next !== null) {
+        state.query = next;
+        this.scheduleRender();
+        return true;
+      }
+    }
+    if (ev.ev === "action") {
+      if (ev.act === "tab" && typeof ev.value === "string") {
+        if (
+          ev.value === "all" ||
+          ev.value === "error" ||
+          ev.value === "warn" ||
+          ev.value === "info" ||
+          ev.value === "debug"
+        ) {
+          state.levelFilter = ev.value;
+          this.scheduleRender();
+        }
+        return true;
+      }
+      if (ev.act === "logs-copy" || ev.act === "copy") {
+        this.copyLogViewerSelection(state, entries);
+        return true;
+      }
+      if (ev.act === "logs-select-all") {
+        const { rows } = filterLogEntries(entries, state);
+        const allIds = rows.map((r) => r.itemId);
+        state.checkedIds = state.checkedIds.length === allIds.length ? [] : allIds;
+        this.scheduleRender();
+        return true;
+      }
+      if (ev.act === "logs-refresh") {
+        state.statusMessage = undefined;
+        this.scheduleRender();
+        return true;
+      }
+      if (ev.act === "logs-clear") {
+        this.logger.clear();
+        if (this.overlay.type === "log-viewer") {
+          this.overlay.entries = [];
+        }
+        state.checkedIds = [];
+        state.selectedId = null;
+        this.scheduleRender();
+        return true;
+      }
+      if (ev.act === "logs-close" || ev.act === "close" || ev.act === "escape") {
+        this.overlay = { type: "none" };
+        this.syncFocus();
+        this.scheduleRender();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private applyGitTextEdit(
+    state: GitAppState,
+    field: "summary" | "description",
+    from: number,
+    to: number,
+    text: string,
+    cursor: number,
+    len: number,
+  ): boolean {
+    const current = field === "summary" ? state.summary : state.description;
+    if (len !== current.length || from < 0 || to < from || to > current.length) {
+      return false;
+    }
+    const next = current.slice(0, from) + text + current.slice(to);
+    const clampedCursor = Math.max(0, Math.min(next.length, cursor));
+    if (field === "summary") {
+      state.summary = next.replace(/[\r\n]+/g, " ");
+      state.summaryCursor = Math.min(clampedCursor, state.summary.length);
+    } else {
+      state.description = next;
+      state.descriptionCursor = clampedCursor;
+    }
+    return true;
+  }
+
+  private handleGitAppKey(state: GitAppState, key: KeyEvent): void {
+    if (state.editingField) {
+      if (key.name === "escape") {
+        state.editingField = null;
+        state.focusArea = "sidebar";
+        this.syncFocus();
+        this.scheduleRender();
+        return;
+      }
+      if (key.name === "tab") {
+        state.editingField = state.editingField === "summary" ? "description" : null;
+        state.focusArea = state.editingField ?? "sidebar";
+        this.syncFocus();
+        this.scheduleRender();
+        return;
+      }
+      if (key.name === "enter" && state.editingField === "summary") {
+        state.editingField = "description";
+        state.focusArea = "description";
+        this.syncFocus();
+        this.scheduleRender();
+        return;
+      }
+      if (key.name === "enter" && state.editingField === "description") {
+        const at = state.descriptionCursor;
+        state.description = state.description.slice(0, at) + "\n" + state.description.slice(at);
+        state.descriptionCursor = at + 1;
+        this.scheduleRender();
+        return;
+      }
+      if (key.name === "backspace") {
+        const val = state.editingField === "summary" ? state.summary : state.description;
+        const cur = state.editingField === "summary" ? state.summaryCursor : state.descriptionCursor;
+        if (cur > 0) {
+          const next = val.slice(0, cur - 1) + val.slice(cur);
+          if (state.editingField === "summary") {
+            state.summary = next;
+            state.summaryCursor = cur - 1;
+          } else {
+            state.description = next;
+            state.descriptionCursor = cur - 1;
+          }
+          this.scheduleRender();
+        }
+        return;
+      }
+      if (key.text && !key.ctrl && !key.alt && !key.meta) {
+        const val = state.editingField === "summary" ? state.summary : state.description;
+        const cur = state.editingField === "summary" ? state.summaryCursor : state.descriptionCursor;
+        const next = val.slice(0, cur) + key.text + val.slice(cur);
+        if (state.editingField === "summary") {
+          state.summary = next;
+          state.summaryCursor = cur + key.text.length;
+        } else {
+          state.description = next;
+          state.descriptionCursor = cur + key.text.length;
+        }
+        this.scheduleRender();
+      }
+      return;
+    }
+
+    if (key.name === "escape" || key.text === "q") {
+      if (state.showHelp) {
+        state.showHelp = false;
+        this.scheduleRender();
+        return;
+      }
+      if (state.confirmDiscardKey) {
+        state.confirmDiscardKey = null;
+        this.scheduleRender();
+        return;
+      }
+      this.overlay = { type: "none" };
+      this.syncFocus();
+      this.scheduleRender();
+      return;
+    }
+
+    if (key.text === "?") {
+      state.showHelp = !state.showHelp;
+      this.scheduleRender();
+      return;
+    }
+
+    if (key.name === "tab") {
+      state.editingField = "summary";
+      state.focusArea = "summary";
+      this.syncFocus();
+      this.scheduleRender();
+      return;
+    }
+
+    const files = orderedGitFiles(state.snapshot);
+    if ((key.name === "up" || key.name === "down" || key.text === "j" || key.text === "k") && files.length > 0) {
+      const curIdx = Math.max(
+        0,
+        files.findIndex((f) => buildGitFileKey(f.area, f.path) === state.selectedKey),
+      );
+      const delta = key.name === "down" || key.text === "j" ? 1 : -1;
+      const next = files[(curIdx + delta + files.length) % files.length]!;
+      state.selectedKey = buildGitFileKey(next.area, next.path);
+      state.currentDiff = state.snapshot.isRepo
+        ? getGitFileDiff(state.snapshot.root, next, {
+            ignoreWhitespace: state.ignoreWhitespace,
+            includeFileContent: state.viewMode === "file",
+          })
+        : null;
+      state.hunkCursor = 0;
+      state.confirmDiscardKey = null;
+      this.scheduleRender();
+      return;
+    }
+
+    if (key.text === "[" || key.text === "]") {
+      const hunks = state.currentDiff?.hunks.length ?? 0;
+      if (hunks > 0) {
+        const delta = key.text === "]" ? 1 : -1;
+        state.hunkCursor = (state.hunkCursor + delta + hunks) % hunks;
+        this.scheduleRender();
+      }
+      return;
+    }
+
+    if (key.text === "1" || key.text === "2" || key.text === "3" || key.text === "4") {
+      const modes: GitViewMode[] = ["file", "split", "inline", "hunks"];
+      const nextMode = modes[Number.parseInt(key.text, 10) - 1]!;
+      state.viewMode = nextMode;
+      const sel = findSelectedGitFile(state);
+      if (nextMode === "file" && sel && state.snapshot.isRepo && state.currentDiff?.fileContent === undefined) {
+        state.currentDiff = getGitFileDiff(state.snapshot.root, sel, {
+          ignoreWhitespace: state.ignoreWhitespace,
+          includeFileContent: true,
+        });
+      }
+      this.scheduleRender();
+      return;
+    }
+
+    if (key.text === " " || key.text === "s") {
+      const sel = findSelectedGitFile(state);
+      if (sel && state.snapshot.isRepo) {
+        const res = sel.area === "staged" ? unstageFile(state.snapshot.root, sel) : stageFile(state.snapshot.root, sel);
+        state.statusMessage = res.ok ? undefined : res.stderr.trim();
+        this.refreshGitAppState(state, true);
+        this.scheduleRender();
+      }
+      return;
+    }
+
+    if (key.text === "w") {
+      state.wrap = !state.wrap;
+      this.scheduleRender();
+      return;
+    }
+
+    if (key.text === "t") {
+      state.viewStyle = state.viewStyle === "path" ? "tree" : "path";
+      this.scheduleRender();
+      return;
+    }
+
+    if (key.text === "r") {
+      state.statusMessage = undefined;
+      this.refreshGitAppState(state, true);
+      this.scheduleRender();
+    }
+  }
+
+  private handleGitAppEvent(state: GitAppState, ev: TspEvent): boolean {
+    if (
+      ev.ev === "edit" &&
+      (ev.id === GIT_SUMMARY_INPUT_ID || ev.id === GIT_DESC_EDITOR_ID) &&
+      typeof ev.from === "number" &&
+      typeof ev.to === "number" &&
+      typeof ev.text === "string" &&
+      typeof ev.cursor === "number" &&
+      typeof ev.len === "number"
+    ) {
+      const field = ev.id === GIT_SUMMARY_INPUT_ID ? "summary" : "description";
+      if (this.applyGitTextEdit(state, field, ev.from, ev.to, ev.text, ev.cursor, ev.len)) {
+        this.scheduleRender();
+      }
+      return true;
+    }
+
+    if (
+      ev.id === GIT_VIEW_TABS_ID &&
+      (ev.ev === "select" || ev.ev === "activate") &&
+      (ev.item === "file" || ev.item === "split" || ev.item === "inline" || ev.item === "hunks")
+    ) {
+      state.viewMode = ev.item;
+      const sel = findSelectedGitFile(state);
+      if (ev.item === "file" && sel && state.snapshot.isRepo && state.currentDiff?.fileContent === undefined) {
+        state.currentDiff = getGitFileDiff(state.snapshot.root, sel, {
+          ignoreWhitespace: state.ignoreWhitespace,
+          includeFileContent: true,
+        });
+      }
+      this.scheduleRender();
+      return true;
+    }
+
+    if (
+      ev.id === GIT_STYLE_TABS_ID &&
+      (ev.ev === "select" || ev.ev === "activate") &&
+      (ev.item === "path" || ev.item === "tree")
+    ) {
+      state.viewStyle = ev.item;
+      this.scheduleRender();
+      return true;
+    }
+
+    if (
+      (ev.id === GIT_STAGED_LIST_ID || ev.id === GIT_UNSTAGED_LIST_ID || ev.id === GIT_HEAD_LIST_ID) &&
+      typeof ev.item === "string"
+    ) {
+      if (ev.item.startsWith("dir:")) {
+        if (ev.ev === "activate" || ev.ev === "select") {
+          const dirKey = ev.item.slice("dir:".length);
+          state.collapsedDirs[dirKey] = !state.collapsedDirs[dirKey];
+          this.scheduleRender();
+        }
+        return true;
+      }
+
+      if (ev.ev === "select") {
+        state.selectedKey = ev.item;
+        state.editingField = null;
+        state.confirmDiscardKey = null;
+        const sel = findSelectedGitFile(state);
+        if (sel && state.snapshot.isRepo) {
+          state.currentDiff = getGitFileDiff(state.snapshot.root, sel, {
+            ignoreWhitespace: state.ignoreWhitespace,
+            includeFileContent: state.viewMode === "file",
+          });
+          state.hunkCursor = 0;
+        }
+        this.syncFocus();
+        this.scheduleRender();
+        return true;
+      }
+
+      if (ev.ev === "activate") {
+        state.selectedKey = ev.item;
+        const sel = findSelectedGitFile(state);
+        if (sel && state.snapshot.isRepo && (sel.area === "staged" || sel.area === "unstaged")) {
+          const res =
+            sel.area === "staged"
+              ? unstageFile(state.snapshot.root, sel)
+              : stageFile(state.snapshot.root, sel);
+          state.statusMessage = res.ok ? undefined : res.stderr.trim();
+          this.refreshGitAppState(state, true);
+          this.scheduleRender();
+        }
+        return true;
+      }
+    }
+
+    if (ev.ev !== "action" || typeof ev.act !== "string") return false;
+    const act = ev.act;
+    const root = state.snapshot.root;
+
+    if (act === "git-close") {
+      this.overlay = { type: "none" };
+      this.syncFocus();
+      this.scheduleRender();
+      return true;
+    }
+    if (act === "git-refresh") {
+      state.statusMessage = undefined;
+      this.refreshGitAppState(state, true);
+      this.scheduleRender();
+      return true;
+    }
+    if (act === "git-toggle-wrap") {
+      state.wrap = !state.wrap;
+      this.scheduleRender();
+      return true;
+    }
+    if (act === "git-toggle-ws") {
+      state.ignoreWhitespace = !state.ignoreWhitespace;
+      this.refreshGitAppState(state, true);
+      this.scheduleRender();
+      return true;
+    }
+    if (act === "git-toggle-help") {
+      state.showHelp = !state.showHelp;
+      this.scheduleRender();
+      return true;
+    }
+    if (act.startsWith("git-view:")) {
+      const m = act.slice("git-view:".length);
+      if (m === "file" || m === "split" || m === "inline" || m === "hunks") {
+        state.viewMode = m;
+        this.refreshGitAppState(state, true);
+        this.scheduleRender();
+      }
+      return true;
+    }
+    if (act.startsWith("git-style:")) {
+      const st = act.slice("git-style:".length);
+      if (st === "path" || st === "tree") {
+        state.viewStyle = st;
+        this.scheduleRender();
+      }
+      return true;
+    }
+    if (act === "git-prev-hunk" || act === "git-next-hunk") {
+      const n = state.currentDiff?.hunks.length ?? 0;
+      if (n > 0) {
+        state.hunkCursor = (state.hunkCursor + (act === "git-next-hunk" ? 1 : -1) + n) % n;
+        this.scheduleRender();
+      }
+      return true;
+    }
+    if (act === "git-fold-staged") {
+      state.foldedSections.staged = !state.foldedSections.staged;
+      this.scheduleRender();
+      return true;
+    }
+    if (act === "git-fold-unstaged") {
+      state.foldedSections.unstaged = !state.foldedSections.unstaged;
+      this.scheduleRender();
+      return true;
+    }
+    if (act === "git-stage-all" && state.snapshot.isRepo) {
+      const res = stageAll(root);
+      state.statusMessage = res.ok ? undefined : res.stderr.trim();
+      this.logger.info("git", "Stage all", { ok: res.ok });
+      this.refreshGitAppState(state, true);
+      this.scheduleRender();
+      return true;
+    }
+    if (act === "git-unstage-all" && state.snapshot.isRepo) {
+      const res = unstageAll(root);
+      state.statusMessage = res.ok ? undefined : res.stderr.trim();
+      this.logger.info("git", "Unstage all", { ok: res.ok });
+      this.refreshGitAppState(state, true);
+      this.scheduleRender();
+      return true;
+    }
+    if (act === "git-toggle-stage-file" && state.snapshot.isRepo) {
+      const sel = findSelectedGitFile(state);
+      if (sel) {
+        const res = sel.area === "staged" ? unstageFile(root, sel) : stageFile(root, sel);
+        state.statusMessage = res.ok ? undefined : res.stderr.trim();
+        this.refreshGitAppState(state, true);
+        this.scheduleRender();
+      }
+      return true;
+    }
+    if (act.startsWith("git-hunk-toggle:") && state.snapshot.isRepo && state.currentDiff) {
+      const idx = Number.parseInt(act.slice("git-hunk-toggle:".length), 10);
+      const sel = findSelectedGitFile(state);
+      if (Number.isInteger(idx) && sel) {
+        const res =
+          sel.area === "staged"
+            ? unstageHunk(root, state.currentDiff, idx)
+            : stageHunk(root, state.currentDiff, idx);
+        state.statusMessage = res.ok ? undefined : res.stderr.trim();
+        this.logger.info("git", sel.area === "staged" ? "Unstage hunk" : "Stage hunk", {
+          path: sel.path,
+          hunk: idx,
+          ok: res.ok,
+        });
+        this.refreshGitAppState(state, true);
+        this.scheduleRender();
+      }
+      return true;
+    }
+    if (act === "git-discard-file" && state.snapshot.isRepo) {
+      const sel = findSelectedGitFile(state);
+      if (sel && sel.area === "unstaged") {
+        const key = buildGitFileKey(sel.area, sel.path);
+        if (state.confirmDiscardKey !== key) {
+          state.confirmDiscardKey = key;
+          this.scheduleRender();
+        } else {
+          const res = discardFile(root, sel);
+          state.statusMessage = res.ok ? undefined : res.stderr.trim();
+          this.logger.info("git", "Discard file", { path: sel.path, ok: res.ok });
+          this.refreshGitAppState(state, true);
+          this.scheduleRender();
+        }
+      }
+      return true;
+    }
+    if (act === "git-edit-summary") {
+      state.editingField = "summary";
+      state.focusArea = "summary";
+      this.syncFocus();
+      this.scheduleRender();
+      return true;
+    }
+    if (act === "git-edit-description") {
+      state.editingField = "description";
+      state.focusArea = "description";
+      this.syncFocus();
+      this.scheduleRender();
+      return true;
+    }
+    if (act === "git-toggle-amend") {
+      state.amend = !state.amend;
+      this.scheduleRender();
+      return true;
+    }
+    if (act === "git-commit" && state.snapshot.isRepo) {
+      if (state.snapshot.staged.length === 0 && state.snapshot.unstaged.length > 0) {
+        const stageRes = stageAll(root);
+        if (!stageRes.ok) {
+          state.statusMessage = stageRes.stderr.trim();
+          this.scheduleRender();
+          return true;
+        }
+      }
+      const res = commitChanges(root, state.summary, state.description, state.amend);
+      this.logger.info("git", "Commit changes", { ok: res.ok, amend: state.amend });
+      if (res.ok) {
+        state.summary = "";
+        state.summaryCursor = 0;
+        state.description = "";
+        state.descriptionCursor = 0;
+        state.amend = false;
+        state.editingField = null;
+        state.statusMessage = res.stdout.split("\n")[0]?.trim() || "Committed";
+        this.showToast("success", state.statusMessage);
+      } else {
+        state.statusMessage = res.stderr.trim() || res.stdout.trim();
+      }
+      this.refreshGitAppState(state, false);
+      this.syncFocus();
+      this.scheduleRender();
+      return true;
+    }
+    return false;
   }
 
   private handlePrefsEvent(state: PrefsState, ev: TspEvent): void {
@@ -5608,6 +6789,8 @@ export class AgyOmpApp {
       }
     } else if (this.overlay.type === "usage") {
       this.overlay.data = this.buildUsagePanelData();
+    } else if (this.overlay.type === "log-viewer") {
+      this.overlay.entries = [...this.logger.getEntries()];
     }
 
     const modelLabel = this.getModelLabel();
@@ -5752,6 +6935,9 @@ export class AgyOmpApp {
       autocompleteStyle: this.settings.autocompleteStyle ?? "bar",
       supportsButtonKind,
       supportsButtonsKind,
+      supportsDocKind: this.tsp?.hasKind?.("doc") ?? false,
+      supportsMenuKind: this.tsp?.hasKind?.("menu") ?? false,
+      supportsTabsKind: this.tsp?.hasKind?.("tabs") ?? false,
       locale,
     });
 

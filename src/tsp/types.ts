@@ -15,6 +15,29 @@ export interface TspPropNode {
   c?: TspPropNode[];
 }
 
+export interface TspDocComment {
+  id: string;
+  quote: string;
+  at?: number;
+  note: string;
+}
+
+export type TspMenuItem =
+  | string
+  | { header: string }
+  | {
+      id: string;
+      label?: string;
+      icon?: string;
+      keys?: string | readonly string[];
+      detail?: string;
+      checked?: boolean;
+      radio?: string;
+      disabled?: boolean | string;
+      danger?: boolean;
+      items?: readonly TspMenuItem[];
+    };
+
 export interface TspNode {
   id: string;
   k: string;
@@ -87,6 +110,11 @@ export interface TspEvent {
   msg?: string;
   ids?: string[];
   mods?: string[];
+  quote?: string;
+  at?: number;
+  note?: string;
+  comment?: string;
+  on?: boolean;
   [key: string]: unknown;
 }
 

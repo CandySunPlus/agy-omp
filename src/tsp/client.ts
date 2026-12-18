@@ -112,6 +112,10 @@ export class TspClient {
     return this.supportedFeatures.has(name);
   }
 
+  getSupportedFeatures(): string[] {
+    return [...this.supportedFeatures];
+  }
+
   hasKind(kind: string): boolean {
     if (!this.helloReceived) return true;
     return this.supportedKinds.has(kind);

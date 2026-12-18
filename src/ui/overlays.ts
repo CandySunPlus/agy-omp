@@ -16,7 +16,12 @@ import {
   wrapButtonsGroup,
 } from "./composer.ts";
 import type { DiffHunk } from "./diff-util.ts";
+import { buildGitAppOverlay, type GitAppState } from "./git-app.ts";
+import { buildLogViewerOverlay, type LogViewerState } from "./log-viewer.ts";
+import { buildPlanReviewOverlay, type PlanReviewState } from "./plan-review.ts";
 import { buildPrefsNode, type PrefsBuildContext, type PrefsState } from "./prefs.ts";
+import { buildSessionInfoOverlay, type SessionInfoData } from "./session-info.ts";
+import type { LogEntry } from "../diagnostics/logger.ts";
 
 export { buildActionButton } from "./composer.ts";
 
@@ -209,6 +214,10 @@ export type ActiveOverlay =
   | { type: "usage"; data: UsagePanelData }
   | { type: "paste-preview"; data: PastePreviewData }
   | { type: "image-preview"; data: ImagePreviewData }
+  | { type: "session-info"; data: SessionInfoData }
+  | { type: "plan-review"; state: PlanReviewState }
+  | { type: "log-viewer"; state: LogViewerState; entries: readonly LogEntry[] }
+  | { type: "git-app"; state: GitAppState }
   | { type: "help" };
 
 export interface LayerContext {
@@ -220,6 +229,9 @@ export interface LayerContext {
   autocompleteStyle?: "bar" | "list";
   supportsButtonKind?: boolean;
   supportsButtonsKind?: boolean;
+  supportsDocKind?: boolean;
+  supportsMenuKind?: boolean;
+  supportsTabsKind?: boolean;
   locale?: Locale;
 }
 
@@ -302,6 +314,29 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
     children.push(buildPastePreviewOverlay(ctx.overlay.data, locale));
   } else if (ctx.overlay.type === "image-preview") {
     children.push(buildImagePreviewOverlay(ctx.overlay.data, locale));
+  } else if (ctx.overlay.type === "session-info") {
+    children.push(buildSessionInfoOverlay({ ...ctx.overlay.data, locale }));
+  } else if (ctx.overlay.type === "plan-review") {
+    children.push(
+      buildPlanReviewOverlay(ctx.overlay.state, {
+        supportsDocKind: ctx.supportsDocKind,
+        supportsMenuKind: ctx.supportsMenuKind,
+        supportsButtonKind: ctx.supportsButtonKind,
+        supportsButtonsKind: ctx.supportsButtonsKind,
+        locale,
+      }),
+    );
+  } else if (ctx.overlay.type === "log-viewer") {
+    children.push(buildLogViewerOverlay(ctx.overlay.state, ctx.overlay.entries, locale));
+  } else if (ctx.overlay.type === "git-app") {
+    children.push(
+      buildGitAppOverlay(ctx.overlay.state, {
+        supportsTabsKind: ctx.supportsTabsKind,
+        supportsButtonKind: ctx.supportsButtonKind,
+        supportsButtonsKind: ctx.supportsButtonsKind,
+        locale,
+      }),
+    );
   } else if (ctx.overlay.type === "picker") {
     children.push(buildModalPicker(ctx.overlay.state, locale));
   } else if (ctx.overlay.type === "help") {
@@ -1881,15 +1916,19 @@ function buildHelpOverlay(
     cmdRow("4", "/effort", t(locale, "help.cmd.effort")),
     cmdRow("5", "/usage", t(locale, "help.cmd.usage")),
     cmdRow("6", "/context", t(locale, "help.cmd.context")),
-    cmdRow("7", "/config", t(locale, "help.cmd.config")),
-    cmdRow("8", "/lang", t(locale, "help.cmd.lang")),
-    cmdRow("9", "/sessions", t(locale, "help.cmd.sessions")),
-    cmdRow("10", "/new", t(locale, "help.cmd.new")),
-    cmdRow("11", "/fork", t(locale, "help.cmd.fork")),
-    cmdRow("12", "/copy", t(locale, "help.cmd.copy")),
-    cmdRow("13", "/clear", t(locale, "help.cmd.clear")),
-    cmdRow("14", "/help", t(locale, "help.cmd.help")),
-    cmdRow("15", "/quit", t(locale, "help.cmd.quit")),
+    cmdRow("7", "/session", t(locale, "help.cmd.session")),
+    cmdRow("8", "/plan-review", t(locale, "help.cmd.planReview")),
+    cmdRow("9", "/logs", t(locale, "help.cmd.logs")),
+    cmdRow("10", "/git", t(locale, "help.cmd.git")),
+    cmdRow("11", "/config", t(locale, "help.cmd.config")),
+    cmdRow("12", "/lang", t(locale, "help.cmd.lang")),
+    cmdRow("13", "/sessions", t(locale, "help.cmd.sessions")),
+    cmdRow("14", "/new", t(locale, "help.cmd.new")),
+    cmdRow("15", "/fork", t(locale, "help.cmd.fork")),
+    cmdRow("16", "/copy", t(locale, "help.cmd.copy")),
+    cmdRow("17", "/clear", t(locale, "help.cmd.clear")),
+    cmdRow("18", "/help", t(locale, "help.cmd.help")),
+    cmdRow("19", "/quit", t(locale, "help.cmd.quit")),
   ];
 
   const keyCol = t(locale, "help.col.key");
