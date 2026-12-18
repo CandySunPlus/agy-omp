@@ -471,16 +471,24 @@ export const AGY_OMP_SURFACE_CSS = `
 .sf + .sf.sf-col[data-role='omp.editor']:has(> .sf-meter) {
   margin-top: 10px;
 }
+/* The folded caption and quota share one row. Anchor it to the card, not
+   the space left by the context meter or the editor during folding. */
 .sf.sf-col[data-id='dock.composer'][data-role='omp.editor']:is(.sf-folded *) {
-  padding-top: 4px;
-  padding-bottom: 4px;
+  position: relative;
+  box-sizing: border-box;
+  height: 32px;
   min-height: 0;
-  gap: 0;
-  justify-content: center;
+  padding: 0;
+}
+.sf.sf-meter[data-role='omp.composer.context']:is(.sf-folded *) {
+  position: absolute;
 }
 .sf.sf-row[data-id='dock.composer.bar'][data-role='omp.composer.bar']:is(.sf-folded *) {
-  margin-top: 0;
-  margin-bottom: 0;
+  position: absolute;
+  inset: 4px 10px;
+  width: auto;
+  height: auto;
+  margin: 0;
   align-items: center;
 }
 [data-id='dock.composer.bar.extras.orch'] {
