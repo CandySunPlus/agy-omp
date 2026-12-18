@@ -32,7 +32,7 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       modelLabel: "Test", modeLabel: "Default", effortLabel: null,
       connecting: false, connectionError: null, now: 10, settings: SETTINGS,
       items: [reply], autoGraph,
-    }).c![1]!.c!;
+    }).c![1]!.c!.filter(n => n.p?.role !== "omp.reply.tools");
     const streaming = render();
     expect(streaming[1]?.p?.text).toStartWith("```svg\n<svg");
     expect(streaming[2]?.p?.stream).toBe(true);
@@ -399,15 +399,18 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     });
   });
 
-  test("shows a bounded localized background HUD with only the latest child activity", () => {
-    const subagents: SubagentView[] = ["Review", "Check", "Audit", "Explore"].map((role) => ({
-      role,
-      id: `tc-${role}`,
-      state: "running",
-      activities: ["Read files", "Check totals"],
-      inputTokens: 0,
-      outputTokens: 0,
-    }));
+  test("keeps live siblings and completed history reachable in a collapsed localized HUD", () => {
+    const child = {
+      role: "Review", model: "Neon", startedAt: 1000, inputTokens: 3, outputTokens: 5,
+      activities: ["Read files", "Check totals"], timeline: "+0s  Read files\n+1s  Check totals",
+    };
+    const subagents: SubagentView[] = [
+      { ...child, id: "one", state: "reported", endedAt: 3000, result: "Totals match" },
+      { ...child, id: "two", state: "failed", result: "Permission denied" },
+      { ...child, id: "three", state: "running" },
+      { ...child, id: "four", state: "stopped" },
+      { ...child, id: "five", state: "delegated" },
+    ];
     const dock = buildDockRegion({
       subagents,
       draftText: "",
@@ -432,15 +435,26 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       now: 5000,
     });
     const hud = dock.c?.find((n) => n.p?.role === "omp.hud.subagents");
-    expect(hud?.c?.[0]?.p?.spans).toEqual([
-      { s: "accent", t: "子代理 · 4 个运行中" },
-      { s: "muted", t: " · 另有 1 个" },
+    expect(hud).toMatchObject({ k: "section", p: { collapsible: true, collapsed: true } });
+    expect(hud?.p?.head).toEqual([
+      { s: "accent", t: "子代理 · 1 个运行中" },
+      { s: "muted", t: " · 共 5 个" },
+      { t: " · Review: Check totals" },
     ]);
-    const display = JSON.stringify(hud);
-    expect(display).toContain("Review");
-    expect(display).toContain("Check totals");
-    expect(display).not.toContain("Read files");
-    expect(display).not.toContain("Explore");
+    const list = hud?.c?.[0];
+    expect(list?.k).toBe("scroll");
+    const rows = list?.c ?? [];
+    expect(rows.map(n => n.p?.key)).toEqual(["three", "five", "four", "two", "one"]);
+    expect(JSON.stringify(rows[0]?.p?.head)).toContain("Neon · 4s · 输入 3 · 输出 5 tokens");
+    expect(rows[0]?.c?.[0]?.p?.text).toContain(child.timeline);
+    expect(JSON.stringify(rows[1]?.p?.head)).toContain("已委派");
+    expect(JSON.stringify(rows[2]?.p?.head)).toContain("已停止");
+    expect(JSON.stringify(rows[3]?.p?.head)).toContain("失败");
+    const report = rows[4];
+    expect(report?.p).toMatchObject({ collapsible: true, collapsed: true });
+    expect(JSON.stringify(report?.p?.head)).toContain("已汇报");
+    expect(JSON.stringify(report?.p?.head)).toContain("Neon · 2s");
+    expect(report?.c?.[0]?.p?.text).toContain("Totals match");
   });
 
   test("renders dock HUD, queue, context meter, composer editor, and bar with Orchestrator seg", () => {

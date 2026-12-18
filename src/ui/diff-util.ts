@@ -1,3 +1,18 @@
+import type { AcpToolCallDiff } from "../acp/types.ts";
+
+const toolDiffs = new WeakMap<AcpToolCallDiff, StructuredDiffResult>();
+
+// ACP replaces the content array on updates. Reuse each immutable diff across
+// streaming frames and the turn summary rather than rerunning the diff algorithm.
+export function getToolDiff(part: AcpToolCallDiff): StructuredDiffResult {
+  let diff = toolDiffs.get(part);
+  if (!diff) {
+    diff = buildDiffHunks(part.oldText, part.newText);
+    toolDiffs.set(part, diff);
+  }
+  return diff;
+}
+
 export interface UnifiedDiffResult {
   text: string;
   added: number;

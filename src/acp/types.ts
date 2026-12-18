@@ -154,7 +154,7 @@ export interface AcpContentBlock {
   name?: string;
   mimeType?: string;
   data?: string;
-  resource?: { uri: string; text?: string; mimeType?: string };
+  resource?: { uri: string; text?: string; blob?: string; mimeType?: string };
 }
 
 export interface AcpToolCallDiff {
@@ -222,10 +222,21 @@ export interface AcpAvailableCommand {
   input?: { hint: string } | null;
 }
 
+/** Cumulative per-turn counters reported by agy, not context-window occupancy. */
+export interface AcpTurnUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedReadTokens?: number;
+  cachedWriteTokens?: number;
+  thoughtTokens?: number;
+  totalTokens?: number;
+}
+
 export interface AcpUsageUpdate {
   used: number;
   size: number;
   cost?: { amount: number; currency: string } | null;
+  _meta?: { antigravity?: { turnUsage?: AcpTurnUsage } };
 }
 
 export type AcpSessionUpdate =
@@ -257,6 +268,7 @@ export interface AcpRequestPermissionParams {
 }
 
 export interface AcpPromptResult {
+  usage?: AcpTurnUsage;
   stopReason: "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled";
 }
 

@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { SubagentTracker } from "../src/acp/subagents.ts";
+import { buildToolNode, type ToolBlock, type TranscriptContext } from "../src/ui/transcript.ts";
 
 const parent = "12345678-1111-1111-1111-123456789012";
 const a = "12345678-2222-2222-2222-123456789012";
@@ -52,7 +53,8 @@ test("parallel siblings with the same role and spawn index retain independent ac
   const first = tracker.track(call);
   expect(first.state).toBe("delegated");
   await tracker.refresh();
-  expect(tracker.running).toEqual([second, first]);
+  expect(tracker.all).toEqual([second, first]);
+  expect(second.state).toBe("running");
   expect(first).toMatchObject({ model: "neon", activities: ["read_file 6.txt"], inputTokens: 6 });
   expect(second).toMatchObject({ activities: ["read_file 7.txt"], inputTokens: 7 });
   const msg = { sender: a, recipient: parent, timestamp: "2026-12-18T14:00:54Z", content: "Read A result",
@@ -67,8 +69,8 @@ test("parallel siblings with the same role and spawn index retain independent ac
   db.run("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE', not_fully_idle=0, last_modified_time='2026-12-18 14:00:55.000000000+00:00' WHERE conversation_id=?", [a]);
   await tracker.refresh();
   expect(first).toMatchObject({ state: "reported", endedAt: Date.parse("2026-12-18T14:00:55Z") });
-  expect(tracker.running).toEqual([second]);
-  tracker.dispose(true);
+  expect(tracker.all.map(view => view.state)).toEqual(["running", "reported"]);
+  tracker.interrupt();
   expect(second.state).toBe("stopped");
   expect(first.state).toBe("reported");
   db.run("UPDATE conversation_summaries SET killed=1 WHERE conversation_id=?", [b]);
@@ -78,7 +80,62 @@ test("parallel siblings with the same role and spawn index retain independent ac
   await replay.refresh();
   expect(restored).toEqual(first);
   expect(stopped.state).toBe("stopped");
-  expect(replay.running).toEqual([]);
+  expect(replay.all.map(view => view.state)).toEqual(["reported", "stopped"]);
+});
+
+test("interruption preserves history without reviving stopped children on later delegations", async () => {
+  const { base } = fixture();
+  const tracker = new SubagentTracker(parent, base);
+  const stopped = tracker.track(call);
+  const inFlight = tracker.refresh();
+  tracker.interrupt();
+  await inFlight;
+  const endedAt = stopped.endedAt;
+  expect(endedAt).toBeDefined();
+  tracker.track(call);
+  const next = tracker.track({ ...call, toolCallId: "call_7" });
+  await tracker.refresh();
+  expect(stopped).toMatchObject({ state: "stopped", endedAt, activities: [] });
+  expect(next).toMatchObject({ state: "running", activities: ["read_file 7.txt"] });
+  expect(tracker.all).toEqual([stopped, next]);
+});
+
+test("child reports render updated figures without auto-opening pages or interpreting errors as results", async () => {
+  const { base, root, put } = fixture();
+  const tracker = new SubagentTracker(parent, base);
+  const agent = tracker.track(call);
+  const tool: ToolBlock = {
+    ...call, id: "task", title: "Invoke", name: "invoke_subagent", kind: "other",
+    startedAt: 0, content: [], locations: [], subagent: agent,
+  };
+  const ctx: TranscriptContext = {
+    agentName: "agy", agentVersion: "1", cwd: "/workspace", modelLabel: "Neon", modeLabel: "Default",
+    effortLabel: null, connecting: false, connectionError: null, now: Date.parse("2026-12-18T14:00:58Z"), items: [],
+    settings: { diffMode: "auto", foldThinking: true, toolPreviewLines: 6, showRate: false, showUsage: false },
+    supportsStatsKind: true, supportsWebKind: true, supportsAgentKind: true,
+  };
+  const msg = {
+    sender: a, recipient: parent, timestamp: "2026-12-18T14:00:54Z",
+    content: ':::stats\n- 42 · tests\n:::\n\n<iframe src="demo.html"></iframe>',
+    sourceMetadata: { tool: { toolCall: { name: "send_message" } } },
+  };
+  put(join(root, "messages", "one.json"), msg);
+  await tracker.refresh();
+  const first = buildToolNode(tool, ctx);
+  expect(first.p?.stats).toMatchObject({ tools: 1 });
+  expect(first.c?.find(n => n.k === "stats")?.p?.items).toMatchObject([{ label: "tests", value: "42" }]);
+  expect(first.c?.some(n => n.k === "web")).toBe(false);
+  put(join(root, "messages", "two.json"), {
+    ...msg, timestamp: "2026-12-18T14:00:56Z", content: msg.content.replace("42", "44"),
+  });
+  await tracker.refresh();
+  const fallback = buildToolNode(tool, { ...ctx, supportsAgentKind: false });
+  expect(fallback.k).toBe("tool");
+  expect(fallback.c?.find(n => n.k === "stats")?.p?.items).toMatchObject([{ value: "44" }]);
+  tracker.track({ ...call, status: "failed", rawOutput: msg.content });
+  const failed = buildToolNode({ ...tool, status: "failed" }, ctx);
+  expect(failed.c?.some(n => n.k === "stats")).toBe(false);
+  expect(failed.c?.find(n => n.p?.role === "omp.task.output")?.p).toMatchObject({ tone: "error", text: msg.content });
 });
 
 test("missing local storage leaves delegation neutral, never creates a database or guesses a child", async () => {

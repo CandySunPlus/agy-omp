@@ -17,14 +17,20 @@ export interface SubagentView {
   inputTokens: number;
   outputTokens: number;
   activities: string[];
+  toolCount?: number;
+  timeline?: string;
   result?: string;
 }
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
+function terminal(view: SubagentView): boolean {
+  return view.state === "failed" || view.state === "stopped";
+}
+
 function display(value: unknown): string | undefined {
   if (typeof value !== "string") return;
-  const text = value.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").trim();
+  const text = value.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "").trim();
   if (!text) return;
   return redactSecretsInText(text, detectSecretsInText(text)).slice(0, 16000);
 }
@@ -98,6 +104,7 @@ async function readRecord(path: string) {
 
 export class SubagentTracker {
   private readonly entries = new Map<string, Delegation>();
+  private readonly history: SubagentView[] = [];
   private readonly seenMessages = new Set<string>();
   private readonly replies = new Map<string, Reply>();
   private readonly root: string;
@@ -129,7 +136,9 @@ export class SubagentTracker {
         },
       };
       this.entries.set(call.toolCallId, entry);
+      this.history.push(entry.view);
     }
+    if (entry.view.state === "stopped") return entry.view;
     if (!entry.view.model && "Model" in input && input.Model !== "inherit") entry.view.model = display(input.Model);
     if (!entry.view.prompt && "Prompt" in input) entry.view.prompt = display(input.Prompt);
     if (entry.view.role === "Agent" && "Role" in input) entry.view.role = display(input.Role) ?? "Agent";
@@ -139,7 +148,7 @@ export class SubagentTracker {
       entry.view.result = display(error?.type === "content" && error.content.type === "text"
         ? error.content.text : call.rawOutput);
     }
-    if (call.status !== "failed" && this.onChange && uuid.test(this.parent)) {
+    if (!terminal(entry.view) && this.onChange && uuid.test(this.parent)) {
       // The ACP notification can precede the step file and the first summary.
       this.retryUntil = Date.now() + 5000;
       if (!this.timer && !this.refreshing) this.schedule(0);
@@ -169,12 +178,8 @@ export class SubagentTracker {
     this.timer.unref();
   }
 
-  get running(): SubagentView[] {
-    const active: SubagentView[] = [];
-    for (const { view } of this.entries.values()) {
-      if (view.state === "running") active.push(view);
-    }
-    return active;
+  get all(): readonly SubagentView[] {
+    return this.history;
   }
 
   private async readReplies(): Promise<void> {
@@ -222,7 +227,7 @@ export class SubagentTracker {
     let changed = false;
     for (const { view, child } of this.entries.values()) {
       if (this.disposed) break;
-      if (!child || view.state === "failed" || view.state === "stopped") continue;
+      if (!child || terminal(view)) continue;
       const row = rows.get(child.id);
       const reply = this.replies.get(child.id);
       if (row) child.lastSeen = Date.now();
@@ -235,6 +240,7 @@ export class SubagentTracker {
         throw error;
       });
       if (this.disposed) break;
+      if (terminal(view)) continue; // Interrupted or rejected during the file read.
       const state = row?.killed ? "stopped"
         : running ? "running"
         : reply ? "reported"
@@ -253,10 +259,15 @@ export class SubagentTracker {
     return changed;
   }
 
-  dispose(interrupted = false): void {
+  dispose(): void {
     this.disposed = true;
     clearTimeout(this.timer);
-    if (!interrupted) return;
+  }
+
+  interrupt(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.retryUntil = 0;
     for (const { view } of this.entries.values()) {
       if (view.state === "running" || view.state === "delegated") {
         view.state = "stopped";

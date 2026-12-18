@@ -106,6 +106,7 @@ import {
   shouldCollapseLargePaste,
   type SupportedImageMime,
 } from "./editor/clipboard.ts";
+import { captureMedia, mediaText, updateToolMedia } from "./ui/media.ts";
 import { type DetectedSecret, detectSecretsInText, redactSecretsInText } from "./editor/secrets.ts";
 import { type FileEntry, fuzzyMatch, getFileIconName, scanWorkspaceFiles } from "./editor/files.ts";
 import { EditorState } from "./editor/state.ts";
@@ -225,6 +226,7 @@ import {
   ANTIGRAVITY_LOGO_SVG,
   buildMainRegion,
   guessLangFromPath,
+  promptMarks,
   type ThoughtBlock,
   type ToastData,
   type ToolBlock,
@@ -232,6 +234,7 @@ import {
   type TranscriptItem,
   type UiSettings,
 } from "./ui/transcript.ts";
+import { QUIET_MS, requestReport, TurnTrace } from "./ui/turn.ts";
 import { performUpdate } from "./updater.ts";
 import { AGY_OMP_VERSION } from "./version.ts";
 
@@ -484,6 +487,16 @@ export const AGY_OMP_SURFACE_CSS = `
   min-height: 0;
   overflow: auto;
 }
+.sf-section[data-role='omp.turn.usage'] {
+  position: static;
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) {
+  [data-role='omp.assistant']:not(:hover):not(:focus-within) > [data-role='omp.reply.tools'] {
+    opacity: 0;
+  }
+}
 .sf-prefs .pf .pf-row.editing {
   z-index: 4;
 }
@@ -551,11 +564,10 @@ export class AgyOmpApp {
   private latestPlanEntries: AcpPlanEntry[] = [];
   private toolsExpandedAll = false;
   private planCollapsed = false;
-  private lastAssistantText = "";
   private toast: ToastData | null = null;
   private toastSeq = 0;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
-  private compactionSummaryNoticeId: string | null = null;
+  private compactionSummaries = new Map<string, Extract<TranscriptItem, { kind: "agent-notice" }>>();
 
   private inFlightPrompts = new Set<number>();
   private promptSeq = 0;
@@ -564,7 +576,7 @@ export class AgyOmpApp {
     kind: "key",
     key: "common.working",
   };
-  private turnStartedAt: number | null = null;
+  private request?: TurnTrace;
   private streamChars = 0;
   private streamStartedAt: number | null = null;
   private tokensPerSec = 0;
@@ -691,13 +703,18 @@ export class AgyOmpApp {
         if (!this.disposed) {
           this.connecting = false;
           this.inFlightPrompts.clear();
-          this.stopSubagents(true);
-          this.turnCancelled = false;
-          this.queuedPrompts = [];
           this.connectionError = this.t("notice.disconnected.body", {
             code: code ?? this.t("common.unknown"),
           });
-          this.addNotice("error", this.t("notice.disconnected.title"), this.connectionError);
+          if (this.request) {
+            this.request.record(this.promptSeq, this.request.promptId, { stopReason: "error", error: this.connectionError });
+            this.finishTurn(this.request);
+          } else {
+            this.stopSubagents(true);
+            this.addNotice("error", this.t("notice.disconnected.title"), this.connectionError);
+          }
+          this.turnCancelled = false;
+          this.queuedPrompts = [];
           this.emitProgramStatus("done");
           if (this.splashActive) {
             this.dismissSplash(true);
@@ -923,6 +940,8 @@ export class AgyOmpApp {
   shutdown(keepTranscript = false, options: ShutdownOptions = {}): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.request?.dispose();
+    this.request = undefined;
     this.stopSubagents();
     this.clearSplashTimers();
     this.splashActive = false;
@@ -1172,11 +1191,19 @@ export class AgyOmpApp {
   }
 
   private stopSubagents(interrupted = false): void {
-    this.subagents?.dispose(interrupted);
+    if (interrupted) {
+      this.subagents?.interrupt();
+      return;
+    }
+    this.subagents?.dispose();
     this.subagents = undefined;
   }
 
   private applySessionState(res: AcpNewSessionResult): void {
+    // session/load replays chunks but does not send a final prompt result.
+    this.finishOpenThoughts();
+    this.finishOpenText();
+    this.finishPlan();
     if (this.subagents && this.subagents.parent !== res.sessionId) this.stopSubagents();
     this.sessionId = res.sessionId;
     if (res.modes !== undefined) this.modes = res.modes;
@@ -1654,6 +1681,13 @@ export class AgyOmpApp {
 
   private handleSessionUpdate(sessionId: string, update: AcpSessionUpdate): void {
     const now = Date.now();
+    // Replay arrives before applySessionState. Never advance an active turn
+    // with late content (including pending update_steps) from another session.
+    const expected = this.loadingSessionId ?? this.sessionId;
+    if (expected && expected !== sessionId && (this.busy || this.loadingSessionId ||
+      update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update" ||
+      update.sessionUpdate === "plan" || update.sessionUpdate.endsWith("_chunk"))) return;
+    this.request?.observe(update, now);
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
       const id = update.toolCallId;
       const pending = this.pendingSteps.get(id);
@@ -1705,7 +1739,7 @@ export class AgyOmpApp {
           } else {
             this.finishOpenThoughts();
             this.finishOpenText();
-            this.activePlanItem = null;
+            this.finishPlan();
             this.items.push({ id: this.nextId("e"), kind: "prompt", at: now, text: "", images: [img] });
           }
           break;
@@ -1722,7 +1756,7 @@ export class AgyOmpApp {
         } else {
           this.finishOpenThoughts();
           this.finishOpenText();
-          this.activePlanItem = null;
+          this.finishPlan();
           this.items.push({ id: this.nextId("e"), kind: "prompt", at: now, text: txt });
         }
         break;
@@ -1756,16 +1790,23 @@ export class AgyOmpApp {
       }
 
       case "agent_message_chunk": {
-        const txt = extractBlockText(update.content);
-        if (!txt) break;
+        const txt = update.content.type === "text" ? update.content.text : undefined;
+        const media = captureMedia(update.content, this.tsp);
+        if (!txt && !media) break;
         if (!this.sessionHasTurns) {
           this.sessionHasTurns = true;
           this.syncPaneRecoveryState();
         }
         this.finishOpenThoughts();
         this.workingState = { kind: "key", key: "common.responding" };
+        if (media) {
+          this.finishOpenText();
+          this.items.push({ id: this.nextId("e"), kind: "media", at: now, data: media });
+          if (media.text) this.recordStreamChars(media.text.length, now);
+          break;
+        }
+        if (!txt) break;
         this.recordStreamChars(txt.length, now);
-        this.lastAssistantText += txt;
         if (this.activeTextItem) {
           this.activeTextItem.text += txt;
           this.activeTextItem.live = this.busy;
@@ -1795,9 +1836,6 @@ export class AgyOmpApp {
             title: update.title,
           });
         }
-        // During session/load, replay arrives before applySessionState.
-        const expectedSession = this.loadingSessionId ?? this.sessionId;
-        if (expectedSession && sessionId !== expectedSession) return;
         const tool = this.upsertToolCall(update, now);
         if (tool.name === "invoke_subagent" || tool.title === "Run invoke_subagent") {
           this.subagents ??= new SubagentTracker(sessionId, undefined, () => this.scheduleRender());
@@ -1909,13 +1947,13 @@ export class AgyOmpApp {
       case "compaction_update": {
         if (update.status === "in_progress") {
           this.workingState = { kind: "key", key: "common.compactingContext" };
-          this.compactionSummaryNoticeId = null;
         } else if (update.status === "completed") {
-          this.compactionSummaryNoticeId = null;
-          this.addNotice("info", this.t("notice.compacted"));
-        } else if (update.status === "failed" && update.error) {
-          this.compactionSummaryNoticeId = null;
-          this.addNotice("error", this.t("notice.compactionFailed"), update.error);
+          if (!this.compactionSummaries.delete(update.compactionId)) {
+            this.addNotice("info", this.t("notice.compacted"));
+          }
+        } else if (update.status === "failed") {
+          this.compactionSummaries.delete(update.compactionId);
+          this.addNotice("error", this.t("notice.compactionFailed"), update.error ?? undefined);
         }
         break;
       }
@@ -1923,27 +1961,20 @@ export class AgyOmpApp {
       case "compaction_summary_chunk": {
         const txt = extractBlockText(update.content);
         if (!txt) break;
-        const last = this.items[this.items.length - 1];
-        if (
-          last &&
-          last.kind === "agent-notice" &&
-          this.compactionSummaryNoticeId !== null &&
-          last.id === this.compactionSummaryNoticeId
-        ) {
-          last.title = this.t("notice.compactionSummary");
-          last.description = (last.description ?? "") + txt;
-        } else {
-          const id = this.nextId("n");
-          this.compactionSummaryNoticeId = id;
-          this.items.push({
-            id,
+        let summary = this.compactionSummaries.get(update.compactionId);
+        if (!summary) {
+          summary = {
+            id: this.nextId("n"),
             kind: "agent-notice",
             at: now,
             severity: "info",
+            compaction: true,
             title: this.t("notice.compactionSummary"),
-            description: txt,
-          });
+          };
+          this.compactionSummaries.set(update.compactionId, summary);
+          this.items.push(summary);
         }
+        summary.description = (summary.description ?? "") + txt;
         break;
       }
     }
@@ -1987,7 +2018,7 @@ export class AgyOmpApp {
         kind: data.kind ?? "other",
         status: data.status ?? "in_progress",
         startedAt: now,
-        content: data.content ?? [],
+        content: [],
         locations: data.locations ?? [],
         rawInput: data.rawInput,
         rawOutput: data.rawOutput,
@@ -2011,7 +2042,6 @@ export class AgyOmpApp {
           tool.endedAt = now;
         }
       }
-      if (data.content) tool.content = data.content;
       if (data.locations) tool.locations = data.locations;
       if (data.rawInput !== undefined) {
         tool.rawInput = data.rawInput;
@@ -2025,11 +2055,13 @@ export class AgyOmpApp {
       }
     }
 
+    updateToolMedia(tool, data.content, this.opts.cwd, this.tsp);
     if (tool.status === "in_progress" || tool.status === "pending") {
       this.workingState = tool.title
         ? { kind: "raw", text: tool.title }
         : { kind: "key", key: "common.runningTool" };
     }
+    this.request?.track(tool);
     return tool;
   }
 
@@ -2128,6 +2160,7 @@ export class AgyOmpApp {
   private resolvePermission(action: "deny" | "option", optionId?: string): void {
     const perm = this.pendingPermission;
     if (!perm) return;
+    this.request?.resume(Date.now());
     this.logger.info("perm", `Permission ${action}`, {
       toolCallId: perm.toolCallId,
       ...(optionId ? { optionId } : {}),
@@ -2726,7 +2759,8 @@ export class AgyOmpApp {
         return true;
 
       case "copy": {
-        const text = this.lastAssistantText.trim();
+        const last = this.items.findLast((item) => item.kind === "reply" || item.kind === "media");
+        const text = last?.kind === "media" ? mediaText(last.data, this.getLocale()) : last?.text.trim();
         if (!text) {
           this.showToast("info", this.t("toast.nothingToCopy"));
         } else {
@@ -2745,8 +2779,7 @@ export class AgyOmpApp {
         this.toolsByCallId.clear();
         this.stopSubagents();
         this.pendingSteps.clear();
-        this.compactionSummaryNoticeId = null;
-        this.lastAssistantText = "";
+        this.compactionSummaries.clear();
         this.tsp?.resetSettledState?.();
         return true;
 
@@ -2828,6 +2861,82 @@ export class AgyOmpApp {
     }
   }
 
+  private prefillPrompt(item: Extract<TranscriptItem, { kind: "prompt" }>): void {
+    this.restoreQueuedEntriesToEditor([item]);
+    this.syncFocus();
+  }
+
+  private copyReply(id: string, wholeTurn: boolean): void {
+    let index = this.items.findIndex((item) => item.id === id);
+    const reply = this.items[index];
+    if (reply?.kind !== "reply") return;
+
+    let text = reply.text;
+    if (wholeTurn) {
+      while (index > 0 && this.items[index - 1]?.kind !== "prompt") index--;
+      const parts: string[] = [];
+      for (; index < this.items.length; index++) {
+        const item = this.items[index]!;
+        if (item.kind === "prompt") break;
+        if (item.kind === "reply") parts.push(item.text);
+        if (item.kind === "media") parts.push(mediaText(item.data, this.getLocale()));
+      }
+      text = parts.join("\n\n");
+    }
+    this.tsp.copyToClipboard(text);
+    this.showToast("success", this.t("toast.copiedMessage"));
+  }
+
+  private finishPlan(): void {
+    if (this.activePlanItem?.status === "running") {
+      this.activePlanItem.status = "unfinished";
+      this.latestPlanEntries = this.activePlanItem.entries.map(entry =>
+        entry.status === "in_progress" ? { ...entry, status: "pending" } : entry,
+      );
+    }
+    this.activePlanItem = null;
+  }
+
+  private finishTurn(trace: TurnTrace): void {
+    const now = Date.now();
+    const durationMs = Math.max(0, now - trace.startedAt);
+    const pct = this.usage && this.usage.size > 0 ? Math.round(100 * this.usage.used / this.usage.size) : undefined;
+    const turn = trace.finish(now, this.turnCancelled, pct);
+    this.request = undefined;
+    this.turnCancelled = turn.reason === "cancelled";
+    this.finishOpenThoughts();
+    this.finishPlan();
+    const reply = this.activeTextItem;
+    this.finishOpenText();
+    if (reply && turn.reason !== "end_turn") reply.interrupted = true;
+    if (reply && reply === this.items.at(-1)) {
+      reply.durationMs = durationMs;
+      reply.turn = turn;
+    } else {
+      this.items.push({ id: this.nextId("u"), kind: "turn", at: now, durationMs, turn });
+    }
+    if (this.turnCancelled || turn.reason === "error") this.stopSubagents(true);
+  }
+
+  private retryPrompt(id: string, stop = false): void {
+    if (this.pendingPermission || this.turnCancelled || (this.busy && !stop)) return;
+    const prompt = this.items.find(item => item.id === id);
+    if (prompt?.kind !== "prompt") return;
+    if (this.editor.text || this.attachedImages.length || this.pastedTexts.length || this.queuedPrompts.length) {
+      this.showToast("warning", this.t("turn.draftBusy"));
+      return;
+    }
+    // ACP has no turn rewind. Never re-run a side-effecting request on click.
+    if (stop) this.cancelTurn();
+    this.prefillPrompt(prompt);
+    this.showToast("info", this.t("turn.restored"));
+  }
+
+  private restartRequest(): void {
+    if (!this.request || Date.now() - this.request.lastAt < QUIET_MS) return;
+    this.retryPrompt(this.request.promptId, true);
+  }
+
   private async executeTurn(
     promptText: string,
     displayPrompt?: string,
@@ -2841,32 +2950,36 @@ export class AgyOmpApp {
     const isSteer = Boolean(opts?.isSteer && this.inFlightPrompts.size > 0);
     const promptId = ++this.promptSeq;
     const promptItemId = this.nextId("e");
-
+    this.finishPlan();
     if (isSteer) {
       this.finishOpenThoughts();
       this.finishOpenText();
-      this.activePlanItem = null;
-      this.lastAssistantText = "";
       this.workingState = { kind: "key", key: "common.steering" };
     } else {
       this.activeThoughtItem = null;
       this.activeTextItem = null;
-      this.activePlanItem = null;
-      this.lastAssistantText = "";
       this.turnCancelled = false;
       this.workingState = { kind: "key", key: "common.working" };
-      this.turnStartedAt = Date.now();
+      this.request = new TurnTrace(this.getModelLabel(), Date.now(), promptItemId, () => this.scheduleRender());
       this.streamChars = 0;
       this.streamStartedAt = null;
       this.tokensPerSec = 0;
     }
 
+    const trace = this.request!;
+    const text = displayPrompt ?? promptText;
+    const marks = promptMarks(text, this.opts.cwd, opts?.pastedTexts, (name) =>
+      this.commands.getByName(name)?.skillPath,
+    );
     this.items.push({
       id: promptItemId,
       kind: "prompt",
       at: Date.now(),
-      text: displayPrompt ?? promptText,
+      text,
+      marks,
+      ...(isSteer ? { isSteer } : {}),
       ...(images.length > 0 ? { images } : {}),
+      ...(opts?.pastedTexts?.length ? { pastedTexts: opts.pastedTexts } : {}),
     });
     this.inFlightPrompts.add(promptId);
     this.logger.info("acp.prompt", isSteer ? "Steer prompt started" : "Turn started", {
@@ -2894,26 +3007,7 @@ export class AgyOmpApp {
         promptId,
         stopReason: res.stopReason,
       });
-      const isLastInFlight =
-        this.inFlightPrompts.size === 1 && this.inFlightPrompts.has(promptId);
-      if (isLastInFlight) {
-        if (res.stopReason === "cancelled") this.turnCancelled = true;
-        this.finishOpenThoughts();
-        const finishedText = this.activeTextItem as Extract<TranscriptItem, { kind: "reply" }> | null;
-        if (finishedText) {
-          finishedText.live = false;
-          if (this.turnStartedAt !== null) {
-            finishedText.durationMs = Math.max(0, Date.now() - this.turnStartedAt);
-          }
-          if (res.stopReason === "cancelled" && this.turnCancelled) {
-            finishedText.interrupted = true;
-          }
-        }
-        const finishedPlan = this.activePlanItem as Extract<TranscriptItem, { kind: "plan" }> | null;
-        if (finishedPlan) {
-          finishedPlan.status = "done";
-        }
-      }
+      trace.record(promptId, promptItemId, res);
     } catch (err) {
       this.logger.error("acp.prompt", "Prompt error", {
         promptId,
@@ -2940,25 +3034,18 @@ export class AgyOmpApp {
           err instanceof Error ? err.message : String(err),
         );
       } else {
-        this.finishOpenThoughts();
-        this.finishOpenText();
-        this.addNotice(
-          "error",
-          this.t("notice.promptFailed"),
-          err instanceof Error ? err.message : String(err),
-        );
+        trace.record(promptId, promptItemId, {
+          stopReason: "error",
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     } finally {
       this.inFlightPrompts.delete(promptId);
-      if (this.inFlightPrompts.size === 0) {
+      if (this.inFlightPrompts.size === 0 && trace === this.request) {
+        this.finishTurn(trace);
         const wasCancelled = this.turnCancelled;
-        if (wasCancelled) this.stopSubagents(true);
         this.turnCancelled = false;
-        this.turnStartedAt = null;
         this.tokensPerSec = 0;
-        this.activeThoughtItem = null;
-        this.activeTextItem = null;
-        this.activePlanItem = null;
         this.pendingSteps.clear();
         this.emitProgramStatus("done");
         this.scheduleRender();
@@ -3005,6 +3092,10 @@ export class AgyOmpApp {
   }
 
   private async startNewSession(): Promise<void> {
+    if (this.busy) {
+      this.showToast("warning", this.t("turn.sessionBusy"));
+      return;
+    }
     const prevId = this.sessionId;
     const prevModelId = this.getCurrentModelId();
     const targetMode = this.settings.defaultMode ?? this.getCurrentModeId();
@@ -3031,9 +3122,8 @@ export class AgyOmpApp {
       this.latestPlanEntries = [];
       this.toolsByCallId.clear();
       this.pendingSteps.clear();
-      this.compactionSummaryNoticeId = null;
+      this.compactionSummaries.clear();
       this.usage = null;
-      this.lastAssistantText = "";
       this.tsp?.resetSettledState?.();
       this.showToast("info", this.t("toast.newSession"));
     } catch (err) {
@@ -3093,6 +3183,10 @@ export class AgyOmpApp {
   }
 
   private async resumeSession(sessionId: string): Promise<void> {
+    if (this.busy) {
+      this.showToast("warning", this.t("turn.sessionBusy"));
+      return;
+    }
     const prevModelId = this.getCurrentModelId();
     const prevEffortOpt = this.getEffortConfigOption();
     const prevEffort =
@@ -3110,8 +3204,7 @@ export class AgyOmpApp {
     this.toolsByCallId.clear();
     this.stopSubagents();
     this.pendingSteps.clear();
-    this.compactionSummaryNoticeId = null;
-    this.lastAssistantText = "";
+    this.compactionSummaries.clear();
     this.tsp?.resetSettledState?.();
     this.syncFocus();
     this.scheduleRender();
@@ -3129,8 +3222,6 @@ export class AgyOmpApp {
       if (targetMode) {
         await this.selectMode(targetMode, false).catch(() => {});
       }
-      this.finishOpenThoughts();
-      this.finishOpenText();
       this.showToast("info", this.t("toast.sessionResumed"), sessionId);
     } catch (err) {
       this.stopSubagents();
@@ -5313,6 +5404,10 @@ export class AgyOmpApp {
     }
 
     // 5. Global Tern ACP shortcuts
+    if (key.name === "f5" && this.busy && !key.alt && !key.ctrl && !key.meta && !key.shift) {
+      this.restartRequest();
+      return;
+    }
     if (key.name === "escape") {
       if (this.busy) {
         this.cancelTurn();
@@ -6438,6 +6533,28 @@ export class AgyOmpApp {
 
     // 6. Generic button / chip / message actions
     if (ev.ev === "action") {
+      if (ev.act === "restart-request") {
+        this.restartRequest();
+        return;
+      }
+      if (ev.act === "copy-request" && this.request) {
+        this.tsp.copyToClipboard(requestReport(this.request, Date.now(), this.getLocale(), this.settings.showUsage));
+        this.showToast("success", this.t("toast.copiedMessage"));
+        return;
+      }
+      if (ev.act?.startsWith("retry-turn=")) {
+        this.retryPrompt(ev.act.slice("retry-turn=".length));
+        return;
+      }
+      if (ev.act?.startsWith("copy-error=")) {
+        const id = ev.act.slice("copy-error=".length);
+        const item = this.items.find(it => (it.kind === "turn" || it.kind === "reply") && it.turn?.promptId === id);
+        if ((item?.kind === "turn" || item?.kind === "reply") && item.turn) {
+          this.tsp.copyToClipboard(item.turn.error ?? this.t(`turn.${item.turn.reason}`));
+          this.showToast("success", this.t("toast.copiedMessage"));
+        }
+        return;
+      }
       if (
         ev.act === "remove" &&
         typeof ev.id === "string" &&
@@ -6566,12 +6683,11 @@ export class AgyOmpApp {
           const m = /^main\.([^.]+)\.tools\.(?:copy|edit)$/.exec(ev.id);
           if (m?.[1]) return m[1];
         }
-        if (typeof ev.value === "string") return ev.value;
         if (typeof ev.act === "string") {
           const eq = ev.act.indexOf("=");
           if (eq !== -1) return ev.act.slice(eq + 1);
         }
-        return undefined;
+        return typeof ev.value === "string" ? ev.value : undefined;
       };
 
       if (
@@ -6582,7 +6698,7 @@ export class AgyOmpApp {
         const callId = ev.id.slice("main.tool:".length);
         const tool = this.toolsByCallId.get(callId);
         if (tool) {
-          const copied = extractToolCopyText(tool);
+          const copied = extractToolCopyText(tool, this.getLocale());
           if (copied) {
             this.tsp.copyToClipboard(copied);
             this.showToast("success", this.t("toast.copiedTool"));
@@ -6591,6 +6707,10 @@ export class AgyOmpApp {
         return;
       }
 
+      if (ev.act?.startsWith("copy-answer=") || ev.act?.startsWith("copy-turn=")) {
+        this.copyReply(ev.act.slice(ev.act.indexOf("=") + 1), ev.act.startsWith("copy-turn="));
+        return;
+      }
       if (
         ev.act === "copy-message" ||
         (typeof ev.act === "string" && ev.act.startsWith("copy-message="))
@@ -6600,7 +6720,9 @@ export class AgyOmpApp {
           ? this.items.find((it) => it.id === msgId && it.kind === "prompt")
           : undefined;
         if (found && found.kind === "prompt") {
-          this.tsp.copyToClipboard(found.text);
+          const text = found.pastedTexts ? expandPasteTokens(found.text, found.pastedTexts) : found.text;
+          const attachments = found.images?.map((img) => img.path ?? img.name).join("\n");
+          this.tsp.copyToClipboard(attachments ? (text ? `${text}\n${attachments}` : attachments) : text);
           this.showToast("success", this.t("toast.copiedMessage"));
         }
         return;
@@ -6614,12 +6736,7 @@ export class AgyOmpApp {
           ? this.items.find((it) => it.id === msgId && it.kind === "prompt")
           : undefined;
         if (found && found.kind === "prompt") {
-          this.editor.setText(found.text, found.text.length);
-          if (found.images && found.images.length > 0) {
-            this.attachedImages.push(...found.images);
-          }
-          this.syncFocus();
-          this.scheduleRender();
+          this.prefillPrompt(found);
         }
         return;
       }
@@ -7818,6 +7935,8 @@ export class AgyOmpApp {
       const item = this.items[i]!;
       switch (item.kind) {
         case "prompt":
+        case "turn":
+        case "media":
         case "notice":
         case "agent-notice":
           settleIds.add(`main.${item.id}`);
@@ -7841,13 +7960,15 @@ export class AgyOmpApp {
           break;
         }
         case "plan":
-          if (item.status === "done") settleIds.add(`main.${item.id}`);
+          if (item.status !== "running") settleIds.add(`main.${item.id}`);
           break;
       }
     }
     // Tern settles main children, not individual calls inside an exploration group.
     for (const node of main.c ?? []) {
-      if (node.id.startsWith("main.activity:") && node.c?.every(child => settleIds.has(child.id))) {
+      if (node.id.startsWith("main.activity:") && node.c?.every(child =>
+        settleIds.has(child.id) || (child.id.endsWith(".reads") && child.c?.every(call => settleIds.has(call.id))),
+      )) {
         settleIds.add(node.id);
       }
     }
@@ -7985,11 +8106,16 @@ export class AgyOmpApp {
       locale,
       toast: this.toast,
       supportsJsonKind: this.tsp.hasKind("json"),
+      supportsImageKind: this.tsp.hasKind("image"),
+      supportsMdKind: this.tsp.hasKind("md"),
+      supportsSectionKind: this.tsp.hasKind("section"),
       supportsAgentKind: this.tsp.hasKind("agent"),
       autoGraph: process.env.AGY_OMP_AUTO_GRAPH !== "0",
       supportsWebKind: this.tspHelloReceived && this.tsp.hasKind("web") && process.env.AGY_OMP_WEB !== "0",
       supportsStatsKind: this.tsp.hasKind("stats"),
       supportsTreeKind: this.tsp.hasKind("tree"),
+      supportsButtonKind,
+      request: this.pendingPermission || this.turnCancelled ? undefined : this.request,
       now,
     });
 
@@ -8003,7 +8129,7 @@ export class AgyOmpApp {
       busy: this.busy,
       connecting: this.connecting,
       workingLabel: this.getWorkingLabel(),
-      turnStartedAt: this.turnStartedAt,
+      turnStartedAt: this.request?.startedAt ?? null,
       queuedPrompts: this.queuedPrompts.map((q) => {
         const imgNote = q.images?.length
           ? q.images.length === 1
@@ -8043,7 +8169,8 @@ export class AgyOmpApp {
           }
         : null,
       planEntries: this.latestPlanEntries,
-      subagents: this.subagents?.running,
+      subagents: this.subagents?.all,
+      supportsAgentHistory: this.tsp.hasKind("section") && this.tsp.hasKind("scroll"),
       settings: this.settings,
       locale,
       now,
@@ -8290,9 +8417,15 @@ function classifyFileScope(fileName: string): "code" | "docs" | "images" {
   return "code";
 }
 
-function extractToolCopyText(tool: ToolBlock): string {
+function extractToolCopyText(tool: ToolBlock, locale: Locale): string {
   const chunks: string[] = [];
+  let index = 0;
+  let mediaIndex = 0;
   for (const part of tool.content) {
+    while (tool.media?.[mediaIndex]?.after === index) {
+      chunks.push(mediaText(tool.media[mediaIndex++]!, locale));
+    }
+    index++;
     if (part.type === "diff") {
       const hunks = buildDiffHunks(part.oldText, part.newText).hunks;
       if (hunks.length > 0) {
@@ -8307,6 +8440,9 @@ function extractToolCopyText(tool: ToolBlock): string {
     } else if (part.type === "content" && part.content.type === "text" && part.content.text) {
       chunks.push(part.content.text);
     }
+  }
+  while (tool.media && mediaIndex < tool.media.length) {
+    chunks.push(mediaText(tool.media[mediaIndex++]!, locale));
   }
   if (chunks.length === 0 && tool.rawOutput !== undefined && tool.rawOutput !== null) {
     chunks.push(

@@ -161,6 +161,7 @@ export interface ComposerContext {
   secretPaste?: SecretPastePromptData | null;
   planEntries?: AcpPlanEntry[];
   subagents?: readonly SubagentView[];
+  supportsAgentHistory?: boolean;
   settings: UiSettings;
   locale?: Locale;
   now: number;
@@ -374,7 +375,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
   }
 
   if (ctx.subagents?.length) {
-    dockChildren.push(buildSubagentHud(ctx.subagents, locale));
+    dockChildren.push(buildSubagentHud(ctx.subagents, locale, ctx.now, ctx.supportsAgentHistory !== false));
   }
 
   // 2b. Todo HUD pill (`dock.todo` -> `checklist` in `hud` mode)
@@ -905,46 +906,76 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
   };
 }
 
-function buildSubagentHud(agents: readonly SubagentView[], locale: Locale): TspNode {
-  const visible = Math.min(3, agents.length);
-  const rows: TspNode[] = [
-    {
-      id: "dock.subagents.head",
-      k: "text",
-      p: {
-        key: "head",
-        spans: [
-          { s: "accent", t: t(locale, "subagent.hud", { count: agents.length }) },
-          ...(agents.length > visible
-            ? [{ s: "muted", t: t(locale, "subagent.more", { count: agents.length - visible }) }]
-            : []),
-        ],
-      },
-    },
-  ];
-  for (let i = 0; i < visible; i++) {
+function buildSubagentHud(agents: readonly SubagentView[], locale: Locale, now: number, expandable: boolean): TspNode {
+  const live: TspNode[] = [];
+  const history: TspNode[] = [];
+  let latest = "";
+  let runningCount = 0;
+  for (let i = agents.length - 1; i >= 0; i--) {
     const agent = agents[i]!;
-    const detail = agent.activities.at(-1) || agent.prompt?.slice(0, 160);
-    rows.push({
-      id: `dock.subagents.${i}`,
-      k: "text",
-      p: {
-        key: String(i),
-        wrap: "none",
-        truncate: "end",
-        spans: [
-          { s: "accent", t: agent.role },
-          ...(agent.model ? [{ s: "muted", t: ` · ${agent.model}` }] : []),
-          ...(detail ? [{ t: ` · ${detail.replace(/\s+/g, " ").trim()}` }] : []),
-        ],
-      },
+    const id = `dock.subagents.${agent.id}`;
+    const running = agent.state === "running";
+    const activity = agent.activities.at(-1);
+    if (running) {
+      runningCount++;
+      if (!latest) latest = activity ? `${agent.role}: ${activity}` : agent.role;
+    }
+    if (!expandable) continue;
+    const end = running ? now : agent.endedAt;
+    const info: string[] = [];
+    if (agent.model) info.push(agent.model);
+    if (end !== undefined && agent.startedAt !== undefined) {
+      info.push(formatDuration(Math.max(0, end - agent.startedAt)));
+    }
+    if (agent.inputTokens || agent.outputTokens) {
+      info.push(t(locale, "subagent.tokens", { input: agent.inputTokens, output: agent.outputTokens }));
+    }
+    const details: string[] = [];
+    // Keep full reports in the transcript; this view is a plain-text index.
+    if (agent.prompt) {
+      const brief = agent.prompt.slice(0, 240).replace(/\s+/g, " ");
+      details.push(`${t(locale, "subagent.assignment")}: ${brief}${agent.prompt.length > 240 ? "…" : ""}`);
+    }
+    if (agent.activities.length) {
+      details.push(t(locale, "subagent.calls", { count: agent.toolCount ?? agent.activities.length }));
+      details.push(agent.timeline ?? agent.activities.join("\n"));
+    }
+    if (agent.result) {
+      details.push(`${t(locale, "subagent.result")}: ${agent.result.slice(0, 480)}${agent.result.length > 480 ? "…" : ""}`);
+    }
+    const head = [
+      { s: running ? "accent" : "muted", t: `#${i + 1} ${agent.role} · ${t(locale, `subagent.${agent.state}`)}` },
+      ...(running && activity ? [{ t: ` · ${activity}` }] : []),
+      ...(info.length ? [{ s: "muted", t: ` · ${info.join(" · ")}` }] : []),
+    ];
+    (running ? live : history).push({
+      id,
+      k: "section",
+      p: { key: agent.id, head, collapsible: !!details.length, collapsed: !!details.length },
+      c: details.length ? [{
+        id: `${id}.details`, k: "text", p: { key: "details", wrap: "word", text: details.join("\n") },
+      }] : [],
     });
+  }
+  const head = [
+    { s: "accent", t: t(locale, "subagent.hud", { count: runningCount }) },
+    { s: "muted", t: ` · ${t(locale, "subagent.total", { count: agents.length })}` },
+    ...(latest ? [{ t: ` · ${latest}` }] : []),
+  ];
+  if (!expandable) {
+    return {
+      id: "dock.subagents", k: "text",
+      p: { key: "subagents", role: "omp.hud.subagents", chatPart: "hud", spans: head },
+    };
   }
   return {
     id: "dock.subagents",
-    k: "col",
-    p: { key: "subagents", role: "omp.hud.subagents", chatPart: "hud" },
-    c: rows,
+    k: "section",
+    p: { key: "subagents", role: "omp.hud.subagents", chatPart: "hud", head, collapsible: true, collapsed: true },
+    c: [{
+      id: "dock.subagents.list", k: "scroll", p: { key: "list", max: { h: "10lines" } },
+      c: live.concat(history),
+    }],
   };
 }
 
@@ -1532,6 +1563,14 @@ export function normalizeEffortLevel(raw: string): string {
 function capitalize(s: string): string {
   if (!s) return s;
   return s[0]!.toUpperCase() + s.slice(1);
+}
+
+export function formatDuration(ms: number): string {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
+  const secs = ms / 1000;
+  if (secs < 60) return `${secs.toFixed(1).replace(/\.0$/, "")}s`;
+  const rounded = Math.round(secs);
+  return `${Math.floor(rounded / 60)}m${rounded % 60}s`;
 }
 
 export function formatCompact(n: number): string {

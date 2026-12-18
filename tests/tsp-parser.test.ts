@@ -48,6 +48,12 @@ describe("PtyInputParser", () => {
     ]);
   });
 
+  test("recognizes F5 without typing the Kitty private code or repeating on release", () => {
+    const parser = new PtyInputParser();
+    const f5 = { type: "key", key: { name: "f5", ctrl: false, alt: false, shift: false, meta: false } } as const;
+    expect(parser.feed("\x1b[15~\x1b[15;1:3~\x1b[57368u\x1b[57368;1:3u")).toEqual([f5, f5]);
+  });
+
   test("decodes Kitty CSI u Shift+Enter and Ctrl+M", () => {
     const parser = new PtyInputParser();
     const items = parser.feed("\x1b[13;2u\x1b[109;5u");

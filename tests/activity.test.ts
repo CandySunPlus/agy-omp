@@ -67,6 +67,28 @@ describe("exploration activity", () => {
     expect(grown.node.c?.[0]?.p?.collapsed).toBe(false);
   });
 
+  test("groups selectors per file without discarding repeated calls or numbered excerpts", () => {
+    const read = (id: string, file: string, start: number) => call(id, {
+      name: "read_file", locations: [], rawInput: { Path: `/project/${file}` },
+      content: [{ type: "content", content: { type: "text",
+        text: `Showing lines ${start}-${start + 1} of 50\n${start}:   const n = 3;\n${start + 1}: return n;`,
+      } }],
+    });
+    const items = [read("a", "mod.ts", 10), read("b", "mod.ts", 10)];
+    const pair = buildActivity(items, 0, "en", render)!;
+    expect(pair.node.p).toMatchObject({ target: "mod.ts:10-11", href: "file:///project/mod.ts", meta: ["2 reads"] });
+    expect(pair.node.c?.map(n => n.id)).toEqual(["main.tool:a", "main.tool:b"]);
+    expect(pair.node.c?.[0]?.c?.[0]?.p).toMatchObject({ text: "  const n = 3;\nreturn n;", start: 10, lang: "typescript" });
+
+    items.push(read("c", "other.ts", 5), read("d", "mod.ts", 30));
+    const group = buildActivity(items, 0, "en", render)!;
+    expect(group.count).toBe(4);
+    expect(group.node.p?.meta).toEqual(["Files: 2"]);
+    expect(group.node.c?.[0]?.p?.target).toBe("mod.ts:10-11,30-31");
+    expect(group.node.c?.[0]?.c?.map(n => n.id)).toEqual(["main.tool:a", "main.tool:b", "main.tool:d"]);
+    expect(group.node.c?.[1]?.p?.target).toBe("other.ts:5-6");
+  });
+
   test("short runs stay separate and work never crosses a non-exploration step", () => {
     const boundaries: TranscriptItem[] = [
       call("x", { status: "in_progress" }),
@@ -74,6 +96,9 @@ describe("exploration activity", () => {
       call("x", { status: "failed" }),
       call("x", { status: "cancelled" }),
       call("x", { approved: "denied" }),
+      call("x", { approved: "once" }),
+      call("x", { kind: "search", name: "search_web" }),
+      call("x", { kind: "read", name: "mcp__docs__read" }),
       call("x", { pendingApproval: { title: "Allow?", options: [], selectedOptionId: "" } }),
       call("x", { rawOutput: { exit_code: 1 } }),
       call("x", { rawOutput: { isError: true } }),

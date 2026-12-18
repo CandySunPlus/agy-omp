@@ -32,7 +32,9 @@ class Transcript {
   endedAt?: number;
   inputTokens = 0;
   outputTokens = 0;
-  activities: string[] = [];
+  private toolCount = 0;
+  private activities: { label: string; at?: number }[] = [];
+  private timeline?: string;
   private decoder = new StringDecoder("utf8");
   private partial: string | null = "";
 
@@ -63,10 +65,15 @@ class Transcript {
       throw error;
     }
     if (typeof row?.type !== "string") return;
+    let at: number | undefined;
     if (typeof row.created_at === "string") {
       const time = Date.parse(row.created_at);
       if (Number.isFinite(time)) {
-        this.startedAt = Math.min(this.startedAt ?? time, time);
+        at = time;
+        if (this.startedAt === undefined || time < this.startedAt) {
+          this.startedAt = time;
+          this.timeline = undefined;
+        }
         this.endedAt = Math.max(this.endedAt ?? time, time);
       }
     }
@@ -83,16 +90,28 @@ class Transcript {
       const file = toolFilename(call.args?.Path);
       const label = file ? `${call.name} ${file}` : call.name;
       if (this.activities.length === MAX_ACTIVITIES) this.activities.shift();
-      this.activities.push(redactSecretsInText(label, detectSecretsInText(label)).slice(0, 120));
+      this.activities.push({ label: redactSecretsInText(label, detectSecretsInText(label)).slice(0, 120), at });
+      this.toolCount++;
+      this.timeline = undefined;
     }
   }
 
   publish(view: SubagentView): boolean {
-    const toolsChanged = view.activities.length !== this.activities.length ||
-      this.activities.some((activity, index) => activity !== view.activities[index]);
+    if (view.state === "stopped" || view.state === "failed") return false;
+    const start = this.startedAt;
+    if (!this.timeline && this.activities.length) {
+      this.timeline = this.activities.map(({ label, at }) =>
+        start !== undefined && at !== undefined ? `+${Math.floor((at - start) / 1000)}s  ${label}` : label,
+      ).join("\n");
+    }
+    const toolsChanged = view.timeline !== this.timeline || (view.toolCount ?? 0) !== this.toolCount;
     if (!toolsChanged && view.inputTokens === this.inputTokens && view.outputTokens === this.outputTokens &&
         view.model === this.model && view.startedAt === this.startedAt && view.endedAt === this.endedAt) return false;
-    if (toolsChanged) view.activities = this.activities.slice();
+    if (toolsChanged) {
+      view.activities = this.activities.map(activity => activity.label);
+      view.timeline = this.timeline;
+      view.toolCount = this.toolCount;
+    }
     view.inputTokens = this.inputTokens;
     view.outputTokens = this.outputTokens;
     view.model = this.model;

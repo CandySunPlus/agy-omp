@@ -143,13 +143,17 @@ You can bind any preferred shortcuts to these commands in **Settings › Keyboar
 
 On agents supporting system prompt append, new sessions in both clients ask for brief progress at milestones and rich Markdown when useful. Updates are model-generated, not periodic timers. Set `AGY_OMP_GUIDANCE=0` before starting a new session to opt out. Resuming a session keeps its existing instructions.
 
-In `agy-omp`, Tern folds thoughts with tool work, leaving progress messages visible. Three or more consecutive successful reads or searches share an expandable summary.
+In `agy-omp`, Tern folds thoughts with tool work, leaving progress messages visible. Three or more consecutive successful reads or searches share an expandable summary. Repeated reads of one file group by line range. Expand tools to inspect search hits, command output and exit codes, web sources or MCP arguments and results.
 
 - Completed numeric tables use [OMP's local chart planner](https://github.com/can1357/oh-my-pi/tree/e685ac70ca400aa0817e881a554ef27554fb690b/packages/coding-agent/src/auto-graph). It draws a theme-aware SVG when a chart adds information, including for multi-column tables. Small or uniform comparisons may stay tables. No extra model request is made. Set `AGY_OMP_AUTO_GRAPH=0` to disable automatic charts.
 - Replies support Mermaid, static SVG, images, callouts, tabs, columns, stats, steps, cards and directory trees. Put an `<iframe src="demo.html" title="Preview"></iframe>` on its own line to preview a workspace HTML page or an HTTP(S) URL. **Tern may load a page when it becomes visible.** Set `AGY_OMP_WEB=0` to show links instead.
 - The transparent proxy passes Markdown through; its host controls rendering. The standalone renderer does not change saved messages.
 
-When agy delegates work, `agy-omp` shows running agents above the composer. Expand a task card (`Ctrl+O` for all) for the assignment, recent tool activity, model, token counts and replies. This also works on resume. Details come from read-only local agy records for the current session; without them the card shows the delegation only. A returned message is not proof that the task succeeded.
+After 20 seconds without progress, a waiting line shows whether a tool is still running. At 30 seconds it highlights the silence. Expand for diagnostics or press `F5` to stop and revise. Retry restores the prompt for review; it does **not** rewind changes or resend automatically. Expand a turn's footer for timing, tool results and token counts when supplied by agy. Replayed history may lack usage data.
+
+Hover or long-press a message to copy, edit or retry. Copy an individual response or include progress from the same turn. `/copy` takes the latest answer. Image reads can open a gallery outside folded activity, and compaction summaries expand separately.
+
+When agy delegates work, expand the agent list above the composer for running and past tasks. Expand a task card (`Ctrl+O` for all) for the assignment, tool timeline, model, token counts and replies. This also works on resume. Details come from read-only local agy records for the current session; without them the card shows the delegation only. A returned message is not proof that the task succeeded.
 
 ## Slash Commands & Shortcuts (`agy-omp`)
 

@@ -309,6 +309,7 @@ function decodeCsiKey(params: string, finalByte: string): KeyEvent | null {
 
     const mods = decodeModifiers(modVal);
 
+    if (cp === 57368) return { name: "f5", ...mods };
     if (cp === 13) return { name: "enter", ...mods };
     if (cp === 9) return { name: "tab", ...mods };
     if (cp === 27) return { name: "escape", ...mods };
@@ -359,6 +360,7 @@ function decodeCsiKey(params: string, finalByte: string): KeyEvent | null {
       if (p1 === 4 || p1 === 8) return { name: "end", ...mods };
       if (p1 === 5) return { name: "pageup", ...mods };
       if (p1 === 6) return { name: "pagedown", ...mods };
+      if (p1 === 15 && parts[1]?.split(":")[1] !== "3") return { name: "f5", ...mods };
       return null;
     }
     default:

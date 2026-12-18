@@ -9,6 +9,7 @@ import type { AttachedImage } from "../src/editor/clipboard.ts";
 import type { EditorState } from "../src/editor/state.ts";
 import type { KeyEvent, TspEvent, TspNode } from "../src/tsp/types.ts";
 import type { ToastData, TranscriptItem, UiSettings } from "../src/ui/transcript.ts";
+import type { TurnTrace } from "../src/ui/turn.ts";
 
 interface DeferredPrompt {
   sessionId: string;
@@ -23,6 +24,7 @@ interface InternalApp {
   connecting: boolean;
   busy: boolean;
   workingLabel: string;
+  request?: TurnTrace;
   items: TranscriptItem[];
   queuedPrompts: Array<{ text: string; displayText?: string; images?: AttachedImage[] }>;
   attachedImages: AttachedImage[];
@@ -223,6 +225,149 @@ test("only new, capable ACP sessions receive guidance; user turns and replay sta
     if (original === undefined) delete process.env.AGY_OMP_GUIDANCE;
     else process.env.AGY_OMP_GUIDANCE = original;
   }
+});
+
+describe("turn feedback", () => {
+  async function start() {
+    const harness = createHarness({ showUsage: true });
+    harness.internal.editor.setText("private request");
+    harness.internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    return harness;
+  }
+
+  test("quiet diagnostics distinguish tools from initial wait, reset on data and never replay a command on F5", async () => {
+    const { internal, promptCalls, cancelledSessions } = await start();
+    const trace = internal.request!;
+    const line = () => internal.buildRegions().main.c?.find(n => n.p?.role === "omp.assistant.request");
+    expect(line()).toBeUndefined();
+    trace.lastAt = Date.now() - 21_000;
+    expect(line()?.p?.collapsed).toBe(true);
+    expect(JSON.stringify(line())).toContain("Waiting for the first response");
+    internal.handleSessionUpdate("sess-1", {
+      sessionUpdate: "tool_call", name: "run_command", toolCallId: "shell",
+      rawInput: { CommandLine: "private command" }, status: "in_progress",
+    });
+    expect(line()).toBeUndefined();
+    trace.lastAt = Date.now() - 31_000;
+    internal.handleSessionUpdate("old", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late" } });
+    internal.handleSessionUpdate("sess-1", { sessionUpdate: "usage_update", used: 20, size: 100 });
+    expect(line()?.p?.collapsed).toBe(false);
+    expect(JSON.stringify(line())).toContain("Tool still running: run_command");
+    let copied = "";
+    internal.tsp.copyToClipboard = text => { copied = text; };
+    internal.handleTspEvent({ ev: "action", act: "copy-request" });
+    expect(copied).toContain("tool_call");
+    expect(copied).not.toContain("private");
+    internal.handleKey(keyEvt("f5"));
+    expect(cancelledSessions).toEqual(["sess-1"]);
+    expect(internal.editor.text).toBe("private request");
+    expect(line()).toBeUndefined();
+    promptCalls[0]!.resolve({ stopReason: "cancelled" });
+    await flushMicrotasks();
+    expect(promptCalls).toHaveLength(1);
+    expect(internal.items.at(-1)).toMatchObject({ kind: "turn", turn: { reason: "cancelled", stopped: 1 } });
+  });
+
+  test("tool totals, incomplete steps and agy usage snapshots survive a slow turn without double counting", async () => {
+    const { internal, promptCalls } = await start();
+    const send = (u: AcpSessionUpdate) => internal.handleSessionUpdate("sess-1", u);
+    const usage = { inputTokens: 28872, outputTokens: 2324, cachedReadTokens: 8734, cachedWriteTokens: 0, thoughtTokens: 1994, totalTokens: 39930 };
+    internal.request!.lastAt = Date.now() - 61_000;
+    send({ sessionUpdate: "plan", entries: [{ content: "Unfinished", priority: "medium", status: "in_progress" }] });
+    send({ sessionUpdate: "tool_call", toolCallId: "a", kind: "edit", status: "completed",
+      content: [{ type: "diff", path: "x", oldText: "before", newText: "after" }] });
+    send({ sessionUpdate: "tool_call", toolCallId: "b", status: "completed", rawOutput: { exit_code: 1 } });
+    send({ sessionUpdate: "usage_update", used: 123, size: 500, _meta: { antigravity: { turnUsage: usage } } });
+    send({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Result" } });
+    promptCalls[0]!.resolve({ stopReason: "end_turn", usage });
+    await flushMicrotasks();
+    expect(internal.items.at(-1)).toMatchObject({ kind: "reply", live: false, turn: {
+      reason: "end_turn", usage, contextPct: 25, done: 1, failed: 1, files: 1, added: 1, removed: 1,
+    } });
+    const main = internal.buildRegions().main;
+    expect(main.c?.find(n => n.p?.role === "omp.tool.todo")?.p).toMatchObject({ status: "cancelled", target: "0/1 · Unfinished" });
+    const footer = main.c?.at(-1)?.c?.find(n => n.p?.role === "omp.turn.usage");
+    expect(footer?.p?.head).toContain("Longest silence");
+    expect(JSON.stringify(footer)).toContain("39930 tok");
+    internal.settings.showUsage = false;
+    expect(JSON.stringify(internal.buildRegions().main)).not.toContain("39930 tok");
+  });
+
+  for (const [stopReason, label] of [
+    ["refusal", "Agent declined"], ["max_tokens", "Output limit"], ["max_turn_requests", "Request limit"],
+  ] as const) {
+    test(`${stopReason} is actionable even without assistant text`, async () => {
+      const { internal, promptCalls } = await start();
+      promptCalls[0]!.resolve({ stopReason });
+      await flushMicrotasks();
+      const main = JSON.stringify(internal.buildRegions().main);
+      expect(main).toContain(label);
+      expect(main).toContain("open-model");
+      expect(main).toContain(`retry-turn=${internal.items[0]!.id}`);
+    });
+  }
+
+  test("errors preserve partial replies; retry respects drafts and requires review", async () => {
+    const { internal, promptCalls } = await start();
+    internal.handleSessionUpdate("sess-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial" } });
+    promptCalls[0]!.reject(new Error("quota exceeded"));
+    await flushMicrotasks();
+    expect(internal.items.at(-1)).toMatchObject({ kind: "reply", text: "partial", interrupted: true, live: false });
+    const id = internal.items[0]!.id;
+    let copied = "";
+    internal.tsp.copyToClipboard = text => { copied = text; };
+    internal.handleTspEvent({ ev: "action", act: `copy-error=${id}` });
+    expect(copied).toBe("quota exceeded");
+    internal.editor.setText("draft");
+    internal.handleTspEvent({ ev: "action", act: `retry-turn=${id}` });
+    expect(internal.editor.text).toBe("draft");
+    internal.editor.clear();
+    internal.handleTspEvent({ ev: "action", act: `retry-turn=${id}` });
+    expect(internal.editor.text).toBe("private request");
+    expect(promptCalls).toHaveLength(1);
+  });
+
+  test("an older cancelled request cannot overwrite the steering result or leak it into replay", async () => {
+    const { internal, promptCalls } = await start();
+    internal.settings.queuedMessages = "send-immediately";
+    internal.editor.setText("steer");
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    await internal.resumeSession("other");
+    expect(internal.sessionId).toBe("sess-1");
+    internal.handleSessionUpdate("sess-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+    promptCalls[1]!.resolve({ stopReason: "end_turn", usage: { outputTokens: 54 } });
+    await flushMicrotasks();
+    promptCalls[0]!.resolve({ stopReason: "cancelled", usage: { outputTokens: 7 } });
+    await flushMicrotasks();
+    expect(internal.items.at(-1)).toMatchObject({ kind: "reply", turn: {
+      reason: "end_turn", promptId: internal.items[1]!.id, usage: { outputTokens: 54 },
+    } });
+    internal.acp.loadSession = async sid => {
+      internal.handleSessionUpdate(sid, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "old" } });
+      internal.handleSessionUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer" } });
+      return { sessionId: sid };
+    };
+    await internal.resumeSession("other");
+    expect(internal.items.at(-1)).toMatchObject({ kind: "reply", live: false, text: "answer" });
+    expect(JSON.stringify(internal.buildRegions().main)).not.toContain("omp.turn.usage");
+  });
+
+  test("a media event closes the streaming text without swallowing the final answer", async () => {
+    const { internal, promptCalls } = await start();
+    const send = (content: AcpContentBlock) => internal.handleSessionUpdate("sess-1", { sessionUpdate: "agent_message_chunk", content });
+    send({ type: "text", text: "before" });
+    send({ type: "image", mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" });
+    send({ type: "text", text: "after" });
+    promptCalls[0]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+    expect(internal.items.slice(1)).toMatchObject([
+      { kind: "reply", live: false, text: "before" },
+      { kind: "media", data: { blob: "blob-1" } },
+      { kind: "reply", live: false, text: "after", turn: { reason: "end_turn" } },
+    ]);
+  });
 });
 
 describe("agy task progress", () => {

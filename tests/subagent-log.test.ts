@@ -55,6 +55,11 @@ describe("SubagentLog", () => {
     expect(view).toEqual({
       ...original, model: planner.model, inputTokens: 4721, outputTokens: 482,
       startedAt: Date.parse("2026-12-18T14:00:45Z"), endedAt: Date.parse("2026-12-18T14:00:58Z"),
+      toolCount: 8,
+      timeline: [
+        "+6s  read_file index.ts", "+9s  send_message", "+9s  run_command", "+9s  read_file file.ts",
+        "+9s  read_file A1.txt", "+9s  read_file test.ts", "+9s  read_file", "+9s  read_file token=[REDACTED:credential]",
+      ].join("\n"),
       activities: [
         "read_file index.ts", "send_message", "run_command", "read_file file.ts",
         "read_file A1.txt", "read_file test.ts", "read_file",
@@ -101,6 +106,8 @@ describe("SubagentLog", () => {
     expect(await log.refresh(view)).toBe(true);
     expect(view.outputTokens).toBe(0);
     expect(view.activities).toEqual([]);
+    expect(view.timeline).toBeUndefined();
+    expect(view.toolCount).toBe(0);
     expect(view.model).toBeUndefined();
     expect(view.startedAt).toBeUndefined();
     expect(view.endedAt).toBeUndefined();
@@ -123,6 +130,9 @@ describe("SubagentLog", () => {
     expect(await log.refresh(view)).toBe(true);
     expect(view.activities.length).toBeLessThan(100);
     expect(view.activities.at(-1)).toBe("read_file 99.ts");
+    expect(view.toolCount).toBe(100);
+    expect(view.timeline).not.toContain("read_file 0.ts");
+    expect(view.timeline).toContain("+0s  read_file 99.ts");
     expect(view.inputTokens).toBe(255200);
     expect(view.outputTokens).toBe(7800);
   });
