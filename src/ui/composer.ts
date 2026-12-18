@@ -832,50 +832,26 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       },
     });
   } else {
-    const isBusySteer = ctx.busy && queuedMode === "send-immediately";
-    const sendLabel = ctx.busy
-      ? isBusySteer
-        ? t(locale, "composer.delivery.steer")
-        : t(locale, "composer.delivery.queue")
-      : t(locale, "common.send");
+    const isSteerDefault = queuedMode === "send-immediately";
+    const isBusySteer = ctx.busy && isSteerDefault;
     const sendTitle = ctx.busy
-      ? isBusySteer
+      ? isSteerDefault
         ? t(locale, "composer.send.steerTitle")
         : t(locale, "composer.send.queueTitle")
-      : t(locale, "composer.sendTitle");
+      : isSteerDefault
+        ? t(locale, "composer.send.idleSteerTitle")
+        : t(locale, "composer.send.idleQueueTitle");
     barChildren.push({
       id: "dock.composer.bar.send",
-      k: "row",
+      k: "kbd",
       p: {
-        align: "center",
-        gap: "xs",
+        keys: ["enter"],
         key: "send",
         role: "omp.composer.send",
         ...(isBusySteer ? { tone: "accent" } : {}),
         title: sendTitle,
         actions: { click: "submit-draft" },
       },
-      c: [
-        {
-          id: "dock.composer.bar.send.label",
-          k: "text",
-          p: {
-            text: sendLabel,
-            key: "label",
-            wrap: "none",
-            tone: isBusySteer ? "accent" : "muted",
-          },
-        },
-        {
-          id: "dock.composer.bar.send.key",
-          k: "kbd",
-          p: {
-            keys: ["enter"],
-            key: "key",
-            ...(isBusySteer ? { tone: "accent" } : {}),
-          },
-        },
-      ],
     });
   }
 
