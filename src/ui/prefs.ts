@@ -571,6 +571,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
   const langPref = normalizeLanguagePreference(ctx.settings.language);
   const showTodoHud = ctx.settings.showTodoHud !== false;
   const useToasts = ctx.settings.useToasts !== false;
+  const startupSplash = ctx.settings.startupSplash !== false;
   const previewLines = Math.max(3, Math.min(30, ctx.settings.toolPreviewLines || DEFAULT_TOOL_PREVIEW_LINES));
 
   sections.push({
@@ -668,6 +669,17 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
         control: {
           k: "switch",
           on: useToasts,
+        },
+      },
+      {
+        id: "ui:startupSplash",
+        label: t(locale, "prefs.row.startupSplash.label"),
+        hint: t(locale, "prefs.row.startupSplash.hint"),
+        changed: !startupSplash,
+        defaultLabel: t(locale, "common.on"),
+        control: {
+          k: "switch",
+          on: startupSplash,
         },
       },
     ],

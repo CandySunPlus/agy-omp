@@ -125,6 +125,20 @@ import {
   type PrefsState,
 } from "./ui/prefs.ts";
 import {
+  AGY_SPLASH_SURFACE_CSS,
+  ANTIGRAVITY_SPLASH_LOGO_SVG,
+  buildSplashRegions,
+  isSplashSkipKey,
+  shouldShowStartupSplash,
+  SPLASH_EXIT_MS,
+  SPLASH_MIN_MS,
+  SPLASH_READY_HOLD_MS,
+  SPLASH_STYLESHEET_NAME,
+  SPLASH_SURFACE_ID,
+  SPLASH_SURFACE_ROLE,
+  type StartupSplashStage,
+} from "./ui/splash.ts";
+import {
   ANTIGRAVITY_LOGO_SVG,
   buildMainRegion,
   guessLangFromPath,
@@ -148,6 +162,7 @@ export interface AppLaunchOptions {
   initialLanguage?: LanguagePreference;
   sandbox?: boolean;
   skipPermissions?: boolean;
+  splash?: boolean;
   agent?: string;
   addDirs?: string[];
   agyBinary?: string;
@@ -328,6 +343,7 @@ const DEFAULT_SETTINGS: UiSettings = {
   permissionStyle: "inline",
   showTodoHud: true,
   useToasts: true,
+  startupSplash: true,
   compactThinkingLevel: false,
   secretPasteGuard: true,
   attachmentStyle: "tile",
@@ -336,6 +352,12 @@ const DEFAULT_SETTINGS: UiSettings = {
 };
 
 const AGY_OMP_SURFACE_CSS = `
+.sf-card[data-role='omp.welcome'] {
+  animation: agy-welcome-in 0.36s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.sf-card[data-role='omp.welcome'] [data-role='omp.welcome.logo'] {
+  filter: drop-shadow(0 0 10px rgb(96 165 250 / 22%));
+}
 .sf-card[data-role='omp.welcome'] [data-role='omp.welcome.wordmark'] {
   letter-spacing: -0.02em;
 }
@@ -344,6 +366,21 @@ const AGY_OMP_SURFACE_CSS = `
 }
 .sf-overlay[data-role='omp.overlay.context'] .sf-stats {
   margin-bottom: 4px;
+}
+@keyframes agy-welcome-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sf-card[data-role='omp.welcome'] {
+    animation: none !important;
+  }
 }
 `.trim();
 
@@ -366,6 +403,15 @@ export class AgyOmpApp {
   private agentVersion = "";
   private updateInProgress = false;
   private logoBlobId: string | null = null;
+  private splashLogoBlobId: string | null = null;
+  private tspHelloReceived = false;
+  private splashActive = false;
+  private splashExiting = false;
+  private splashStartedAt = 0;
+  private splashStage: StartupSplashStage = "starting";
+  private splashReadyTimer: ReturnType<typeof setTimeout> | null = null;
+  private splashExitTimer: ReturnType<typeof setTimeout> | null = null;
+  private splashDoneResolvers: Array<() => void> = [];
   private connecting = true;
   private connectionError: string | null = null;
   private configOptions: AcpConfigOption[] = [];
@@ -469,7 +515,19 @@ export class AgyOmpApp {
         onPaste: (text) => this.handlePaste(text),
         onEvent: (ev) => this.handleTspEvent(ev),
         onHello: () => {
+          this.tspHelloReceived = true;
           this.commands.setLocale(this.getLocale());
+          if (this.splashActive) {
+            if (this.tsp.isReduceMotion()) {
+              this.dismissSplash(true);
+              return;
+            }
+            if (this.tsp.hasFeature("styles")) {
+              this.tsp.sendStylesheet(SPLASH_STYLESHEET_NAME, AGY_SPLASH_SURFACE_CSS);
+            }
+            this.scheduleRender();
+            return;
+          }
           if (this.tsp.hasFeature("styles")) {
             this.tsp.sendStylesheet("agy-omp", AGY_OMP_SURFACE_CSS);
           }
@@ -502,7 +560,11 @@ export class AgyOmpApp {
           });
           this.addNotice("error", this.t("notice.disconnected.title"), this.connectionError);
           this.emitProgramStatus("done");
-          this.scheduleRender();
+          if (this.splashActive) {
+            this.dismissSplash(true);
+          } else {
+            this.scheduleRender();
+          }
         }
       },
     });
@@ -543,17 +605,34 @@ export class AgyOmpApp {
       pruneStalePaneRecoveryStates(undefined, undefined, this.paneStateDir);
     }
 
-    // 1. Open OMP-role TSP surface (`acp`), upload Antigravity SVG logo blob, render frame 1, focus composer
-    this.tsp.start({
-      id: "acp",
-      mode: "inline",
-      title: "Antigravity",
-      role: "omp.session",
-    });
-    this.logoBlobId = this.tsp.sendBlob("image/svg+xml", loadAntigravityLogo());
-    this.tsp.sendStylesheet("agy-omp", AGY_OMP_SURFACE_CSS);
-    this.tsp.render(this.buildRegions());
-    this.tsp.focus(DRAFT_EDITOR_ID);
+    // 1. Open animated startup splash (or direct inline OMP-role TSP surface)
+    if (this.shouldStartWithSplash()) {
+      this.splashActive = true;
+      this.splashExiting = false;
+      this.splashStartedAt = Date.now();
+      this.splashStage = "starting";
+      this.tsp.start({
+        id: SPLASH_SURFACE_ID,
+        mode: "screen",
+        title: "Antigravity",
+        role: SPLASH_SURFACE_ROLE,
+      });
+      this.logoBlobId = this.tsp.sendBlob("image/svg+xml", loadAntigravityLogo());
+      this.splashLogoBlobId = this.tsp.sendBlob("image/svg+xml", loadAntigravitySplashLogo());
+      this.tsp.sendStylesheet(SPLASH_STYLESHEET_NAME, AGY_SPLASH_SURFACE_CSS);
+      this.tsp.render(this.buildSplashSurfaceRegions());
+    } else {
+      this.tsp.start({
+        id: "acp",
+        mode: "inline",
+        title: "Antigravity",
+        role: "omp.session",
+      });
+      this.logoBlobId = this.tsp.sendBlob("image/svg+xml", loadAntigravityLogo());
+      this.tsp.sendStylesheet("agy-omp", AGY_OMP_SURFACE_CSS);
+      this.tsp.render(this.buildRegions());
+      this.tsp.focus(DRAFT_EDITOR_ID);
+    }
 
     // 2. Scan workspace files & local/OMP skills in background
     scanWorkspaceFiles(this.opts.cwd)
@@ -572,18 +651,22 @@ export class AgyOmpApp {
     // 3. Connect to `agy acp --process-per-session`
     try {
       const init = await this.acp.start();
+      if (this.disposed) return;
       if (init.agentInfo?.title || init.agentInfo?.name) {
         this.agentName = init.agentInfo.title || init.agentInfo.name;
       }
       if (init.agentInfo?.version) {
         this.agentVersion = init.agentInfo.version;
       }
+      this.setSplashStage("authenticating");
 
       const authRes = await this.acp.authenticate();
+      if (this.disposed) return;
       const tierName = authRes?._meta?.antigravity?.tier?.name;
       if (tierName && !this.agentName.includes(tierName)) {
         this.agentName = `Antigravity · ${tierName}`;
       }
+      this.setSplashStage("session");
 
       let sessionRes: AcpNewSessionResult;
       if (this.opts.resumeSessionId) {
@@ -600,11 +683,11 @@ export class AgyOmpApp {
         sessionRes = await this.acp.newSession(this.opts.cwd, this.opts.addDirs);
         this.sessionHasTurns = false;
       }
+      if (this.disposed) return;
 
       this.applySessionState(sessionRes);
       this.syncPaneRecoveryState();
-      this.connecting = false;
-      this.connectionError = null;
+      this.setSplashStage("configuring");
 
       if (this.opts.initialModel) {
         await this.selectModel(this.opts.initialModel, false).catch(() => {});
@@ -618,29 +701,49 @@ export class AgyOmpApp {
       if (targetMode) {
         await this.selectMode(targetMode, false).catch(() => {});
       }
+      if (this.disposed) return;
 
+      this.connecting = false;
+      this.connectionError = null;
       this.emitProgramStatus("idle");
-      this.scheduleRender();
       this.startQuotaPolling();
       void this.refreshQuota(false, 0);
 
+      if (this.splashActive) {
+        this.completeSplashWhenReady();
+      } else {
+        this.scheduleRender();
+      }
+
       if (this.opts.initialPrompt) {
-        void this.submitPromptText(this.opts.initialPrompt);
+        await this.waitForSplashDone();
+        if (!this.disposed) {
+          void this.submitPromptText(this.opts.initialPrompt);
+        }
       }
     } catch (err) {
+      if (this.disposed) return;
       this.connecting = false;
       this.connectionError =
         err instanceof Error
           ? err.message
           : this.t("notice.connectFailed.fallback", { error: String(err) });
       this.addNotice("error", this.t("notice.connectFailed.title"), this.connectionError);
-      this.scheduleRender();
+      if (this.splashActive) {
+        this.dismissSplash(true);
+      } else {
+        this.scheduleRender();
+      }
     }
   }
 
   shutdown(keepTranscript = false, options: ShutdownOptions = {}): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.clearSplashTimers();
+    this.splashActive = false;
+    this.splashExiting = false;
+    this.resolveSplashWaiters();
     this.stopQuotaPolling();
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
@@ -711,6 +814,10 @@ export class AgyOmpApp {
   }
 
   private handleNoTsp(): void {
+    this.clearSplashTimers();
+    this.splashActive = false;
+    this.splashExiting = false;
+    this.resolveSplashWaiters();
     this.acp.stop();
     this.tsp.close(false);
     process.stderr.write(this.t("cli.noTsp"));
@@ -721,12 +828,130 @@ export class AgyOmpApp {
     return `${prefix}${(++this.idSeq).toString(36)}`;
   }
 
-  private syncFocus(): void {
-    const canFocusDraft =
+  private canFocusDraft(): boolean {
+    return (
       this.overlay.type === "none" &&
       !this.pendingSecretPaste &&
-      (!this.pendingPermission || this.settings.permissionStyle === "dock");
-    this.tsp.focus(canFocusDraft ? DRAFT_EDITOR_ID : null);
+      (!this.pendingPermission || this.settings.permissionStyle === "dock")
+    );
+  }
+
+  private shouldStartWithSplash(): boolean {
+    return shouldShowStartupSplash({
+      enabled: this.settings.startupSplash,
+      cliForce: this.opts.splash === true,
+      cliDisable: this.opts.splash === false,
+      reduceMotion: this.tsp.isReduceMotion(),
+    });
+  }
+
+  private setSplashStage(stage: StartupSplashStage): void {
+    if (!this.splashActive || this.splashExiting) return;
+    this.splashStage = stage;
+    this.scheduleRender();
+  }
+
+  private waitForSplashDone(): Promise<void> {
+    if (!this.splashActive) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      this.splashDoneResolvers.push(resolve);
+    });
+  }
+
+  private clearSplashTimers(): void {
+    if (this.splashReadyTimer) {
+      clearTimeout(this.splashReadyTimer);
+      this.splashReadyTimer = null;
+    }
+    if (this.splashExitTimer) {
+      clearTimeout(this.splashExitTimer);
+      this.splashExitTimer = null;
+    }
+  }
+
+  private resolveSplashWaiters(): void {
+    if (this.splashDoneResolvers.length === 0) return;
+    const waiters = this.splashDoneResolvers.splice(0);
+    for (const resolve of waiters) resolve();
+  }
+
+  private finishSplashNow(): void {
+    if (!this.splashActive || this.disposed) return;
+    this.clearSplashTimers();
+    this.splashActive = false;
+    this.splashExiting = false;
+    this.tsp.transitionToSurface(
+      {
+        id: "acp",
+        mode: "inline",
+        title: "Antigravity",
+        role: "omp.session",
+      },
+      {
+        stylesheet: { name: "agy-omp", css: AGY_OMP_SURFACE_CSS },
+        regions: this.buildRegions(),
+        extraOps: this.canFocusDraft() ? [["focus", DRAFT_EDITOR_ID]] : undefined,
+        settleIds: this.computeSettleableMainIds(),
+        keepPrevious: false,
+      },
+    );
+    this.resolveSplashWaiters();
+  }
+
+  private dismissSplash(immediate: boolean): void {
+    if (!this.splashActive || this.disposed) return;
+    const supportsCssExit =
+      this.tsp.hasKind("el") && (!this.tspHelloReceived || this.tsp.hasFeature("styles"));
+    if (immediate || this.tsp.isReduceMotion() || !supportsCssExit) {
+      this.finishSplashNow();
+      return;
+    }
+    if (this.splashExiting) return;
+    this.clearSplashTimers();
+    this.splashExiting = true;
+    this.scheduleRender();
+    this.splashExitTimer = setTimeout(() => {
+      this.splashExitTimer = null;
+      this.finishSplashNow();
+    }, SPLASH_EXIT_MS);
+  }
+
+  private completeSplashWhenReady(): void {
+    if (!this.splashActive || this.disposed) return;
+    this.clearSplashTimers();
+    this.splashStage = "ready";
+    this.scheduleRender();
+    const elapsed = Math.max(0, Date.now() - this.splashStartedAt);
+    const remaining = Math.max(0, SPLASH_MIN_MS - elapsed);
+    const holdMs = remaining > 0 ? remaining : SPLASH_READY_HOLD_MS;
+    this.splashReadyTimer = setTimeout(() => {
+      this.splashReadyTimer = null;
+      this.dismissSplash(false);
+    }, holdMs);
+  }
+
+  private buildSplashSurfaceRegions() {
+    return buildSplashRegions({
+      agentVersion: this.agentVersion,
+      appVersion: AGY_OMP_VERSION,
+      stage: this.splashStage,
+      resuming: Boolean(this.opts.resumeSessionId || this.opts.continueLatest),
+      modelLabel: this.connecting ? null : this.getModelLabel(),
+      logoBlobId: this.splashLogoBlobId ?? this.logoBlobId,
+      dark: this.tsp.isDark(),
+      exiting: this.splashExiting,
+      supportsEl: this.tsp.hasKind("el"),
+      supportsStyles: !this.tspHelloReceived || this.tsp.hasFeature("styles"),
+      supportsShimmer: this.tsp.hasKind("shimmer"),
+      supportsProgress: this.tsp.hasKind("progress"),
+      supportsSpinner: this.tsp.hasKind("spinner"),
+      locale: this.getLocale(),
+    });
+  }
+
+  private syncFocus(): void {
+    if (this.splashActive) return;
+    this.tsp.focus(this.canFocusDraft() ? DRAFT_EDITOR_ID : null);
   }
 
   private emitProgramStatus(state: "idle" | "working" | "done" | "blocked"): void {
@@ -3432,6 +3657,8 @@ export class AgyOmpApp {
       this.settings.showTodoHud = value === null ? true : Boolean(value);
     } else if (itemId === "ui:useToasts") {
       this.settings.useToasts = value === null ? true : Boolean(value);
+    } else if (itemId === "ui:startupSplash") {
+      this.settings.startupSplash = value === null ? true : Boolean(value);
     } else if (itemId === "ui:showUsage") {
       const wasShown = this.settings.showUsage;
       this.settings.showUsage = value === null ? true : Boolean(value);
@@ -3974,6 +4201,17 @@ export class AgyOmpApp {
   }
 
   private handleKey(key: KeyEvent): void {
+    if (this.splashActive) {
+      if (key.ctrl && (key.name === "c" || key.name === "d")) {
+        this.shutdown(false, { preservePaneState: false, printResumeHint: false, exitCode: 0 });
+        return;
+      }
+      if (isSplashSkipKey(key)) {
+        this.dismissSplash(true);
+      }
+      return;
+    }
+
     // Ctrl+C: cancel secret paste / permission / overlay / turn / clear draft / exit on double Ctrl+C
     if (key.ctrl && key.name === "c") {
       if (this.pendingSecretPaste) {
@@ -4943,6 +5181,26 @@ export class AgyOmpApp {
   }
 
   private handleTspEvent(ev: TspEvent): void {
+    if (this.splashActive) {
+      if (ev.ev === "action" && ev.act === "skip") {
+        this.dismissSplash(true);
+        return;
+      }
+      if (ev.ev === "motion" && ev.reduce === true) {
+        this.dismissSplash(true);
+        return;
+      }
+      if (ev.ev === "features" || ev.ev === "theme" || ev.ev === "motion") {
+        this.scheduleRender();
+        return;
+      }
+      if (ev.ev === "send" && typeof ev.text === "string") {
+        this.dismissSplash(true);
+      } else {
+        return;
+      }
+    }
+
     if (ev.ev === "features" || ev.ev === "theme" || ev.ev === "motion") {
       this.scheduleRender();
       return;
@@ -5720,6 +5978,10 @@ export class AgyOmpApp {
     queueMicrotask(() => {
       this.renderScheduled = false;
       if (this.disposed) return;
+      if (this.splashActive) {
+        this.tsp.render(this.buildSplashSurfaceRegions());
+        return;
+      }
       this.tsp.render(this.buildRegions(), undefined, this.computeSettleableMainIds());
     });
   }
@@ -6002,7 +6264,7 @@ function buildPermissionDataFromToolCall(
   };
 }
 
-function loadAntigravityLogo(): string {
+function loadCustomAntigravitySvg(): string | null {
   const iconPath = join(
     homedir(),
     "AppData",
@@ -6020,7 +6282,17 @@ function loadAntigravityLogo(): string {
   } catch {
     // use embedded SVG
   }
-  return ANTIGRAVITY_LOGO_SVG;
+  return null;
+}
+
+function loadAntigravityLogo(): string {
+  return loadCustomAntigravitySvg() ?? ANTIGRAVITY_LOGO_SVG;
+}
+
+function loadAntigravitySplashLogo(): string {
+  const custom = loadCustomAntigravitySvg();
+  if (custom && !custom.includes("currentColor")) return custom;
+  return ANTIGRAVITY_SPLASH_LOGO_SVG;
 }
 
 function extractBlockText(block: AcpContentBlock): string {

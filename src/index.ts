@@ -47,6 +47,10 @@ function parseArgs(argv: string[]): { opts: AppLaunchOptions; showHelp: boolean;
       opts.sandbox = true;
     } else if (a === "--dangerously-skip-permissions") {
       opts.skipPermissions = true;
+    } else if (a === "--no-splash") {
+      opts.splash = false;
+    } else if (a === "--splash") {
+      opts.splash = true;
     } else if (a === "--agy-bin" && i + 1 < argv.length) {
       opts.agyBinary = argv[++i];
     } else if (!a.startsWith("-")) {
@@ -79,6 +83,7 @@ function printHelp(locale: Locale): void {
       `  --agent <name>                  ${t(locale, "cli.help.agent")}`,
       `  --sandbox                       ${t(locale, "cli.help.sandbox")}`,
       `  --dangerously-skip-permissions  ${t(locale, "cli.help.skipPerms")}`,
+      `  --no-splash                     ${t(locale, "cli.help.noSplash")}`,
       `  -v, --version                   ${t(locale, "cli.help.version")}`,
       `  -h, --help                      ${t(locale, "cli.help.help")}`,
       "",

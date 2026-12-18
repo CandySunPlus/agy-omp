@@ -235,6 +235,9 @@ export const en = {
   "prefs.row.showTodoHud.hint": "Show live plan progress pill docked above the composer",
   "prefs.row.useToasts.label": "Toast notifications",
   "prefs.row.useToasts.hint": "Show floating glass toasts for copy, session, and clipboard notices",
+  "prefs.row.startupSplash.label": "Startup animation",
+  "prefs.row.startupSplash.hint":
+    "Show the animated OMP-style startup splash while Antigravity ACP loads",
   "prefs.section.metrics": "Meters & Telemetry",
   "prefs.row.showUsage.label": "Context window meter",
   "prefs.row.showUsage.hint": "Display context meter along composer top edge and live quota in composer bar",
@@ -748,6 +751,17 @@ export const en = {
   "toast.updateSuccess.title": "Updated agy-omp to {version}",
   "toast.updateSuccess.sub": "Restart agy-omp to run the new version",
 
+  // Startup Splash
+  "splash.stage.starting": "Starting Antigravity…",
+  "splash.stage.authenticating": "Authenticating…",
+  "splash.stage.creatingSession": "Creating session…",
+  "splash.stage.resumingSession": "Resuming session…",
+  "splash.stage.configuring": "Applying model & mode…",
+  "splash.stage.ready": "Ready",
+  "splash.stage.readyModel": "Ready · {model}",
+  "splash.hint.pre": "Press",
+  "splash.hint.post": "to skip",
+
   // Time
   "time.now": "now",
   "time.m": "{n}m",
@@ -775,6 +789,7 @@ export const en = {
   "cli.help.agent": "Antigravity agent profile",
   "cli.help.sandbox": "Run Antigravity with terminal sandbox enabled",
   "cli.help.skipPerms": "Auto-approve tool permission requests",
+  "cli.help.noSplash": "Skip the animated startup splash screen",
   "cli.help.version": "Show version",
   "cli.help.help": "Show this help",
   "cli.help.commands": "Commands:",

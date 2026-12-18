@@ -100,6 +100,7 @@ export interface UiSettings {
   permissionStyle?: "inline" | "dock" | "modal";
   showTodoHud?: boolean;
   useToasts?: boolean;
+  startupSplash?: boolean;
   compactThinkingLevel?: boolean;
   secretPasteGuard?: boolean;
   attachmentStyle?: "tile" | "chip" | "pill";

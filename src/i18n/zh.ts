@@ -235,6 +235,8 @@ export const zh: Record<EnMessageKey, string> = {
   "prefs.row.showTodoHud.hint": "在输入框上方停靠显示实时计划进度胶囊",
   "prefs.row.useToasts.label": "浮动提示通知",
   "prefs.row.useToasts.hint": "复制、会话与剪贴板消息以浮动玻璃提示框显示",
+  "prefs.row.startupSplash.label": "启动过渡动画",
+  "prefs.row.startupSplash.hint": "在 Antigravity ACP 启动加载期间显示 OMP 风格动画过渡界面",
   "prefs.section.metrics": "指示器与遥测",
   "prefs.row.showUsage.label": "上下文窗口进度条",
   "prefs.row.showUsage.hint": "在输入框顶部边缘显示上下文进度条，并在底部栏显示实时配额",
@@ -744,6 +746,17 @@ export const zh: Record<EnMessageKey, string> = {
   "toast.updateSuccess.title": "已更新 agy-omp 至 {version}",
   "toast.updateSuccess.sub": "请重启 agy-omp 以使用新版本",
 
+  // Startup Splash
+  "splash.stage.starting": "正在启动 Antigravity…",
+  "splash.stage.authenticating": "正在验证身份…",
+  "splash.stage.creatingSession": "正在创建会话…",
+  "splash.stage.resumingSession": "正在恢复会话…",
+  "splash.stage.configuring": "正在应用模型与模式…",
+  "splash.stage.ready": "已就绪",
+  "splash.stage.readyModel": "已就绪 · {model}",
+  "splash.hint.pre": "按",
+  "splash.hint.post": "跳过",
+
   // Time
   "time.now": "刚刚",
   "time.m": "{n}分钟",
@@ -771,6 +784,7 @@ export const zh: Record<EnMessageKey, string> = {
   "cli.help.agent": "Antigravity 智能体配置名",
   "cli.help.sandbox": "启用终端沙盒运行 Antigravity",
   "cli.help.skipPerms": "自动批准所有工具权限请求",
+  "cli.help.noSplash": "跳过启动过渡动画界面",
   "cli.help.version": "显示版本号",
   "cli.help.help": "显示此帮助信息",
   "cli.help.commands": "子命令：",
