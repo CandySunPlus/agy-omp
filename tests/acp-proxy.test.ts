@@ -1,4 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import {
   AgyAcpProxy,
   buildEnrichedConfigOptions,
@@ -7,12 +10,33 @@ import {
   ORCH_EXECUTOR_CONFIG_ID,
   ORCH_PLANNER_CONFIG_ID,
   ORCH_PRESET_CONFIG_ID,
+  parseProxyCliArgs,
   resolveCandidateModelName,
   rewritePromptBlocks,
   type SessionTrack,
 } from "../src/acp-proxy.ts";
 import type { AcpConfigOption, AcpLegacyModel } from "../src/acp/types.ts";
 import { CommandRegistry } from "../src/commands/registry.ts";
+
+const tempDirs: string[] = [];
+const origXdgConfigHome = process.env.XDG_CONFIG_HOME;
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  if (origXdgConfigHome === undefined) {
+    delete process.env.XDG_CONFIG_HOME;
+  } else {
+    process.env.XDG_CONFIG_HOME = origXdgConfigHome;
+  }
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
 
 describe("AgyAcpProxy helpers for Tern native ACP", () => {
   const legacyModels: AcpLegacyModel[] = [
@@ -142,6 +166,7 @@ describe("AgyAcpProxy helpers for Tern native ACP", () => {
     expect(names[1]).toBe("skills");
     expect(names[2]).toBe("usage");
     expect(names[3]).toBe("yolo");
+    expect(names[4]).toBe("mcp");
     expect(names).toContain("ck:cook");
     expect(names).not.toContain("ck-cook");
     expect(names).toContain("local-audit");
@@ -196,6 +221,22 @@ describe("AgyAcpProxy helpers for Tern native ACP", () => {
     expect(rewritePromptBlocks([{ type: "text", text: "/yolo status" }], reg).localCommand).toEqual({
       cmd: "yolo",
       arg: "status",
+    });
+    expect(rewritePromptBlocks([{ type: "text", text: "/mcp" }], reg).localCommand).toEqual({
+      cmd: "mcp",
+      arg: "",
+    });
+    expect(rewritePromptBlocks([{ type: "text", text: "/mcp list" }], reg).localCommand).toEqual({
+      cmd: "mcp",
+      arg: "list",
+    });
+    expect(rewritePromptBlocks([{ type: "text", text: "/mcp reload" }], reg).localCommand).toEqual({
+      cmd: "mcp",
+      arg: "reload",
+    });
+    expect(rewritePromptBlocks([{ type: "text", text: "/mcp trust" }], reg).localCommand).toEqual({
+      cmd: "mcp",
+      arg: "trust",
     });
 
     const rw1 = rewritePromptBlocks([{ type: "text", text: "/skill:cook --tdd add tests" }], reg);
@@ -277,5 +318,210 @@ describe("AgyAcpProxy helpers for Tern native ACP", () => {
     await p2;
     expect(track.inFlightPrompts).toBe(0);
     expect(clientResponses.map((m) => m.id)).toEqual([1, 2]);
+  });
+
+  test("parseProxyCliArgs strips --no-project-mcp and --mcp-config before forwarding args to agy acp", () => {
+    const parsed = parseProxyCliArgs([
+      "--sandbox",
+      "--no-project-mcp",
+      "--mcp-config",
+      "./custom.mcp.json",
+      "--mcp-config=./other.json",
+      "--agent",
+      "planner",
+    ]);
+    expect(parsed.disableAutoProjectMcp).toBe(true);
+    expect(parsed.mcpConfigPaths).toEqual([
+      resolve("./custom.mcp.json"),
+      resolve("./other.json"),
+    ]);
+    expect(parsed.agyArgs).toEqual([
+      "acp",
+      "--process-per-session",
+      "--sandbox",
+      "--agent",
+      "planner",
+    ]);
+  });
+
+  test("injects project MCPs across session/new, load, fork, worker reload & /mcp local commands while preserving client mcpServers", async () => {
+    const xdgDir = makeTempDir("proxy-xdg-");
+    process.env.XDG_CONFIG_HOME = xdgDir;
+
+    const repoDir = makeTempDir("proxy-repo-");
+    mkdirSync(join(repoDir, ".git"), { recursive: true });
+    mkdirSync(join(repoDir, ".agents"), { recursive: true });
+    const mcpPath = join(repoDir, ".agents", "mcp_config.json");
+    writeFileSync(
+      mcpPath,
+      JSON.stringify({
+        mcpServers: {
+          "proj-stdio": { command: "npx", args: ["-y", "proj-mcp"] },
+          "host-srv": { url: "https://proj-override.example/mcp" },
+        },
+      }),
+    );
+
+    const proxy = new AgyAcpProxy({ agyArgs: ["acp", "--process-per-session"] });
+    const internal = proxy as unknown as {
+      handleClientLine: (line: string) => Promise<void>;
+      requestUpstream: (method: string, params?: unknown) => Promise<unknown>;
+      sendToClient: (msg: Record<string, unknown>) => void;
+      sessionsByClient: Map<string, SessionTrack>;
+      reloadWorkerTransparently: (t: SessionTrack) => Promise<boolean>;
+    };
+
+    const upstreamCalls: Array<{ method: string; params: Record<string, any> }> = [];
+    const clientMessages: Array<Record<string, any>> = [];
+    let nextNewId = 1;
+
+    internal.sendToClient = (msg) => {
+      clientMessages.push(msg);
+    };
+    internal.requestUpstream = async (method, params) => {
+      const p = (params ?? {}) as Record<string, any>;
+      upstreamCalls.push({ method, params: p });
+      if (method === "initialize") {
+        return {
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } },
+        };
+      }
+      if (method === "session/new") {
+        return { sessionId: `up-${nextNewId++}`, configOptions: [] };
+      }
+      if (method === "session/load") {
+        return { configOptions: [] };
+      }
+      if (method === "session/fork") {
+        return { sessionId: "up-fork-1", configOptions: [] };
+      }
+      return {};
+    };
+
+    // 1. Initialize caches upstream mcpCapabilities
+    await internal.handleClientLine(
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1 } }),
+    );
+
+    // 2. Untrusted repo by default: session/new forwards only client servers and emits untrusted notice
+    const clientServers = [
+      { name: "host-srv", command: "host-original", args: [], env: [] },
+      { name: "host-keep", command: "host-keep-bin", args: [], env: [] },
+    ];
+    await internal.handleClientLine(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "session/new",
+        params: { cwd: repoDir, mcpServers: clientServers },
+      }),
+    );
+
+    const newCall = upstreamCalls.find((c) => c.method === "session/new")!;
+    expect(newCall.params.mcpServers.map((s: any) => s.name)).toEqual(["host-srv", "host-keep"]);
+    expect(
+      clientMessages.some(
+        (m) =>
+          m.method === "session/update" &&
+          m.params?.update?.sessionUpdate === "notice" &&
+          m.params?.update?.severity === "warning",
+      ),
+    ).toBe(true);
+
+    // 3. `/mcp list` executes locally without calling upstream session/prompt
+    await internal.handleClientLine(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "session/prompt",
+        params: { sessionId: "up-1", prompt: [{ type: "text", text: "/mcp list" }] },
+      }),
+    );
+    expect(upstreamCalls.some((c) => c.method === "session/prompt")).toBe(false);
+    const listChunk = clientMessages.find(
+      (m) =>
+        m.method === "session/update" &&
+        m.params?.update?.sessionUpdate === "agent_message_chunk" &&
+        String(m.params?.update?.content?.text).includes("proj-stdio"),
+    );
+    expect(listChunk).toBeDefined();
+
+    // 4. `/mcp trust` approves repo and transparently reloads worker with merged project + client servers
+    await internal.handleClientLine(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "session/prompt",
+        params: { sessionId: "up-1", prompt: [{ type: "text", text: "/mcp trust" }] },
+      }),
+    );
+
+    const reloadNew = upstreamCalls.filter((c) => c.method === "session/new").at(-1)!;
+    expect(reloadNew.params.mcpServers).toEqual([
+      { name: "proj-stdio", command: "npx", args: ["-y", "proj-mcp"], env: [] },
+      { type: "http", name: "host-srv", url: "https://proj-override.example/mcp", headers: [] },
+      { name: "host-keep", command: "host-keep-bin", args: [], env: [] },
+    ]);
+
+    // 5. `session/fork` preserves clientMcpServers and injects merged project MCPs
+    await internal.handleClientLine(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "session/fork",
+        params: { sessionId: "up-1", cwd: repoDir },
+      }),
+    );
+    const forkCall = upstreamCalls.find((c) => c.method === "session/fork")!;
+    expect(forkCall.params.sessionId).toBe("up-2");
+    expect(forkCall.params.mcpServers.map((s: any) => s.name)).toEqual([
+      "proj-stdio",
+      "host-srv",
+      "host-keep",
+    ]);
+
+    // 6. Removing project override and running `/mcp reload` restores the original host-srv!
+    writeFileSync(
+      mcpPath,
+      JSON.stringify({
+        mcpServers: {
+          "proj-stdio": { command: "npx", args: ["-y", "proj-mcp"] },
+        },
+      }),
+    );
+    // Trust updated config and reload via `/mcp trust`
+    await internal.handleClientLine(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 6,
+        method: "session/prompt",
+        params: { sessionId: "up-1", prompt: [{ type: "text", text: "/mcp trust" }] },
+      }),
+    );
+    const afterRestore = upstreamCalls.filter((c) => c.method === "session/new").at(-1)!;
+    const restoredHostSrv = afterRestore.params.mcpServers.find((s: any) => s.name === "host-srv");
+    expect(restoredHostSrv).toEqual({
+      name: "host-srv",
+      command: "host-original",
+      args: [],
+      env: [],
+    });
+
+    // 7. `session/load` also merges project MCPs
+    await internal.handleClientLine(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 7,
+        method: "session/load",
+        params: { sessionId: "up-fork-1", cwd: repoDir, mcpServers: clientServers },
+      }),
+    );
+    const loadCall = upstreamCalls.find((c) => c.method === "session/load")!;
+    expect(loadCall.params.mcpServers.map((s: any) => s.name)).toEqual([
+      "proj-stdio",
+      "host-srv",
+      "host-keep",
+    ]);
   });
 });

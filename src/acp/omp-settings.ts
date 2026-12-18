@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   type LanguagePreference,
   type Locale,
@@ -165,6 +165,87 @@ export function saveLanguagePreference(
 ): { ok: boolean; error?: string; settings: Record<string, unknown> } {
   const normalized = normalizeLanguagePreference(language);
   return updateOmpSettings({ language: normalized }, filePath, legacyFilePath);
+}
+
+export type ProjectMcpMode = "trusted" | "always" | "off";
+
+export function normalizeProjectMcpMode(raw: unknown): ProjectMcpMode {
+  if (typeof raw !== "string") return "trusted";
+  const clean = raw.trim().toLowerCase();
+  if (clean === "always" || clean === "off" || clean === "trusted") {
+    return clean;
+  }
+  return "trusted";
+}
+
+/**
+ * Reads persisted `projectMcpMode` (`"trusted" | "always" | "off"`), defaulting to `"trusted"`.
+ */
+export function readProjectMcpMode(filePath?: string, legacyFilePath?: string): ProjectMcpMode {
+  const raw = readOmpSettings(filePath, legacyFilePath).projectMcpMode;
+  return normalizeProjectMcpMode(raw);
+}
+
+/**
+ * Atomically persists `projectMcpMode` to `${XDG_CONFIG_HOME:-~/.config}/agy-omp/settings.json`.
+ */
+export function saveProjectMcpMode(
+  mode: ProjectMcpMode,
+  filePath?: string,
+  legacyFilePath?: string,
+): { ok: boolean; error?: string; settings: Record<string, unknown> } {
+  return updateOmpSettings({ projectMcpMode: normalizeProjectMcpMode(mode) }, filePath, legacyFilePath);
+}
+
+/**
+ * Reads persisted `trustedMcpProjects` mapping normalized `projectRoot` -> SHA-256 fingerprint.
+ */
+export function readTrustedMcpProjects(
+  filePath?: string,
+  legacyFilePath?: string,
+): Record<string, string> {
+  const raw = readOmpSettings(filePath, legacyFilePath).trustedMcpProjects;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof k === "string" && k.trim() && typeof v === "string" && v.trim()) {
+      out[resolve(k)] = v.trim();
+    }
+  }
+  return out;
+}
+
+/**
+ * Approves a project's `.agents/mcp_config*.json` SHA-256 fingerprint in settings.
+ */
+export function trustMcpProject(
+  projectRoot: string,
+  fingerprint: string,
+  filePath?: string,
+  legacyFilePath?: string,
+): { ok: boolean; error?: string; settings: Record<string, unknown> } {
+  const root = resolve(projectRoot);
+  const current = readTrustedMcpProjects(filePath, legacyFilePath);
+  const next = { ...current, [root]: fingerprint.trim() };
+  return updateOmpSettings({ trustedMcpProjects: next }, filePath, legacyFilePath);
+}
+
+/**
+ * Revokes a project's approved MCP trust fingerprint from settings.
+ */
+export function untrustMcpProject(
+  projectRoot: string,
+  filePath?: string,
+  legacyFilePath?: string,
+): { ok: boolean; error?: string; settings: Record<string, unknown> } {
+  const root = resolve(projectRoot);
+  const current = readTrustedMcpProjects(filePath, legacyFilePath);
+  if (!(root in current)) {
+    return { ok: true, settings: readOmpSettings(filePath, legacyFilePath) };
+  }
+  const next = { ...current };
+  delete next[root];
+  return updateOmpSettings({ trustedMcpProjects: next }, filePath, legacyFilePath);
 }
 
 export function isYoloModeId(modeId?: string | null): boolean {

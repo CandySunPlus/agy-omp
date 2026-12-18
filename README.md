@@ -116,7 +116,8 @@ What the proxy adds on top of `agy acp`:
 - **Default model & mode auto-sync**: syncs default model with `agy` `settings.json` on `session/new` and remembers your selected execution `defaultMode` (including virtual `YOLO` mode) in `${XDG_CONFIG_HOME:-~/.config}/agy-omp/settings.json` across new/resumed sessions.
 - **Virtual YOLO mode**: surfaces `YOLO` in Tern's Mode dropdown and adds `/yolo` (`[on | off | status]`), switching the backing ACP mode to `auto` and auto-approving `session/request_permission` prompts in the proxy.
 - **Clean `/` autocomplete**: deduplicates `ck:*` / `ck-*` skills, trims multi-line descriptions to single-line hints, adds `--flag` hints, and merges local skills (`~/.omp/agent/skills`, `.claude/skills`, `.agents/skills`).
-- **Zero-token local commands**: `/orch`, `/skills`, `/usage` (live 5h & weekly Antigravity quota table), and `/yolo` execute locally in the proxy.
+- **Project-level MCP configs (`.agents/mcp_config.json`)**: automatically discovers repository `.agents/mcp_config.json` (and `.agents/mcp_config.local.json`, plus `--mcp-config <path>`) and injects trusted project MCP servers into `agy acp` across `session/new|load|resume|fork` and worker reloads, alongside unified `/mcp list` inspection across project, global (`~/.gemini/config/mcp_config.json`), and plugin MCPs.
+- **Zero-token local commands**: `/orch`, `/skills`, `/mcp`, `/usage` (live 5h & weekly Antigravity quota table), and `/yolo` execute locally in the proxy.
 
 ### 2. Standalone OMP-style TSP UI (`agy-omp`) + Tern Launcher Plugin
 
@@ -143,6 +144,7 @@ You can bind any preferred shortcuts to these commands in **Settings › Keyboar
 | `/model` or `Alt+P` / `Ctrl+M` | Switch Antigravity model + effort slider (Orchestrator, Gemini 4, Claude) — auto-synced with `agy` `settings.json` |
 | `/orchestrator` (`/orch`) or `Alt+O` | Configure Orchestrator **Planner** & **Worker (Executor)** models + presets + live ACP worker reload |
 | `/skills` (`/skill`) or `Alt+S` / `Ctrl+K` | Full searchable modal browser for all skills (Recent, Project, ClaudeKit `ck:*`, OMP, Antigravity plugins) |
+| `/mcp` (`/mcp list`) | Inspect & manage Project (`.agents/mcp_config.json`), Global (`~/.gemini/config/mcp_config.json`), and Plugin MCP servers (`reload`, `trust`, `enable`, `disable`; CLI: `agy-omp mcp list`) |
 | `/skill:<name>` or `/<skill>` | Invoke skills at start or inline mid-prompt (auto-deduplicates `ck:*`/`ck-*`, resolves local/OMP `SKILL.md`) |
 | `--<flag>` after slash command | OMP-style flag autocomplete for skills (e.g. `/ck:cook --tdd --fast`, `/ck:plan --hard --html`) |
 | `/mode` or `Alt+M` | Switch/cycle execution mode (`Default`, `Accept edits`, `Auto`, `Plan`, `YOLO`) — remembered across sessions in `${XDG_CONFIG_HOME:-~/.config}/agy-omp/settings.json` |

@@ -26,11 +26,45 @@ export interface AcpImplementation {
   version?: string;
 }
 
+export interface AcpMcpCapabilities {
+  http?: boolean;
+  sse?: boolean;
+}
+
+export interface AcpEnvVariable {
+  name: string;
+  value: string;
+}
+
+export interface AcpHttpHeader {
+  name: string;
+  value: string;
+}
+
+export interface AcpMcpServerStdio {
+  name: string;
+  command: string;
+  args: string[];
+  env: AcpEnvVariable[];
+  _meta?: Record<string, unknown>;
+}
+
+export interface AcpMcpServerHttp {
+  type: "http";
+  name: string;
+  url: string;
+  headers: AcpHttpHeader[];
+  _meta?: Record<string, unknown>;
+}
+
+export type AcpMcpServer = AcpMcpServerStdio | AcpMcpServerHttp;
+
 export interface AcpInitializeResult {
   protocolVersion: number;
   agentInfo?: AcpImplementation | null;
   agentCapabilities?: {
     loadSession?: boolean;
+    mcpCapabilities?: AcpMcpCapabilities | null;
     promptCapabilities?: {
       image?: boolean;
       audio?: boolean;

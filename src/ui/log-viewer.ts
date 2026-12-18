@@ -27,7 +27,7 @@ const LEVEL_TONES: Record<LogLevel, string> = {
   debug: "muted",
 };
 
-function findSubstringHits(text: string, needle: string): Array<[number, number]> {
+export function findSubstringHits(text: string, needle: string): Array<[number, number]> {
   if (!needle) return [];
   const lower = text.toLowerCase();
   const out: Array<[number, number]> = [];

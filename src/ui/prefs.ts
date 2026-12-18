@@ -7,6 +7,7 @@ import {
   type QueuedMessageMode,
 } from "../acp/agy-settings.ts";
 import {
+  type ProjectMcpMode,
   YOLO_MODE_ID,
   YOLO_MODE_LABEL,
 } from "../acp/omp-settings.ts";
@@ -453,6 +454,7 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
   const permStyle = ctx.settings.permissionStyle ?? "inline";
   const queuedMode: QueuedMessageMode =
     ctx.settings.queuedMessages === "send-immediately" ? "send-immediately" : "queue";
+  const projectMcpMode: ProjectMcpMode = ctx.settings.projectMcpMode ?? "trusted";
 
   sections.push({
     id: "execution",
@@ -519,6 +521,37 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
               value: "send-immediately",
               label: t(locale, "prefs.row.queuedMessages.steer"),
               detail: t(locale, "prefs.row.queuedMessages.steerDetail"),
+            },
+          ],
+          style: "segmented",
+        },
+      },
+      {
+        id: "ui:projectMcpMode",
+        label: t(locale, "prefs.row.projectMcpMode.label"),
+        hint: t(locale, "prefs.row.projectMcpMode.hint"),
+        ...changedMeta(
+          projectMcpMode !== "trusted",
+          t(locale, "prefs.row.projectMcpMode.trusted"),
+        ),
+        control: {
+          k: "choice",
+          value: projectMcpMode,
+          options: [
+            {
+              value: "trusted",
+              label: t(locale, "prefs.row.projectMcpMode.trusted"),
+              detail: t(locale, "prefs.row.projectMcpMode.trustedDetail"),
+            },
+            {
+              value: "always",
+              label: t(locale, "prefs.row.projectMcpMode.always"),
+              detail: t(locale, "prefs.row.projectMcpMode.alwaysDetail"),
+            },
+            {
+              value: "off",
+              label: t(locale, "prefs.row.projectMcpMode.off"),
+              detail: t(locale, "prefs.row.projectMcpMode.offDetail"),
             },
           ],
           style: "segmented",
@@ -595,6 +628,37 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
             { value: "auto", label: t(locale, "common.auto") },
             { value: "en", label: "English" },
             { value: "zh", label: "中文" },
+          ],
+          style: "segmented",
+        },
+      },
+      {
+        id: "ui:projectMcpMode",
+        label: t(locale, "prefs.row.projectMcpMode.label"),
+        hint: t(locale, "prefs.row.projectMcpMode.hint"),
+        ...changedMeta(
+          projectMcpMode !== "trusted",
+          t(locale, "prefs.row.projectMcpMode.trusted"),
+        ),
+        control: {
+          k: "choice",
+          value: projectMcpMode,
+          options: [
+            {
+              value: "trusted",
+              label: t(locale, "prefs.row.projectMcpMode.trusted"),
+              detail: t(locale, "prefs.row.projectMcpMode.trustedDetail"),
+            },
+            {
+              value: "always",
+              label: t(locale, "prefs.row.projectMcpMode.always"),
+              detail: t(locale, "prefs.row.projectMcpMode.alwaysDetail"),
+            },
+            {
+              value: "off",
+              label: t(locale, "prefs.row.projectMcpMode.off"),
+              detail: t(locale, "prefs.row.projectMcpMode.offDetail"),
+            },
           ],
           style: "segmented",
         },

@@ -238,7 +238,14 @@ describe("Native OMP Prefs Builder", () => {
       "ui:permissionStyle",
       "mode",
       "ui:queuedMessages",
+      "ui:projectMcpMode",
     ]);
+    const mcpModeRow = sections[0]?.rows.find((r) => r.id === "ui:projectMcpMode");
+    expect(mcpModeRow?.control).toMatchObject({
+      k: "choice",
+      value: "trusted",
+      style: "segmented",
+    });
     const queuedRow = sections[0]?.rows.find((r) => r.id === "ui:queuedMessages");
     expect(queuedRow?.control).toMatchObject({
       k: "choice",

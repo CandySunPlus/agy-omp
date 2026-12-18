@@ -4,6 +4,7 @@ import {
   formatResetCountdown,
   selectActiveQuotaGroup,
 } from "../acp/agy-usage.ts";
+import type { McpInventorySnapshot } from "../acp/project-mcp.ts";
 import type { AcpAvailableCommand, AcpPermissionOption, AcpUsageUpdate } from "../acp/types.ts";
 import { type AttachedImage, formatImageMeta, type PastedTextChip } from "../editor/clipboard.ts";
 import { fuzzyMatch } from "../editor/files.ts";
@@ -20,6 +21,7 @@ import {
 import type { DiffHunk } from "./diff-util.ts";
 import { buildGitAppOverlay, type GitAppState } from "./git-app.ts";
 import { buildLogViewerOverlay, type LogViewerState } from "./log-viewer.ts";
+import { buildMcpViewerOverlay, type McpViewerState } from "./mcp-viewer.ts";
 import { buildPlanReviewOverlay, type PlanReviewState } from "./plan-review.ts";
 import { buildPrefsNode, type PrefsBuildContext, type PrefsState } from "./prefs.ts";
 import { buildSessionInfoOverlay, type SessionInfoData } from "./session-info.ts";
@@ -305,6 +307,7 @@ export type ActiveOverlay =
   | { type: "session-info"; data: SessionInfoData }
   | { type: "plan-review"; state: PlanReviewState }
   | { type: "log-viewer"; state: LogViewerState; entries: readonly LogEntry[] }
+  | { type: "mcp-viewer"; state: McpViewerState; snapshot: McpInventorySnapshot }
   | { type: "git-app"; state: GitAppState }
   | { type: "help" };
 
@@ -416,6 +419,8 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
     );
   } else if (ctx.overlay.type === "log-viewer") {
     children.push(buildLogViewerOverlay(ctx.overlay.state, ctx.overlay.entries, locale));
+  } else if (ctx.overlay.type === "mcp-viewer") {
+    children.push(buildMcpViewerOverlay(ctx.overlay.state, ctx.overlay.snapshot, locale));
   } else if (ctx.overlay.type === "git-app") {
     children.push(
       buildGitAppOverlay(ctx.overlay.state, {

@@ -24,6 +24,7 @@ export interface SessionInfoData {
   touchedFilesCount: number;
   skillCount: number;
   logCount: number;
+  mcpSummary?: string;
   usage: { used: number; size: number } | null;
   ternTerm?: string | null;
   ternVersion?: string | null;
@@ -65,6 +66,9 @@ export function formatSessionInfoSummary(data: SessionInfoData): string {
   ];
   if (data.isOrchestrator && data.orchestratorSummary) {
     lines.push(`Orchestrator: ${data.orchestratorSummary}`);
+  }
+  if (data.mcpSummary) {
+    lines.push(`MCP: ${data.mcpSummary}`);
   }
   if (data.usage && data.usage.size > 0) {
     const pct = Math.round((Math.max(0, data.usage.used) / data.usage.size) * 100);
@@ -334,6 +338,9 @@ export function buildSessionInfoOverlay(data: SessionInfoData): TspNode {
       ? [kvPair(t(locale, "sessionInfo.kv.effort"), [{ s: "mono", t: data.effortLabel }])]
       : []),
     kvPair(t(locale, "sessionInfo.kv.mode"), [{ s: "mono", t: data.modeLabel }]),
+    ...(data.mcpSummary
+      ? [kvPair(t(locale, "sessionInfo.kv.mcp"), [{ s: "mono", t: data.mcpSummary }])]
+      : []),
     ...(data.isOrchestrator && data.orchestratorSummary
       ? [kvPair(t(locale, "sessionInfo.kv.orchestrator"), [{ s: "mono accent", t: data.orchestratorSummary }])]
       : []),

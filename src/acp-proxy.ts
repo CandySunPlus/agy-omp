@@ -15,6 +15,7 @@
  *    - Normalizes `/skill:<name>` (leading or inline) & expands local-only `SKILL.md` skills on prompt
  */
 
+import { resolve } from "node:path";
 import type {
   AgyOrchestratorConfig,
 } from "./acp/agy-settings.ts";
@@ -39,19 +40,35 @@ import {
   isModelConfigOption,
   isYoloModeId,
   pickAutoApproveOption,
+  readProjectMcpMode,
   readSavedLanguage,
   readSavedMode,
+  readTrustedMcpProjects,
   resolveCanonicalModeId,
   resolveYoloBackingMode,
   saveDefaultMode,
+  trustMcpProject,
+  untrustMcpProject,
   YOLO_MODE_ID,
   YOLO_MODE_LABEL,
 } from "./acp/omp-settings.ts";
+import {
+  computeProjectMcpFingerprint,
+  discoverProjectMcpFiles,
+  formatMcpListMarkdown,
+  formatMcpSummaryChip,
+  loadMcpInventory,
+  type McpInventorySnapshot,
+  normalizeClientMcpServers,
+  toggleMcpServerDisabled,
+} from "./acp/project-mcp.ts";
 import type {
   AcpAvailableCommand,
   AcpConfigOption,
   AcpContentBlock,
   AcpLegacyModel,
+  AcpMcpCapabilities,
+  AcpMcpServer,
   AcpPermissionOption,
   AcpSessionModeState,
   JsonRpcId,
@@ -80,6 +97,38 @@ export interface SessionTrack {
   lastNonYoloModeValue: string;
   registry: CommandRegistry;
   rawAcpCommands: AcpAvailableCommand[];
+  clientMcpServers?: AcpMcpServer[];
+  mcpInventory?: McpInventorySnapshot | null;
+}
+
+export function parseProxyCliArgs(argv: string[]): {
+  agyArgs: string[];
+  mcpConfigPaths: string[];
+  disableAutoProjectMcp: boolean;
+} {
+  const rest: string[] = [];
+  const mcpConfigPaths: string[] = [];
+  let disableAutoProjectMcp = false;
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--no-project-mcp") {
+      disableAutoProjectMcp = true;
+    } else if (a === "--mcp-config" && i + 1 < argv.length) {
+      mcpConfigPaths.push(resolve(argv[++i]!));
+    } else if (a.startsWith("--mcp-config=")) {
+      const val = a.slice("--mcp-config=".length).trim();
+      if (val) mcpConfigPaths.push(resolve(val));
+    } else {
+      rest.push(a);
+    }
+  }
+
+  return {
+    agyArgs: ["acp", "--process-per-session", ...rest],
+    mcpConfigPaths,
+    disableAutoProjectMcp,
+  };
 }
 
 export function buildEnrichedLegacyModes(
@@ -219,9 +268,14 @@ export function buildTernAvailableCommands(
       description: t(locale, "proxy.cmd.yoloDesc"),
       input: { hint: "[on | off | status]" },
     },
+    {
+      name: "mcp",
+      description: t(locale, "proxy.cmd.mcpDesc"),
+      input: { hint: "[list | status | reload | trust | untrust | enable <name> | disable <name>]" },
+    },
   ];
 
-  const seen = new Set<string>(["orch", "skills", "usage", "yolo"]);
+  const seen = new Set<string>(["orch", "skills", "usage", "yolo", "mcp"]);
   const catTag: Record<string, string> = {
     antigravity: t(locale, "group.tag.antigravity"),
     project: t(locale, "group.tag.project"),
@@ -291,6 +345,9 @@ export function rewritePromptBlocks(
     }
     if (token === "yolo") {
       return { blocks, localCommand: { cmd: "yolo", arg } };
+    }
+    if (token === "mcp" || token === "mcps") {
+      return { blocks, localCommand: { cmd: "mcp", arg } };
     }
     if (token === "skill" && !arg) {
       return { blocks, localCommand: { cmd: "skills", arg: "" } };
@@ -385,10 +442,23 @@ export class AgyAcpProxy {
   private clientIdByUpstream = new Map<string, string>();
   private agyBinary: string;
   private agyArgs: string[];
+  private mcpConfigPaths: string[];
+  private disableAutoProjectMcp: boolean;
+  private upstreamMcpCapabilities: AcpMcpCapabilities = {};
 
-  constructor(opts: { agyBinary?: string; agyArgs?: string[] } = {}) {
+  constructor(
+    opts: {
+      agyBinary?: string;
+      agyArgs?: string[];
+      mcpConfigPaths?: string[];
+      disableAutoProjectMcp?: boolean;
+    } = {},
+  ) {
+    const parsedCli = parseProxyCliArgs(process.argv.slice(2));
     this.agyBinary = opts.agyBinary ?? process.env.AGY_BIN ?? "agy";
-    this.agyArgs = opts.agyArgs ?? ["acp", "--process-per-session", ...process.argv.slice(2)];
+    this.agyArgs = opts.agyArgs ?? parsedCli.agyArgs;
+    this.mcpConfigPaths = opts.mcpConfigPaths ?? parsedCli.mcpConfigPaths;
+    this.disableAutoProjectMcp = opts.disableAutoProjectMcp ?? parsedCli.disableAutoProjectMcp;
   }
 
   private getLocale(): Locale {
@@ -567,12 +637,23 @@ export class AgyAcpProxy {
     const params = (msg.params ?? {}) as Record<string, any>;
 
     try {
+      if (method === "initialize") {
+        const result = await this.requestUpstream<Record<string, any>>(method, params);
+        this.upstreamMcpCapabilities =
+          (result?.agentCapabilities?.mcpCapabilities as AcpMcpCapabilities | undefined) ?? {};
+        this.sendToClient({ jsonrpc: "2.0", id: clientId, result });
+        return;
+      }
       if (method === "session/new") {
         await this.handleSessionNew(clientId, params);
         return;
       }
       if (method === "session/load" || method === "session/resume") {
         await this.handleSessionLoadOrResume(clientId, method, params);
+        return;
+      }
+      if (method === "session/fork") {
+        await this.handleSessionFork(clientId, params);
         return;
       }
       if (method === "session/set_config_option") {
@@ -655,13 +736,83 @@ export class AgyAcpProxy {
     }
   }
 
-  private async handleSessionNew(clientId: JsonRpcId, params: Record<string, any>): Promise<void> {
-    const cwd = typeof params.cwd === "string" ? params.cwd : process.cwd();
-    const res = await this.requestUpstream<Record<string, any>>("session/new", params);
-    const sid = String(res.sessionId);
+  private loadInventoryForCwd(
+    cwd: string,
+    clientMcpServers: AcpMcpServer[] = [],
+  ): McpInventorySnapshot {
+    const locale = this.getLocale();
+    return loadMcpInventory({
+      cwd,
+      mcpCapabilities: this.upstreamMcpCapabilities,
+      mode: readProjectMcpMode(),
+      disableAutoProjectMcp: this.disableAutoProjectMcp,
+      trustedProjects: readTrustedMcpProjects(),
+      agySettings: readAgyCliSettings(),
+      extraConfigPaths: this.mcpConfigPaths,
+      clientMcpServers,
+      locale,
+    });
+  }
 
-    const track = this.registerSession(sid, cwd, res);
+  private prepareSessionMcpParams(
+    cwd: string,
+    params: Record<string, any>,
+    fallbackClientServers: AcpMcpServer[] = [],
+  ): {
+    inventory: McpInventorySnapshot;
+    clientMcpServers: AcpMcpServer[];
+    forwardParams: Record<string, any>;
+  } {
+    const locale = this.getLocale();
+    const clientMcpServers = Array.isArray(params.mcpServers)
+      ? normalizeClientMcpServers(params.mcpServers, locale)
+      : fallbackClientServers;
+    const inventory = this.loadInventoryForCwd(cwd, clientMcpServers);
+    return {
+      inventory,
+      clientMcpServers,
+      forwardParams: {
+        ...params,
+        mcpServers: inventory.acpServers,
+      },
+    };
+  }
 
+  private emitMcpWarningsIfNeeded(clientSessionId: string, inventory: McpInventorySnapshot): void {
+    const locale = this.getLocale();
+    const untrusted = inventory.warnings.find((w) => w.code === "untrusted_project");
+    if (untrusted) {
+      this.emitSessionUpdate(clientSessionId, {
+        sessionUpdate: "notice",
+        severity: "warning",
+        title: t(locale, "notice.mcpUntrusted.title"),
+        description: untrusted.message,
+      });
+    }
+    const otherWarnings = inventory.warnings.filter(
+      (w) =>
+        w.code === "parse_error" ||
+        w.code === "missing_file" ||
+        w.code === "unsupported_sse" ||
+        w.code === "unsupported_http" ||
+        w.code === "missing_env",
+    );
+    if (otherWarnings.length > 0) {
+      this.emitSessionUpdate(clientSessionId, {
+        sessionUpdate: "notice",
+        severity: "warning",
+        title: t(locale, "notice.mcpWarning.title"),
+        description: otherWarnings.map((w) => w.message).join("\n"),
+      });
+    }
+  }
+
+  private async finalizeSessionSetup(
+    clientId: JsonRpcId,
+    track: SessionTrack,
+    res: Record<string, any>,
+    cwd: string,
+  ): Promise<void> {
     // Auto-apply saved default model from `~/.gemini/antigravity-cli/settings.json` (e.g. "Orchestrator (Neon)")
     await this.applySavedModelToTrack(track);
 
@@ -710,61 +861,72 @@ export class AgyAcpProxy {
     });
   }
 
+  private async handleSessionNew(clientId: JsonRpcId, params: Record<string, any>): Promise<void> {
+    const cwd = typeof params.cwd === "string" ? params.cwd : process.cwd();
+    const { inventory, clientMcpServers, forwardParams } = this.prepareSessionMcpParams(cwd, params);
+    const res = await this.requestUpstream<Record<string, any>>("session/new", forwardParams);
+    const sid = String(res.sessionId);
+
+    const track = this.registerSession(sid, cwd, res);
+    track.clientMcpServers = clientMcpServers;
+    track.mcpInventory = inventory;
+
+    await this.finalizeSessionSetup(clientId, track, res, cwd);
+    this.emitMcpWarningsIfNeeded(track.clientSessionId, inventory);
+  }
+
   private async handleSessionLoadOrResume(
     clientId: JsonRpcId,
     method: string,
     params: Record<string, any>,
   ): Promise<void> {
     const cwd = typeof params.cwd === "string" ? params.cwd : process.cwd();
-    const res = await this.requestUpstream<Record<string, any>>(method, params);
+    const clientSid = typeof params.sessionId === "string" ? params.sessionId : "";
+    const existingTrack = clientSid ? this.sessionsByClient.get(clientSid) : undefined;
+    const upstreamSid = clientSid ? this.mapClientToUpstreamSessionId(clientSid) : "";
+    const { inventory, clientMcpServers, forwardParams } = this.prepareSessionMcpParams(
+      cwd,
+      {
+        ...params,
+        ...(upstreamSid ? { sessionId: upstreamSid } : {}),
+      },
+      existingTrack?.clientMcpServers ?? [],
+    );
+
+    const res = await this.requestUpstream<Record<string, any>>(method, forwardParams);
     const sid = String(params.sessionId ?? res.sessionId);
     const track = this.registerSession(sid, cwd, res);
     track.hasTurns = true;
+    track.clientMcpServers = clientMcpServers;
+    track.mcpInventory = inventory;
 
-    await this.applySavedModelToTrack(track);
+    await this.finalizeSessionSetup(clientId, track, res, cwd);
+  }
 
-    const savedMode = readSavedMode();
-    if (savedMode) {
-      await this.applyModeToTrack(track, savedMode, false).catch(() => {});
-    }
-
-    const locale = this.getLocale();
-    track.registry.setLocale(locale);
-    const orch = readOrchestratorConfig();
-    const enriched = buildEnrichedConfigOptions(
-      track.rawConfigOptions,
-      track.legacyModels,
-      orch,
-      track.yoloMode,
-      locale,
-    );
-    const enrichedModes = buildEnrichedLegacyModes(
-      track.legacyModes ?? (res.modes as AcpSessionModeState | null | undefined),
-      track.yoloMode,
-      locale,
-    );
-
-    this.sendToClient({
-      jsonrpc: "2.0",
-      id: clientId,
-      result: {
-        ...res,
-        configOptions: enriched,
-        ...(res.modes !== undefined ? { modes: enrichedModes } : {}),
+  private async handleSessionFork(clientId: JsonRpcId, params: Record<string, any>): Promise<void> {
+    const sourceClientSid = String(params.sessionId ?? "");
+    const sourceTrack = sourceClientSid ? this.sessionsByClient.get(sourceClientSid) : undefined;
+    const upstreamSourceSid = sourceClientSid
+      ? this.mapClientToUpstreamSessionId(sourceClientSid)
+      : "";
+    const cwd = typeof params.cwd === "string" ? params.cwd : (sourceTrack?.cwd ?? process.cwd());
+    const { inventory, clientMcpServers, forwardParams } = this.prepareSessionMcpParams(
+      cwd,
+      {
+        ...params,
+        ...(upstreamSourceSid ? { sessionId: upstreamSourceSid } : {}),
       },
-    });
+      sourceTrack?.clientMcpServers ?? [],
+    );
 
-    void scanLocalSkills(cwd).then((skills) => {
-      const scanLocale = this.getLocale();
-      track.registry.setLocale(scanLocale);
-      track.registry.setLocalSkills(skills);
-      if (track.rawAcpCommands.length > 0) {
-        this.emitSessionUpdate(track.clientSessionId, {
-          sessionUpdate: "available_commands_update",
-          availableCommands: buildTernAvailableCommands(track.registry, scanLocale),
-        });
-      }
-    });
+    const res = await this.requestUpstream<Record<string, any>>("session/fork", forwardParams);
+    const sid = String(res.sessionId);
+    const track = this.registerSession(sid, cwd, res);
+    track.hasTurns = true;
+    track.clientMcpServers = clientMcpServers;
+    track.mcpInventory = inventory;
+
+    await this.finalizeSessionSetup(clientId, track, res, cwd);
   }
 
   private registerSession(
@@ -1153,6 +1315,9 @@ export class AgyAcpProxy {
     try {
       await this.requestUpstream("session/close", { sessionId: oldUpstream }).catch(() => {});
 
+      const mcp = this.loadInventoryForCwd(track.cwd, track.clientMcpServers ?? []);
+      track.mcpInventory = mcp;
+
       let newUpstream = oldUpstream;
       let res: Record<string, any> | null = null;
 
@@ -1160,14 +1325,14 @@ export class AgyAcpProxy {
         res = await this.requestUpstream<Record<string, any>>("session/load", {
           sessionId: oldUpstream,
           cwd: track.cwd,
-          mcpServers: [],
+          mcpServers: mcp.acpServers,
         }).catch(() => null);
       }
 
       if (!res) {
         res = await this.requestUpstream<Record<string, any>>("session/new", {
           cwd: track.cwd,
-          mcpServers: [],
+          mcpServers: mcp.acpServers,
         });
         newUpstream = String(res.sessionId);
       }
@@ -1318,6 +1483,106 @@ export class AgyAcpProxy {
       return track.yoloMode
         ? t(locale, "proxy.yolo.enabled", { mode: track.currentModeValue })
         : t(locale, "proxy.yolo.disabled", { mode: track.currentModeValue });
+    }
+    if (cmd === "mcp") {
+      const parts = arg.trim().split(/\s+/).filter(Boolean);
+      const sub = (parts[0] ?? "list").toLowerCase();
+      const rest = parts.slice(1).join(" ").trim();
+
+      if (sub === "list" || sub === "status" || !arg.trim()) {
+        const inv = this.loadInventoryForCwd(track.cwd, track.clientMcpServers ?? []);
+        track.mcpInventory = inv;
+        return formatMcpListMarkdown(inv, locale);
+      }
+
+      if (sub === "reload") {
+        const reloaded = await this.reloadWorkerTransparently(track);
+        const inv = track.mcpInventory ?? this.loadInventoryForCwd(track.cwd, track.clientMcpServers ?? []);
+        if (!reloaded) {
+          return t(locale, "proxy.mcp.reloadBusy");
+        }
+        return `${t(locale, "proxy.mcp.reloaded", {
+          summary: formatMcpSummaryChip(inv, locale),
+        })}\n\n${formatMcpListMarkdown(inv, locale)}`;
+      }
+
+      if (sub === "trust") {
+        const { projectRoot, repoFiles } = discoverProjectMcpFiles(
+          track.cwd,
+          this.mcpConfigPaths,
+          this.disableAutoProjectMcp,
+        );
+        const fp = computeProjectMcpFingerprint(repoFiles);
+        if (!fp) {
+          return t(locale, "notice.mcpNoProjectFiles");
+        }
+        const writeRes = trustMcpProject(projectRoot, fp);
+        if (!writeRes.ok) {
+          return `${t(locale, "notice.mcpTrustFailed")}: ${writeRes.error ?? ""}`;
+        }
+        const reloaded = await this.reloadWorkerTransparently(track);
+        return t(locale, "proxy.mcp.trusted", {
+          root: projectRoot,
+          reloaded: reloaded ? t(locale, "proxy.orch.reloadedYes") : t(locale, "proxy.orch.reloadedNo"),
+        });
+      }
+
+      if (sub === "untrust") {
+        const { projectRoot } = discoverProjectMcpFiles(
+          track.cwd,
+          this.mcpConfigPaths,
+          this.disableAutoProjectMcp,
+        );
+        const writeRes = untrustMcpProject(projectRoot);
+        if (!writeRes.ok) {
+          return `${t(locale, "notice.mcpTrustFailed")}: ${writeRes.error ?? ""}`;
+        }
+        const reloaded = await this.reloadWorkerTransparently(track);
+        return t(locale, "proxy.mcp.untrusted", {
+          root: projectRoot,
+          reloaded: reloaded ? t(locale, "proxy.orch.reloadedYes") : t(locale, "proxy.orch.reloadedNo"),
+        });
+      }
+
+      if (sub === "enable" || sub === "disable") {
+        if (!rest) {
+          return t(locale, "notice.mcpToggleUsage");
+        }
+        const { projectRoot, repoFiles } = discoverProjectMcpFiles(
+          track.cwd,
+          this.mcpConfigPaths,
+          this.disableAutoProjectMcp,
+        );
+        const prevFp = computeProjectMcpFingerprint(repoFiles);
+        const wasTrustedByOmp = Boolean(prevFp && readTrustedMcpProjects()[projectRoot] === prevFp);
+
+        const res = toggleMcpServerDisabled({
+          serverName: rest,
+          disable: sub === "disable",
+          cwd: track.cwd,
+          extraConfigPaths: this.mcpConfigPaths,
+          locale,
+        });
+        if (!res.ok) {
+          return res.error ?? t(locale, "notice.mcpToggleFailed");
+        }
+        if (res.scope === "project" && wasTrustedByOmp) {
+          const nextDiscovery = discoverProjectMcpFiles(
+            track.cwd,
+            this.mcpConfigPaths,
+            this.disableAutoProjectMcp,
+          );
+          const nextFp = computeProjectMcpFingerprint(nextDiscovery.repoFiles);
+          if (nextFp) trustMcpProject(projectRoot, nextFp);
+        }
+        const reloaded = await this.reloadWorkerTransparently(track);
+        return t(locale, res.disabled ? "proxy.mcp.disabled" : "proxy.mcp.enabled", {
+          name: res.serverName,
+          reloaded: reloaded ? t(locale, "proxy.orch.reloadedYes") : t(locale, "proxy.orch.reloadedNo"),
+        });
+      }
+
+      return t(locale, "proxy.mcp.unknownSub", { sub });
     }
 
     // `/orch` command

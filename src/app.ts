@@ -23,15 +23,29 @@ import {
   getYoloModeDescription,
   isModeConfigOption,
   isYoloModeId,
+  normalizeProjectMcpMode,
   pickAutoApproveOption,
   readOmpSettings,
+  readProjectMcpMode,
+  readTrustedMcpProjects,
   resolveCanonicalModeId,
   resolveYoloBackingMode,
   saveDefaultMode,
+  saveProjectMcpMode,
+  trustMcpProject,
+  untrustMcpProject,
   updateOmpSettings,
   YOLO_MODE_ID,
   YOLO_MODE_LABEL,
 } from "./acp/omp-settings.ts";
+import {
+  computeProjectMcpFingerprint,
+  discoverProjectMcpFiles,
+  formatMcpSummaryChip,
+  loadMcpInventory,
+  type McpInventorySnapshot,
+  toggleMcpServerDisabled,
+} from "./acp/project-mcp.ts";
 import {
   clearPaneRecoveryState,
   pruneStalePaneRecoveryStates,
@@ -157,6 +171,13 @@ import {
   type LogViewerState,
 } from "./ui/log-viewer.ts";
 import {
+  createInitialMcpViewerState,
+  filterMcpRecords,
+  MCP_VIEWER_PICKER_ID,
+  type McpScopeFilter,
+  type McpViewerState,
+} from "./ui/mcp-viewer.ts";
+import {
   applyPlanDocComment,
   applyPlanDocUncomment,
   createPlanReviewState,
@@ -227,6 +248,8 @@ export interface AppLaunchOptions {
   splash?: boolean;
   agent?: string;
   addDirs?: string[];
+  mcpConfigPaths?: string[];
+  disableProjectMcp?: boolean;
   agyBinary?: string;
 }
 
@@ -565,6 +588,7 @@ export class AgyOmpApp {
   private pendingSecretPaste: PendingSecretPaste | null = null;
   private usageTab: "overview" | "groups" = "overview";
   private logger = new DiagnosticLogger(2000);
+  private mcpInventory: McpInventorySnapshot | null = null;
   private sessionStartedAt = Date.now();
   private ternTerm: string | null = null;
   private ternVer: string | null = null;
@@ -813,19 +837,28 @@ export class AgyOmpApp {
       }
       this.setSplashStage("session");
 
+      const initialMcp = this.refreshMcpInventory();
       let sessionRes: AcpNewSessionResult;
       if (this.opts.resumeSessionId) {
-        sessionRes = await this.acp.loadSession(this.opts.resumeSessionId, this.opts.cwd);
+        sessionRes = await this.acp.loadSession(
+          this.opts.resumeSessionId,
+          this.opts.cwd,
+          initialMcp.acpServers,
+        );
         this.sessionHasTurns = true;
       } else if (this.opts.continueLatest) {
         const listed = await this.acp.listSessions(this.opts.cwd).catch(() => ({ sessions: [] }));
         const latest = listed.sessions[0];
         sessionRes = latest
-          ? await this.acp.loadSession(latest.sessionId, this.opts.cwd)
-          : await this.acp.newSession(this.opts.cwd, this.opts.addDirs);
+          ? await this.acp.loadSession(latest.sessionId, this.opts.cwd, initialMcp.acpServers)
+          : await this.acp.newSession(this.opts.cwd, this.opts.addDirs, initialMcp.acpServers);
         this.sessionHasTurns = Boolean(latest);
       } else {
-        sessionRes = await this.acp.newSession(this.opts.cwd, this.opts.addDirs);
+        sessionRes = await this.acp.newSession(
+          this.opts.cwd,
+          this.opts.addDirs,
+          initialMcp.acpServers,
+        );
         this.sessionHasTurns = false;
       }
       if (this.disposed) return;
@@ -854,6 +887,15 @@ export class AgyOmpApp {
         sessionId: this.sessionId,
         model: this.getModelLabel(),
       });
+      this.logger.info("mcp", "Loaded MCP inventory", {
+        projectRoot: initialMcp.projectRoot,
+        mode: initialMcp.mode,
+        projectTrusted: initialMcp.projectTrusted,
+        projectFiles: initialMcp.projectConfigFiles,
+        injectedServers: initialMcp.acpServers.map((s) => s.name),
+        warningCount: initialMcp.warnings.length,
+      });
+      this.emitMcpStartupNotices(initialMcp);
       this.emitProgramStatus("idle");
       this.startQuotaPolling();
       void this.refreshQuota(false, 0);
@@ -1104,6 +1146,9 @@ export class AgyOmpApp {
   private getDesiredFocusTarget(): string | null {
     if (this.overlay.type === "log-viewer") {
       return LOG_VIEWER_PICKER_ID;
+    }
+    if (this.overlay.type === "mcp-viewer") {
+      return MCP_VIEWER_PICKER_ID;
     }
     if (this.overlay.type === "git-app") {
       return this.overlay.state.editingField === "summary"
@@ -1472,16 +1517,56 @@ export class AgyOmpApp {
     }
   }
 
-  private async reloadOrchestratorSession(extraDetail?: string): Promise<void> {
-    if (!this.sessionId) return;
-    if (this.busy) {
+  private refreshMcpInventory(): McpInventorySnapshot {
+    const locale = this.getLocale();
+    const mode = this.settings.projectMcpMode ?? readProjectMcpMode();
+    const snapshot = loadMcpInventory({
+      cwd: this.opts.cwd,
+      mcpCapabilities: this.acp.getMcpCapabilities?.() ?? {},
+      mode,
+      disableAutoProjectMcp: Boolean(this.opts.disableProjectMcp),
+      trustedProjects: readTrustedMcpProjects(),
+      agySettings: readAgyCliSettings(),
+      extraConfigPaths: this.opts.mcpConfigPaths,
+      locale,
+    });
+    this.mcpInventory = snapshot;
+    return snapshot;
+  }
+
+  private emitMcpStartupNotices(snapshot: McpInventorySnapshot): void {
+    const untrusted = snapshot.warnings.find((w) => w.code === "untrusted_project");
+    if (untrusted) {
+      this.addNotice("warning", this.t("notice.mcpUntrusted.title"), untrusted.message);
+    }
+    const otherWarnings = snapshot.warnings.filter(
+      (w) =>
+        w.code === "parse_error" ||
+        w.code === "missing_file" ||
+        w.code === "unsupported_sse" ||
+        w.code === "unsupported_http" ||
+        w.code === "missing_env",
+    );
+    if (otherWarnings.length > 0) {
       this.addNotice(
         "warning",
-        this.t("notice.orchReloadBusy.title"),
-        this.t("notice.orchReloadBusy.body"),
+        this.t("notice.mcpWarning.title"),
+        otherWarnings.map((w) => w.message).join("\n"),
       );
+    }
+  }
+
+  private async reloadActiveSession(opts: {
+    busyTitle: string;
+    busyBody: string;
+    failTitle: string;
+    onSuccess: () => void;
+  }): Promise<boolean> {
+    if (!this.sessionId) return false;
+    if (this.busy) {
+      this.addNotice("warning", opts.busyTitle, opts.busyBody);
       this.scheduleRender();
-      return;
+      return false;
     }
 
     const prevSessionId = this.sessionId;
@@ -1491,10 +1576,11 @@ export class AgyOmpApp {
       this.sessionHasTurns || this.items.some((it) => it.kind === "prompt" || it.kind === "reply");
 
     try {
+      const mcp = this.refreshMcpInventory();
       await this.acp.closeSession(prevSessionId);
       const res = hasTurns
-        ? await this.acp.loadSession(prevSessionId, this.opts.cwd)
-        : await this.acp.newSession(this.opts.cwd, this.opts.addDirs);
+        ? await this.acp.loadSession(prevSessionId, this.opts.cwd, mcp.acpServers)
+        : await this.acp.newSession(this.opts.cwd, this.opts.addDirs, mcp.acpServers);
       this.applySessionState(res);
       this.sessionHasTurns = hasTurns;
       this.syncPaneRecoveryState();
@@ -1509,17 +1595,44 @@ export class AgyOmpApp {
         await this.selectMode(prevModeId, false).catch(() => {});
       }
 
-      const detail =
-        extraDetail ??
-        this.t("toast.orchSummaryPair", {
-          planner: this.orchestratorConfig.planner,
-          executor: this.orchestratorConfig.executor,
-        });
-      this.showToast("success", this.t("toast.orchReloaded.title"), detail);
+      opts.onSuccess();
+      this.scheduleRender();
+      return true;
     } catch (err) {
-      this.addNotice("error", this.t("notice.orchReloadFailed"), String(err));
+      this.addNotice("error", opts.failTitle, String(err));
+      this.scheduleRender();
+      return false;
     }
-    this.scheduleRender();
+  }
+
+  private async reloadOrchestratorSession(extraDetail?: string): Promise<void> {
+    const detail =
+      extraDetail ??
+      this.t("toast.orchSummaryPair", {
+        planner: this.orchestratorConfig.planner,
+        executor: this.orchestratorConfig.executor,
+      });
+    await this.reloadActiveSession({
+      busyTitle: this.t("notice.orchReloadBusy.title"),
+      busyBody: this.t("notice.orchReloadBusy.body"),
+      failTitle: this.t("notice.orchReloadFailed"),
+      onSuccess: () => {
+        this.showToast("success", this.t("toast.orchReloaded.title"), detail);
+      },
+    });
+  }
+
+  private async reloadSessionForMcp(toastTitle?: string): Promise<boolean> {
+    const snap = this.refreshMcpInventory();
+    const detail = formatMcpSummaryChip(snap, this.getLocale());
+    return this.reloadActiveSession({
+      busyTitle: this.t("notice.mcpReloadBusy.title"),
+      busyBody: this.t("notice.mcpReloadBusy.body"),
+      failTitle: this.t("notice.mcpReloadFailed"),
+      onSuccess: () => {
+        this.showToast("success", toastTitle ?? this.t("toast.mcpReloaded.title"), detail);
+      },
+    });
   }
 
   // ---- ACP Session Updates ----
@@ -2480,6 +2593,33 @@ export class AgyOmpApp {
         return true;
       }
 
+      case "mcp":
+      case "mcps": {
+        const parts = arg.trim().split(/\s+/).filter(Boolean);
+        const sub = (parts[0] ?? "").toLowerCase();
+        const rest = parts.slice(1).join(" ").trim();
+        if (!sub) {
+          this.openMcpViewer();
+        } else if (sub === "list" || sub === "status") {
+          this.openMcpViewer(rest);
+        } else if (sub === "reload") {
+          await this.reloadSessionForMcp(this.t("toast.mcpReloaded.title"));
+        } else if (sub === "trust") {
+          await this.trustCurrentProjectMcp();
+        } else if (sub === "untrust") {
+          await this.untrustCurrentProjectMcp();
+        } else if (sub === "enable" || sub === "disable") {
+          if (!rest) {
+            this.addNotice("warning", this.t("notice.mcpToggleUsage"));
+          } else {
+            await this.toggleMcpServerByName(rest, sub === "disable");
+          }
+        } else {
+          this.openMcpViewer(arg.trim());
+        }
+        return true;
+      }
+
       case "mode":
         if (arg) {
           await this.selectMode(arg).catch((e) =>
@@ -2830,7 +2970,8 @@ export class AgyOmpApp {
       if (prevId) {
         await this.acp.closeSession(prevId);
       }
-      const res = await this.acp.newSession(this.opts.cwd, this.opts.addDirs);
+      const mcp = this.refreshMcpInventory();
+      const res = await this.acp.newSession(this.opts.cwd, this.opts.addDirs, mcp.acpServers);
       this.applySessionState(res);
       this.sessionHasTurns = false;
       this.syncPaneRecoveryState();
@@ -2892,7 +3033,8 @@ export class AgyOmpApp {
       prevModelId || (this.settings.syncAgySettings !== false ? this.savedAgyModel : undefined);
     const targetMode = this.settings.defaultMode ?? this.getCurrentModeId();
     try {
-      const res = await this.acp.forkSession(this.sessionId, this.opts.cwd);
+      const mcp = this.refreshMcpInventory();
+      const res = await this.acp.forkSession(this.sessionId, this.opts.cwd, mcp.acpServers);
       this.applySessionState(res);
       this.sessionHasTurns = true;
       this.syncPaneRecoveryState();
@@ -2930,7 +3072,8 @@ export class AgyOmpApp {
     this.scheduleRender();
 
     try {
-      const res = await this.acp.loadSession(sessionId, this.opts.cwd);
+      const mcp = this.refreshMcpInventory();
+      const res = await this.acp.loadSession(sessionId, this.opts.cwd, mcp.acpServers);
       this.applySessionState(res);
       this.sessionHasTurns = true;
       this.syncPaneRecoveryState();
@@ -3806,6 +3949,10 @@ export class AgyOmpApp {
       touchedFilesCount: this.collectTouchedFiles().length,
       skillCount: this.commands.getSkills().length,
       logCount: this.logger.getEntries().length,
+      mcpSummary: formatMcpSummaryChip(
+        this.mcpInventory ?? this.refreshMcpInventory(),
+        this.getLocale(),
+      ),
       usage: this.usage,
       ternTerm: this.ternTerm,
       ternVersion: this.ternVer,
@@ -3913,6 +4060,137 @@ export class AgyOmpApp {
       entries,
     };
     this.syncFocus();
+    this.scheduleRender();
+  }
+
+  private openMcpViewer(initialQuery = ""): void {
+    const snapshot = this.refreshMcpInventory();
+    this.overlay = {
+      type: "mcp-viewer",
+      state: createInitialMcpViewerState(snapshot, initialQuery),
+      snapshot,
+    };
+    this.syncFocus();
+    this.scheduleRender();
+  }
+
+  private async trustCurrentProjectMcp(): Promise<void> {
+    const { projectRoot, repoFiles } = discoverProjectMcpFiles(
+      this.opts.cwd,
+      this.opts.mcpConfigPaths ?? [],
+      Boolean(this.opts.disableProjectMcp),
+    );
+    const fingerprint = computeProjectMcpFingerprint(repoFiles);
+    if (!fingerprint) {
+      this.addNotice("info", this.t("notice.mcpNoProjectFiles"));
+      this.scheduleRender();
+      return;
+    }
+    const res = trustMcpProject(projectRoot, fingerprint);
+    if (!res.ok) {
+      this.addNotice("error", this.t("notice.mcpTrustFailed"), res.error ?? "");
+      this.scheduleRender();
+      return;
+    }
+    const snap = this.refreshMcpInventory();
+    if (this.overlay.type === "mcp-viewer") {
+      this.overlay.snapshot = snap;
+      this.overlay.state.statusMessage = this.t("toast.mcpTrusted.title");
+    }
+    if (this.sessionId && !this.busy) {
+      await this.reloadSessionForMcp(this.t("toast.mcpTrusted.title"));
+    } else {
+      this.showToast("success", this.t("toast.mcpTrusted.title"), formatMcpSummaryChip(snap, this.getLocale()));
+    }
+    this.scheduleRender();
+  }
+
+  private async untrustCurrentProjectMcp(): Promise<void> {
+    const { projectRoot } = discoverProjectMcpFiles(
+      this.opts.cwd,
+      this.opts.mcpConfigPaths ?? [],
+      Boolean(this.opts.disableProjectMcp),
+    );
+    const res = untrustMcpProject(projectRoot);
+    if (!res.ok) {
+      this.addNotice("error", this.t("notice.mcpTrustFailed"), res.error ?? "");
+      this.scheduleRender();
+      return;
+    }
+    const snap = this.refreshMcpInventory();
+    if (this.overlay.type === "mcp-viewer") {
+      this.overlay.snapshot = snap;
+      this.overlay.state.statusMessage = this.t("toast.mcpUntrusted.title");
+    }
+    if (this.sessionId && !this.busy) {
+      await this.reloadSessionForMcp(this.t("toast.mcpUntrusted.title"));
+    } else {
+      this.showToast("info", this.t("toast.mcpUntrusted.title"), formatMcpSummaryChip(snap, this.getLocale()));
+    }
+    this.scheduleRender();
+  }
+
+  private async toggleMcpServerByName(
+    serverName: string,
+    disable: boolean,
+    scope?: "project" | "global",
+    sourcePath?: string,
+  ): Promise<void> {
+    const { projectRoot, repoFiles } = discoverProjectMcpFiles(
+      this.opts.cwd,
+      this.opts.mcpConfigPaths ?? [],
+      Boolean(this.opts.disableProjectMcp),
+    );
+    const prevFp = computeProjectMcpFingerprint(repoFiles);
+    const wasTrustedByOmp = Boolean(prevFp && readTrustedMcpProjects()[projectRoot] === prevFp);
+
+    const res = toggleMcpServerDisabled({
+      serverName,
+      scope,
+      sourcePath,
+      disable,
+      cwd: this.opts.cwd,
+      extraConfigPaths: this.opts.mcpConfigPaths,
+      locale: this.getLocale(),
+    });
+    if (!res.ok) {
+      const msg = res.error ?? this.t("notice.mcpToggleFailed");
+      if (this.overlay.type === "mcp-viewer") {
+        this.overlay.state.statusMessage = msg;
+      } else {
+        this.addNotice("error", this.t("notice.mcpToggleFailed"), msg);
+      }
+      this.scheduleRender();
+      return;
+    }
+
+    // Preserve explicit project trust when the user toggles a server in `.agents/mcp_config*.json`
+    if (res.scope === "project" && wasTrustedByOmp) {
+      const nextDiscovery = discoverProjectMcpFiles(
+        this.opts.cwd,
+        this.opts.mcpConfigPaths ?? [],
+        Boolean(this.opts.disableProjectMcp),
+      );
+      const nextFp = computeProjectMcpFingerprint(nextDiscovery.repoFiles);
+      if (nextFp) {
+        trustMcpProject(projectRoot, nextFp);
+      }
+    }
+
+    const snap = this.refreshMcpInventory();
+    const toastTitle = this.t(
+      res.disabled ? "toast.mcpDisabled.title" : "toast.mcpEnabled.title",
+      { name: res.serverName },
+    );
+    if (this.overlay.type === "mcp-viewer") {
+      this.overlay.snapshot = snap;
+      this.overlay.state.statusMessage = toastTitle;
+    }
+    if (this.sessionId && !this.busy) {
+      await this.reloadSessionForMcp(toastTitle);
+    } else {
+      this.showToast("info", toastTitle, res.configPath);
+    }
     this.scheduleRender();
   }
 
@@ -4067,6 +4345,19 @@ export class AgyOmpApp {
     } else if (itemId === "ui:queuedMessages") {
       const mode: QueuedMessageMode = value === "send-immediately" ? "send-immediately" : "queue";
       this.setQueuedMessageMode(mode);
+      return;
+    } else if (itemId === "ui:projectMcpMode") {
+      const mode = normalizeProjectMcpMode(value);
+      this.settings.projectMcpMode = mode;
+      saveProjectMcpMode(mode);
+      saveSettings(this.settings);
+      this.refreshMcpInventory();
+      if (this.sessionId && !this.busy) {
+        void this.reloadSessionForMcp(this.t("toast.mcpReloaded.title"));
+      } else if (this.busy) {
+        this.showToast("info", this.t("toast.mcpReloadPending"));
+      }
+      this.scheduleRender();
       return;
     } else if (itemId === "ui:diffMode") {
       this.settings.diffMode =
@@ -4784,6 +5075,12 @@ export class AgyOmpApp {
     // 1b6. Recent Logs picker keys
     if (this.overlay.type === "log-viewer") {
       this.handleLogViewerKey(this.overlay.state, this.overlay.entries, key);
+      return;
+    }
+
+    // 1b6b. MCP viewer picker keys
+    if (this.overlay.type === "mcp-viewer") {
+      this.handleMcpViewerKey(this.overlay.state, this.overlay.snapshot, key);
       return;
     }
 
@@ -5912,6 +6209,13 @@ export class AgyOmpApp {
       }
     }
 
+    // 4b3b. MCP viewer events (`picker` search, tabs, selection, toggle/reload/trust)
+    if (this.overlay.type === "mcp-viewer") {
+      if (this.handleMcpViewerEvent(this.overlay.state, this.overlay.snapshot, ev)) {
+        return;
+      }
+    }
+
     // 4b4. Git app events (`tabs`, `list`, `input`/`editor` native edit, git-* actions)
     if (this.overlay.type === "git-app") {
       if (this.handleGitAppEvent(this.overlay.state, ev)) {
@@ -6660,6 +6964,199 @@ export class AgyOmpApp {
         return true;
       }
       if (ev.act === "logs-close" || ev.act === "close" || ev.act === "escape") {
+        this.overlay = { type: "none" };
+        this.syncFocus();
+        this.scheduleRender();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private getMcpViewerScopes(snapshot: McpInventorySnapshot): McpScopeFilter[] {
+    const scopes: McpScopeFilter[] = ["all", "project", "global", "plugin"];
+    if (snapshot.servers.some((s) => s.scope === "client")) {
+      scopes.push("client");
+    }
+    return scopes;
+  }
+
+  private toggleSelectedMcpRecord(
+    state: McpViewerState,
+    snapshot: McpInventorySnapshot,
+  ): void {
+    const { rows } = filterMcpRecords(snapshot, state);
+    const target =
+      (state.selectedId ? rows.find((r) => r.itemId === state.selectedId) : undefined) ?? rows[0];
+    if (!target) return;
+    const rec = target.record;
+    if (!rec.mutable || rec.status === "disabled-by-setting") {
+      state.statusMessage = this.t("mcp.msg.immutable");
+      this.scheduleRender();
+      return;
+    }
+    const disable = rec.status !== "disabled";
+    void this.toggleMcpServerByName(
+      rec.name,
+      disable,
+      rec.scope as "project" | "global",
+      rec.sourcePath,
+    );
+  }
+
+  private handleMcpViewerKey(
+    state: McpViewerState,
+    snapshot: McpInventorySnapshot,
+    key: KeyEvent,
+  ): void {
+    if (key.name === "escape") {
+      this.overlay = { type: "none" };
+      this.syncFocus();
+      this.scheduleRender();
+      return;
+    }
+    const { rows } = filterMcpRecords(snapshot, state);
+    if (key.name === "tab") {
+      const scopes = this.getMcpViewerScopes(snapshot);
+      const idx = scopes.indexOf(state.scopeFilter);
+      state.scopeFilter = scopes[(idx + (key.shift ? -1 : 1) + scopes.length) % scopes.length]!;
+      this.scheduleRender();
+      return;
+    }
+    if (
+      key.name === "up" ||
+      key.name === "down" ||
+      key.name === "pageup" ||
+      key.name === "pagedown" ||
+      (key.ctrl && (key.name === "n" || key.name === "p"))
+    ) {
+      if (rows.length === 0) return;
+      const curIdx = Math.max(
+        0,
+        rows.findIndex((r) => r.itemId === state.selectedId),
+      );
+      if (key.name === "pageup" || key.name === "pagedown") {
+        const step = key.name === "pagedown" ? 10 : -10;
+        const nextIdx = Math.max(0, Math.min(rows.length - 1, curIdx + step));
+        state.selectedId = rows[nextIdx]!.itemId;
+      } else {
+        const delta = key.name === "down" || (key.ctrl && key.name === "n") ? 1 : -1;
+        state.selectedId = rows[(curIdx + delta + rows.length) % rows.length]!.itemId;
+      }
+      this.scheduleRender();
+      return;
+    }
+    if (key.ctrl && key.name === "r") {
+      const fresh = this.refreshMcpInventory();
+      if (this.overlay.type === "mcp-viewer") {
+        this.overlay.snapshot = fresh;
+      }
+      if (this.sessionId && !this.busy) {
+        void this.reloadSessionForMcp(this.t("toast.mcpReloaded.title")).then(() => {
+          if (this.overlay.type === "mcp-viewer") {
+            this.overlay.snapshot = this.mcpInventory ?? this.refreshMcpInventory();
+            this.overlay.state.statusMessage = this.t("toast.mcpReloaded.title");
+            this.scheduleRender();
+          }
+        });
+      } else {
+        state.statusMessage = this.busy
+          ? this.t("toast.mcpReloadPending")
+          : this.t("toast.mcpReloaded.title");
+        this.scheduleRender();
+      }
+      return;
+    }
+    if (key.name === "enter") {
+      this.toggleSelectedMcpRecord(state, snapshot);
+      return;
+    }
+    if (key.name === "backspace") {
+      if (state.query.length > 0) {
+        state.query = state.query.slice(0, -1);
+        this.scheduleRender();
+      }
+      return;
+    }
+    if (key.text && !key.ctrl && !key.alt && !key.meta) {
+      state.query += key.text;
+      this.scheduleRender();
+    }
+  }
+
+  private handleMcpViewerEvent(
+    state: McpViewerState,
+    snapshot: McpInventorySnapshot,
+    ev: TspEvent,
+  ): boolean {
+    if (ev.id !== MCP_VIEWER_PICKER_ID) return false;
+    if (ev.ev === "select" && typeof ev.item === "string") {
+      state.selectedId = ev.item;
+      this.scheduleRender();
+      return true;
+    }
+    if (ev.ev === "activate" && typeof ev.item === "string") {
+      state.selectedId = ev.item;
+      this.toggleSelectedMcpRecord(state, snapshot);
+      return true;
+    }
+    if (ev.ev === "search" || ev.ev === "change") {
+      const next =
+        typeof ev.text === "string"
+          ? ev.text
+          : typeof ev.value === "string"
+            ? ev.value
+            : null;
+      if (next !== null) {
+        state.query = next;
+        this.scheduleRender();
+        return true;
+      }
+    }
+    if (ev.ev === "action") {
+      if (ev.act === "tab" && typeof ev.value === "string") {
+        const scopes = this.getMcpViewerScopes(snapshot);
+        if (scopes.includes(ev.value as McpScopeFilter)) {
+          state.scopeFilter = ev.value as McpScopeFilter;
+          this.scheduleRender();
+        }
+        return true;
+      }
+      if (ev.act === "mcp-toggle") {
+        this.toggleSelectedMcpRecord(state, snapshot);
+        return true;
+      }
+      if (ev.act === "mcp-reload") {
+        state.statusMessage = undefined;
+        const fresh = this.refreshMcpInventory();
+        if (this.overlay.type === "mcp-viewer") {
+          this.overlay.snapshot = fresh;
+        }
+        if (this.sessionId && !this.busy) {
+          void this.reloadSessionForMcp(this.t("toast.mcpReloaded.title")).then(() => {
+            if (this.overlay.type === "mcp-viewer") {
+              this.overlay.snapshot = this.mcpInventory ?? this.refreshMcpInventory();
+              this.overlay.state.statusMessage = this.t("toast.mcpReloaded.title");
+              this.scheduleRender();
+            }
+          });
+        } else {
+          state.statusMessage = this.busy
+            ? this.t("toast.mcpReloadPending")
+            : this.t("toast.mcpReloaded.title");
+          this.scheduleRender();
+        }
+        return true;
+      }
+      if (ev.act === "mcp-trust") {
+        if (snapshot.projectTrusted) {
+          void this.untrustCurrentProjectMcp();
+        } else {
+          void this.trustCurrentProjectMcp();
+        }
+        return true;
+      }
+      if (ev.act === "mcp-close" || ev.act === "close" || ev.act === "escape") {
         this.overlay = { type: "none" };
         this.syncFocus();
         this.scheduleRender();
@@ -7694,6 +8191,7 @@ function loadSettings(): UiSettings {
   const parsed = readOmpSettings() as Partial<UiSettings>;
   const merged: UiSettings = { ...DEFAULT_SETTINGS, ...parsed };
   merged.language = normalizeLanguagePreference(parsed.language);
+  merged.projectMcpMode = normalizeProjectMcpMode(parsed.projectMcpMode);
   merged.gitViewMode =
     parsed.gitViewMode === "file" ||
     parsed.gitViewMode === "split" ||
