@@ -201,6 +201,34 @@ When the main turn ends, choose **Follow up** on a linked, idle child. Check the
 | `Ctrl+V` / `Alt+V` (or drag-drop) | Paste clipboard images, copied/dropped image files (PNG/JPEG/GIF/WebP/BMP), or auto-collapse large pastes (`Ctrl+Shift+V` pastes raw text) |
 | `Enter` / `Alt+Enter` / `Ctrl+Enter` / `Ctrl+Q` / `Esc` | Send prompt (`Queue` or `Steer` while busy per `queuedMessages` in `/config`) / Alternate submit (`Steer ↔ Queue`) / Always queue (`Ctrl+Q`) / Close overlay, cancel turn (returning queued prompts to editor), or deny permission |
 
+## Architecture & Diagrams
+
+Visual overviews of the runtime boundaries, module dependency layers, and request-to-render flow (see [docs/diagrams/](docs/diagrams/) for summary notes and full HTML editorial pages):
+
+### System Architecture & Runtime Boundaries
+
+Dual-runtime architecture for Google Antigravity (`agy acp --process-per-session`): the transparent ACP proxy (`agy-acp-omp`) and standalone TSP client (`agy-omp`) share `src/acp/*` and `src/commands/*`, while standalone mode embeds the loopback `agy_ask` HTTP MCP server and persists local state (`settings`, `forks.sqlite`, `usage.sqlite`, and `panes/*.json` for the Luau recovery plugin).
+
+![agy-omp System Architecture](docs/diagrams/architecture.svg)
+
+Source HTML: [docs/diagrams/architecture.html](docs/diagrams/architecture.html)
+
+### Core Module Layers & Dependencies
+
+Four dependency ranks showing `src/acp/*` and `src/editor/*` as shared fan-in hubs (`3 IN`), `src/commands/registry.ts` as a shared leaf module, and the cross-layer cycle where `src/git/client.ts` imports four `src/ui/*` helpers (`diff-util.ts`, `media.ts`, `review-path.ts`, `transcript.ts`).
+
+![agy-omp Core Module Dependency Graph](docs/diagrams/modules.svg)
+
+Source HTML: [docs/diagrams/modules.html](docs/diagrams/modules.html)
+
+### User Request to TSP Render Flow
+
+End-to-end decision flow from composer submission (`submitComposer()` / `submitPromptText()`): local overlays and isolated `/btw` / `/tan` side turns, `Queue` vs `Steer` handling while busy, `session/request_permission` and loopback `agy_ask` callbacks, and incremental `tsp/differ` terminal rendering.
+
+![agy-omp Core Interaction Flow](docs/diagrams/flow.svg)
+
+Source HTML: [docs/diagrams/flow.html](docs/diagrams/flow.html)
+
 ## Development & Tests
 
 ```sh

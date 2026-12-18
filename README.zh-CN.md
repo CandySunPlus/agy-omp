@@ -201,6 +201,34 @@ agy 委派任务时，点开托盘卡片或代理状态条即可查看详情。`
 | `Ctrl+V` / `Alt+V`（或拖放） | 粘贴剪贴板图片、复制/拖入的图片文件（PNG/JPEG/GIF/WebP/BMP），或自动折叠大段文本粘贴（`Ctrl+Shift+V` 粘贴原始文本） |
 | `Enter` / `Alt+Enter` / `Ctrl+Enter` / `Ctrl+Q` / `Esc` | 发送提示词（忙碌时按 `/config` 中的 `queuedMessages` 设置执行排队 `Queue` 或引导 `Steer`） / 临时切换提交方式（`引导 ↔ 排队`） / 始终排队（`Ctrl+Q`） / 关闭弹窗、中止当前轮次（并将排队消息还原回输入框）或拒绝权限请求 |
 
+## 架构与流程图
+
+项目运行边界、核心模块依赖与交互主流程图示（完整 HTML 编辑版与摘要说明见 [docs/diagrams/](docs/diagrams/)）：
+
+### 系统架构与运行边界
+
+面向 Google Antigravity（`agy acp --process-per-session`）的双形态运行时架构：透明 ACP 代理（`agy-acp-omp`）与独立 TSP 富终端客户端（`agy-omp`）共用协议内核（`src/acp/*`、`src/commands/*`）；独立客户端内置本机 `agy_ask` HTTP MCP 回调，并在本地持久化配置、分支（`forks.sqlite`）、用量（`usage.sqlite`）与窗格恢复状态（`panes/*.json`）。
+
+![agy-omp 系统架构图](docs/diagrams/architecture.svg)
+
+HTML 源文件：[docs/diagrams/architecture.html](docs/diagrams/architecture.html)
+
+### 核心模块分层与依赖关系
+
+按运行时依赖深度划分为四层：`src/acp/*` 与 `src/editor/*` 并列为最高扇入枢纽（`3 IN`），`src/commands/registry.ts` 作为叶模块供双入口复用，同时 `src/git/client.ts` 反向导入 4 个 `src/ui/*` 文件构成跨层依赖环。
+
+![agy-omp 核心模块依赖图](docs/diagrams/modules.svg)
+
+HTML 源文件：[docs/diagrams/modules.html](docs/diagrams/modules.html)
+
+### 用户请求提交到 TSP 上屏主流程
+
+描述输入经 `submitComposer()` 与 `submitPromptText()` 后的完整决策链：本地面板与独立支线分流、忙碌态队列/引导、权限审批与 `agy_ask` 表单交互，以及 `tsp/differ` 流式增量渲染闭环。
+
+![agy-omp 核心交互流程图](docs/diagrams/flow.svg)
+
+HTML 源文件：[docs/diagrams/flow.html](docs/diagrams/flow.html)
+
 ## 开发与测试
 
 ```sh
