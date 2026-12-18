@@ -1,0 +1,342 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional version override (must match package.json & plugin/plugin.toml)'
+        required: false
+        type: string
+      prerelease:
+        description: 'Mark GitHub Release as prerelease'
+        required: false
+        type: boolean
+        default: false
+      force:
+        description: 'Re-upload assets if release already exists'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare-and-build:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.meta.outputs.should_release }}
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      release_exists: ${{ steps.meta.outputs.release_exists }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Check release metadata & branch guard
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
+          GITHUB_REF_SHORT: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version || '' }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease || false }}
+          INPUT_FORCE: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$GITHUB_REF_FULL" != "refs/heads/main" ]; then
+            echo "::error::Manual release dispatch must run from the main branch (got $GITHUB_REF_FULL)."
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "push" ] && [[ "$GITHUB_REF_FULL" == refs/tags/* ]]; then
+            git fetch origin main --quiet || true
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::Tag $GITHUB_REF_SHORT ($GITHUB_SHA) is not an ancestor of origin/main."
+              exit 1
+            fi
+          fi
+
+          VERSION="$(bun -e '
+            import { readFileSync } from "node:fs";
+            import { assertVersionsSynced, parsePluginTomlVersion } from "./scripts/build-release.ts";
+            const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+            const pluginVer = parsePluginTomlVersion(readFileSync("plugin/plugin.toml", "utf8"));
+            const expected = process.env.INPUT_VERSION ? process.env.INPUT_VERSION : undefined;
+            console.log(assertVersionsSynced(pkg.version ?? "", pluginVer, expected));
+          ')"
+          TAG="v${VERSION}"
+
+          if [ "$EVENT_NAME" = "push" ] && [[ "$GITHUB_REF_FULL" == refs/tags/* ]] && [ "$GITHUB_REF_SHORT" != "$TAG" ]; then
+            echo "::error::Tag $GITHUB_REF_SHORT does not match repository version $TAG."
+            exit 1
+          fi
+
+          RELEASE_EXISTS=false
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            RELEASE_EXISTS=true
+          fi
+
+          TAG_EXISTS=false
+          TAG_COMMIT=""
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            TAG_EXISTS=true
+            TAG_COMMIT="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+          fi
+
+          SHOULD_RELEASE=true
+          if [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF_FULL" = "refs/heads/main" ]; then
+            if [ "$RELEASE_EXISTS" = "true" ] || { [ "$TAG_EXISTS" = "true" ] && [ "$TAG_COMMIT" != "$GITHUB_SHA" ]; }; then
+              SHOULD_RELEASE=false
+              {
+                echo "## Release skipped for \`${TAG}\`"
+                echo ""
+                echo "Release or tag \`${TAG}\` already exists, so pushing to \`main\` did not cut a duplicate release."
+                echo ""
+                echo "To publish a new version:"
+                echo '```sh'
+                echo "bun run release:bump patch   # or minor | major | X.Y.Z"
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          elif [ "$RELEASE_EXISTS" = "true" ] && [ "$INPUT_FORCE" != "true" ]; then
+            echo "::error::Release $TAG already exists. Bump version or re-run workflow_dispatch with force=true."
+            exit 1
+          fi
+
+          PRERELEASE=false
+          if [[ "$VERSION" == *-* ]] || [ "$INPUT_PRERELEASE" = "true" ]; then
+            PRERELEASE=true
+          fi
+
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "release_exists=${RELEASE_EXISTS}" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests
+        run: bun test
+
+      - name: Lint install.sh
+        run: shellcheck install.sh
+
+      - name: Build release assets
+        if: steps.meta.outputs.should_release == 'true'
+        run: bun run build:release -- --out-dir dist/release --version "${{ steps.meta.outputs.version }}"
+
+      - name: Upload build artifact
+        if: steps.meta.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: dist/release
+          if-no-files-found: error
+
+  verify-installers:
+    needs: prepare-and-build
+    if: needs.prepare-and-build.outputs.should_release == 'true'
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Run unit tests
+        run: bun test
+
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist/release
+
+      - name: Verify install.sh & uninstall (POSIX)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare-and-build.outputs.tag }}
+          VERSION: ${{ needs.prepare-and-build.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist/release && sha256sum -c SHA256SUMS.txt)
+          else
+            (cd dist/release && shasum -a 256 -c SHA256SUMS.txt)
+          fi
+
+          BASE="$RUNNER_TEMP/verify-install"
+          BIN_DIR="$BASE/bin"
+          INSTALL_DIR="$BASE/share/agy-omp"
+          PLUGIN_DIR="$BASE/tern-plugins"
+
+          bash dist/release/install.sh \
+            --archive "dist/release/agy-omp-${TAG}.tar.gz" \
+            --bin-dir "$BIN_DIR" \
+            --install-dir "$INSTALL_DIR" \
+            --tern-plugin-dir "$PLUGIN_DIR"
+
+          OMP_VER="$("$BIN_DIR/agy-omp" --version)"
+          PROXY_VER="$("$BIN_DIR/agy-acp-omp" --version)"
+          test "$OMP_VER" = "agy-omp ${VERSION}"
+          test "$PROXY_VER" = "agy-acp-omp ${VERSION}"
+          test -f "$PLUGIN_DIR/agy-omp/plugin.toml"
+          test -f "$PLUGIN_DIR/agy-omp/host.luau"
+          test -f "$PLUGIN_DIR/agy-omp/window.luau"
+
+          bash dist/release/install.sh \
+            --uninstall \
+            --bin-dir "$BIN_DIR" \
+            --install-dir "$INSTALL_DIR" \
+            --tern-plugin-dir "$PLUGIN_DIR"
+
+          test ! -e "$BIN_DIR/agy-omp"
+          test ! -e "$BIN_DIR/agy-acp-omp"
+          test ! -e "$INSTALL_DIR"
+          test ! -e "$PLUGIN_DIR/agy-omp"
+
+      - name: Verify install.ps1 & uninstall (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TAG: ${{ needs.prepare-and-build.outputs.tag }}
+          VERSION: ${{ needs.prepare-and-build.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $base = Join-Path $env:RUNNER_TEMP "verify-install"
+          $binDir = Join-Path $base "bin"
+          $installDir = Join-Path $base "app-root"
+          $pluginDir = Join-Path $base "tern-plugins"
+
+          & .\dist\release\install.ps1 `
+            -Archive ".\dist\release\agy-omp-$($env:TAG).zip" `
+            -BinDir $binDir `
+            -InstallDir $installDir `
+            -TernPluginDir $pluginDir `
+            -NoModifyPath
+
+          $ompVer = (& (Join-Path $binDir "agy-omp.cmd") --version).Trim()
+          $ompPsVer = (& (Join-Path $binDir "agy-omp.ps1") --version).Trim()
+          $proxyVer = (& (Join-Path $binDir "agy-acp-omp.cmd") --version).Trim()
+
+          if ($ompVer -ne "agy-omp $($env:VERSION)") { throw "Unexpected agy-omp.cmd version: $ompVer" }
+          if ($ompPsVer -ne "agy-omp $($env:VERSION)") { throw "Unexpected agy-omp.ps1 version: $ompPsVer" }
+          if ($proxyVer -ne "agy-acp-omp $($env:VERSION)") { throw "Unexpected agy-acp-omp.cmd version: $proxyVer" }
+          if (-not (Test-Path (Join-Path $pluginDir "agy-omp\plugin.toml"))) { throw "Missing plugin.toml" }
+          if (-not (Test-Path (Join-Path $pluginDir "agy-omp\host.luau"))) { throw "Missing host.luau" }
+          if (-not (Test-Path (Join-Path $pluginDir "agy-omp\window.luau"))) { throw "Missing window.luau" }
+
+          & .\dist\release\install.ps1 `
+            -Uninstall `
+            -BinDir $binDir `
+            -InstallDir $installDir `
+            -TernPluginDir $pluginDir `
+            -NoModifyPath
+
+          if (Test-Path (Join-Path $binDir "agy-omp.cmd")) { throw "agy-omp.cmd was not removed" }
+          if (Test-Path (Join-Path $binDir "agy-acp-omp.cmd")) { throw "agy-acp-omp.cmd was not removed" }
+          if (Test-Path $installDir) { throw "$installDir was not removed" }
+          if (Test-Path (Join-Path $pluginDir "agy-omp")) { throw "Tern plugin dir was not removed" }
+
+  publish:
+    needs: [prepare-and-build, verify-installers]
+    if: needs.prepare-and-build.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist/release
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare-and-build.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare-and-build.outputs.prerelease }}
+          RELEASE_EXISTS: ${{ needs.prepare-and-build.outputs.release_exists }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          ASSETS=(
+            "dist/release/agy-omp-${TAG}.tar.gz"
+            "dist/release/agy-omp-${TAG}.zip"
+            "dist/release/SHA256SUMS.txt"
+            "dist/release/install.sh"
+            "dist/release/install.ps1"
+          )
+
+          NOTES_HEADER="$(sed -e "s|__TAG__|${TAG}|g" -e "s|__REPO__|${REPO}|g" <<'EOF'
+          ## Quick Install
+
+          > Requires [Bun](https://bun.sh/) on your machine (`curl -fsSL https://bun.sh/install | bash`).
+
+          ### Linux / macOS
+          ```sh
+          curl -fsSL https://github.com/__REPO__/releases/download/__TAG__/install.sh | bash -s -- --version __TAG__
+          ```
+
+          Latest release from `main`:
+          ```sh
+          curl -fsSL https://raw.githubusercontent.com/__REPO__/main/install.sh | bash
+          ```
+
+          ### Windows (PowerShell)
+          ```powershell
+          & ([scriptblock]::Create((irm https://github.com/__REPO__/releases/download/__TAG__/install.ps1))) -Version __TAG__
+          ```
+
+          Latest release from `main`:
+          ```powershell
+          irm https://raw.githubusercontent.com/__REPO__/main/install.ps1 | iex
+          ```
+          EOF
+          )"
+
+          if [ "$RELEASE_EXISTS" = "true" ]; then
+            gh release upload "$TAG" --clobber "${ASSETS[@]}"
+            gh release edit "$TAG" --notes "$NOTES_HEADER" --prerelease="$PRERELEASE"
+          else
+            CREATE_ARGS=(
+              "$TAG"
+              --target "$GITHUB_SHA"
+              --title "$TAG"
+              --notes "$NOTES_HEADER"
+              --generate-notes
+            )
+            if [ "$PRERELEASE" = "true" ]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh release create "${CREATE_ARGS[@]}" "${ASSETS[@]}"
+          fi

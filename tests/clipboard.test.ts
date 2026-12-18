@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   bmpToPng,
   dibToPng,
@@ -191,7 +192,7 @@ describe("clipboard, image decoding & large paste helpers", () => {
     expect(extractImageFilePaths(`"${pngPath}" "${bmpPath}"`)).toEqual([pngPath, bmpPath]);
 
     // file:// URI
-    const fileUri = `file:///${pngPath.replace(/\\/g, "/").replace(/ /g, "%20")}`;
+    const fileUri = pathToFileURL(pngPath).href;
     expect(extractImageFilePaths(fileUri)).toEqual([pngPath]);
 
     // Mixed image + non-image text must NOT hijack paste

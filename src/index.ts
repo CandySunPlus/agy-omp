@@ -3,19 +3,23 @@ import { resolve } from "node:path";
 import { readSavedLanguage } from "./acp/omp-settings.ts";
 import { AgyOmpApp, type AppLaunchOptions } from "./app.ts";
 import { type Locale, normalizeLanguagePreference, resolveLocale, t } from "./i18n/index.ts";
+import { AGY_OMP_VERSION } from "./version.ts";
 
-function parseArgs(argv: string[]): { opts: AppLaunchOptions; showHelp: boolean } {
+function parseArgs(argv: string[]): { opts: AppLaunchOptions; showHelp: boolean; showVersion: boolean } {
   const opts: AppLaunchOptions = {
     cwd: process.cwd(),
     addDirs: [],
   };
   let showHelp = false;
+  let showVersion = false;
   const positional: string[] = [];
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "-h" || a === "--help") {
       showHelp = true;
+    } else if (a === "-v" || a === "--version") {
+      showVersion = true;
     } else if (a === "-c" || a === "--continue") {
       opts.continueLatest = true;
     } else if (a === "-r" || a === "--resume" || a === "--conversation") {
@@ -47,7 +51,7 @@ function parseArgs(argv: string[]): { opts: AppLaunchOptions; showHelp: boolean 
     opts.initialPrompt = positional.join(" ");
   }
 
-  return { opts, showHelp };
+  return { opts, showHelp, showVersion };
 }
 
 function printHelp(locale: Locale): void {
@@ -68,13 +72,18 @@ function printHelp(locale: Locale): void {
       `  --agent <name>                  ${t(locale, "cli.help.agent")}`,
       `  --sandbox                       ${t(locale, "cli.help.sandbox")}`,
       `  --dangerously-skip-permissions  ${t(locale, "cli.help.skipPerms")}`,
+      `  -v, --version                   ${t(locale, "cli.help.version")}`,
       `  -h, --help                      ${t(locale, "cli.help.help")}`,
       "",
     ].join("\n"),
   );
 }
 
-const { opts, showHelp } = parseArgs(process.argv.slice(2));
+const { opts, showHelp, showVersion } = parseArgs(process.argv.slice(2));
+if (showVersion) {
+  process.stdout.write(`agy-omp ${AGY_OMP_VERSION}\n`);
+  process.exit(0);
+}
 if (showHelp) {
   const locale = resolveLocale(opts.initialLanguage ?? readSavedLanguage());
   printHelp(locale);

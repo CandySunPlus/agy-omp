@@ -755,6 +755,7 @@ export const en = {
   "cli.help.agent": "Antigravity agent profile",
   "cli.help.sandbox": "Run Antigravity with terminal sandbox enabled",
   "cli.help.skipPerms": "Auto-approve tool permission requests",
+  "cli.help.version": "Show version",
   "cli.help.help": "Show this help",
 
   // ACP proxy

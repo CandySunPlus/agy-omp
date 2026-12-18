@@ -25,6 +25,8 @@
     "proxy": "bun run src/acp-proxy.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
+    "build:release": "bun run scripts/build-release.ts",
+    "release:bump": "bun run scripts/bump-version.ts",
     "parity:check": "bun run scripts/omp-parity.ts check",
     "parity:update": "bun run scripts/omp-parity.ts update",
     "parity:inventory": "bun run scripts/omp-parity.ts inventory"
