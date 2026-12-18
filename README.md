@@ -99,10 +99,10 @@ You can bind any preferred shortcuts to these commands in **Settings › Keyboar
 | `/sessions` (`/resume`) / `/fork` | Browse & resume previous sessions (with folder scope toggle), or fork current conversation |
 | `/new` / `/copy` / `/clear` | Start a new session / Copy last answer (OSC 52) / Clear visible transcript |
 | `/config` (`/settings`) | Open unified settings & ACP config picker (`Ctrl+O` toggles all tool outputs, `Ctrl+T` toggles to-do) |
-| `/help` or `?` (empty prompt) | Show commands, skills & shortcuts modal (`Esc` twice clears draft, `Alt+Up` edits queued prompt) |
+| `/help` or `?` (empty prompt) | Show commands, skills & shortcuts modal (`Esc` twice clears draft; `Alt+Up` / `Shift+Up` or clicking a queued item edits it before dispatch) |
 | `/`, `--`, or `@` in composer | Caret-anchored inline autocomplete (`Tab` accepts ghost completion without sending, `/skill:` opens skills inline) |
 | `Ctrl+V` / `Alt+V` (or drag-drop) | Paste clipboard images, copied/dropped image files (PNG/JPEG/GIF/WebP/BMP), or auto-collapse large pastes (`Ctrl+Shift+V` pastes raw text) |
-| `Enter` / `Ctrl+Enter` / `Esc` | Send prompt / Queue prompt after turn (`Ctrl+Q`) / Close overlay, cancel turn, or deny permission |
+| `Enter` / `Alt+Enter` / `Ctrl+Enter` / `Ctrl+Q` / `Esc` | Send prompt (`Queue` or `Steer` while busy per `queuedMessages` in `/config`) / Alternate submit (`Steer ↔ Queue`) / Always queue (`Ctrl+Q`) / Close overlay, cancel turn (returning queued prompts to editor), or deny permission |
 
 ## Development & Tests
 

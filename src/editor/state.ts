@@ -17,6 +17,9 @@ export interface EditorDecor {
   from: number;
   to: number;
   s: string;
+  atom?: boolean;
+  plain?: string;
+  blob?: string;
 }
 
 interface Snapshot {
@@ -291,7 +294,7 @@ export class EditorState {
   /**
    * Highlight `/command`, `/skill:name`, command `--flags`, `@path`, and `[Paste #N]` tokens in accent color inside Tern's `editor`.
    */
-  getDecorations(): EditorDecor[] {
+  getDecorations(pastedTexts?: ReadonlyArray<{ token: string; content: string }>): EditorDecor[] {
     const decors: EditorDecor[] = [];
 
     // Leading & inline slash commands / skills
@@ -321,10 +324,17 @@ export class EditorState {
       decors.push({ from, to, s: "accent" });
     }
 
-    // Collapsed large paste placeholder tokens: `[Paste #1, +24 lines]`
+    // Collapsed large paste placeholder tokens: `[Paste #1, +24 lines]` (atomic ranges for Tern)
     const pasteRegex = /\[Paste #\d+(?:,[^\]]*)?\]/g;
     while ((m = pasteRegex.exec(this.text)) !== null) {
-      decors.push({ from: m.index, to: m.index + m[0].length, s: "accent" });
+      const matched = pastedTexts?.find((p) => p.token === m![0]);
+      decors.push({
+        from: m.index,
+        to: m.index + m[0].length,
+        s: "accent",
+        atom: true,
+        ...(matched ? { plain: matched.content } : {}),
+      });
     }
 
     decors.sort((a, b) => a.from - b.from);

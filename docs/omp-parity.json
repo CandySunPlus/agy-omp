@@ -1,33 +1,37 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-18T04:59:25.382Z",
+  "updatedAt": "2026-12-18T05:45:35.559Z",
   "upstreams": {
     "omp": {
       "repo": "https://github.com/can1357/oh-my-pi.git",
       "branch": "main",
-      "baselineSha": null,
+      "baselineSha": "e685ac70ca400aa0817e881a554ef27554fb690b",
       "sparsePaths": [
         "packages/wire",
         "packages/tui",
-        "packages/coding-agent/src/modes"
+        "packages/coding-agent/src/modes",
+        "packages/coding-agent/src/ui"
       ],
       "watchPaths": [
         "packages/wire/src/tsp.ts",
         "packages/wire/src",
         "packages/tui/src/native",
         "packages/tui/src",
-        "packages/coding-agent/src/modes/interactive"
+        "packages/coding-agent/src/modes/interactive",
+        "packages/coding-agent/src/ui"
       ],
       "scanPaths": [
         "packages/wire/src",
-        "packages/tui/src",
-        "packages/coding-agent/src/modes"
+        "packages/tui/src/native",
+        "packages/tui/src/term/painters",
+        "packages/coding-agent/src/modes",
+        "packages/coding-agent/src/ui"
       ]
     },
     "ternSdk": {
       "repo": "https://github.com/stencil-hq/tern-sdk.git",
       "branch": "main",
-      "baselineSha": null,
+      "baselineSha": "1744b93e40361f93dd44066344e42ac2888f4daf",
       "sparsePaths": [
         "typescript",
         "plugins"
@@ -81,7 +85,10 @@
         "src/ui/diff-util.ts"
       ],
       "omp": [
-        "packages/coding-agent/src/modes/interactive"
+        "packages/coding-agent/src/modes/interactive",
+        "packages/coding-agent/src/ui/welcome",
+        "packages/coding-agent/src/ui/transcript",
+        "packages/coding-agent/src/ui/tools"
       ]
     },
     {
@@ -90,7 +97,10 @@
         "src/ui/composer.ts"
       ],
       "omp": [
-        "packages/coding-agent/src/modes/interactive"
+        "packages/coding-agent/src/modes/interactive",
+        "packages/coding-agent/src/ui/composer",
+        "packages/coding-agent/src/ui/dock",
+        "packages/coding-agent/src/ui/status"
       ]
     },
     {
@@ -99,7 +109,9 @@
         "src/ui/overlays.ts"
       ],
       "omp": [
-        "packages/coding-agent/src/modes/interactive"
+        "packages/coding-agent/src/modes/interactive",
+        "packages/coding-agent/src/ui/overlays",
+        "packages/coding-agent/src/ui/forms"
       ]
     },
     {
@@ -108,7 +120,8 @@
         "src/ui/prefs.ts"
       ],
       "omp": [
-        "packages/coding-agent/src/modes/interactive"
+        "packages/coding-agent/src/modes/interactive",
+        "packages/coding-agent/src/ui/overlays"
       ]
     },
     {
@@ -117,7 +130,9 @@
         "src/app.ts"
       ],
       "omp": [
-        "packages/coding-agent/src/modes/interactive"
+        "packages/coding-agent/src/modes/interactive",
+        "packages/coding-agent/src/ui/shell",
+        "packages/coding-agent/src/ui/keys"
       ]
     },
     {

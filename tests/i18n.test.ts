@@ -160,11 +160,11 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
         },
       ],
     });
-    const welcome = main.c?.[0];
+    const welcome = main.c?.[0]?.c?.[1];
     expect(
       welcome?.c?.find((n) => n.id === "main.e0.lockup")?.c?.find((n) => n.id === "main.e0.lockup.mark")
         ?.c?.find((n) => n.id === "main.e0.lockup.mark.version")?.p?.spans,
-    ).toEqual([{ t: "正在连接…", s: "dim" }]);
+    ).toEqual([{ t: "正在连接…", s: "dim mono" }]);
     expect(main.c?.[1]?.c?.[0]?.c?.[0]?.c?.[1]?.p?.spans).toEqual([{ t: "思考中…", s: "muted" }]);
     expect(main.c?.[2]?.c?.[0]?.c?.[0]?.p?.spans).toEqual([{ t: "已思考", s: "muted" }]);
     expect(main.c?.[3]?.p?.title).toBe("命令");
@@ -194,7 +194,107 @@ describe("bilingual UI builders, CommandRegistry, Usage, CLI & ACP proxy", () =>
     expect(dock.c?.[0]?.c?.[0]?.c?.find((n) => n.id === "dock.hud.working.stop")?.c?.[1]?.p?.text).toBe("停止");
     const composer = dock.c?.[2];
     const editor = composer?.c?.find((n) => n.id === "dock.composer.line")?.c?.[0];
-    expect(editor?.p?.placeholder).toContain("向 Antigravity 提问");
+    expect(editor?.p?.placeholder).toContain("排队后续消息");
+    const extras = composer?.c
+      ?.find((n) => n.id === "dock.composer.bar")
+      ?.c?.find((n) => n.id === "dock.composer.bar.extras");
+    expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")?.p?.text).toBe("排队");
+
+    const steerDock = buildDockRegion({
+      draftText: "",
+      cursor: 0,
+      decor: [],
+      busy: true,
+      connecting: false,
+      workingLabel: "正在引导…",
+      turnStartedAt: 1000,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: "High",
+      hasModeOption: true,
+      hasEffortOption: true,
+      usage: null,
+      tokensPerSec: 0,
+      settings: { ...zhSettings, queuedMessages: "send-immediately" },
+      now: 2000,
+    });
+    const steerExtras = steerDock.c?.[1]
+      ?.c?.find((n) => n.id === "dock.composer.bar")
+      ?.c?.find((n) => n.id === "dock.composer.bar.extras");
+    expect(steerExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")?.p?.text).toBe("引导");
+
+    const idleDock = buildDockRegion({
+      draftText: "",
+      cursor: 0,
+      decor: [],
+      busy: false,
+      connecting: false,
+      workingLabel: "处理中",
+      turnStartedAt: null,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: "High",
+      hasModeOption: true,
+      hasEffortOption: true,
+      usage: null,
+      tokensPerSec: 0,
+      settings: zhSettings,
+      now: 2000,
+    });
+    expect(idleDock.c?.[0]?.c?.find((n) => n.id === "dock.composer.line")?.c?.[0]?.p?.placeholder).toContain(
+      "向 Antigravity 提问",
+    );
+
+    const sessionPrefsNode = buildPrefsNode(
+      { page: "session", query: "", cursor: 0, focus: null },
+      {
+        settings: zhSettings,
+        configOptions: [],
+        legacyModels: null,
+        modes: null,
+        modelId: "neon",
+        modelLabel: "Gemini 4 Neon",
+        modeId: "default",
+        effortValue: "high",
+        effortSteps: [{ id: "high", label: "High" }],
+        orchestrator: { planner: DEFAULT_ORCH_PLANNER, executor: DEFAULT_ORCH_EXECUTOR },
+        isOrchestrator: false,
+      },
+    );
+    const sessionSections = sessionPrefsNode.p?.sections as Array<{
+      id: string;
+      rows: Array<{ id: string; label: string }>;
+    }>;
+    expect(
+      sessionSections.find((s) => s.id === "execution")?.rows.find((r) => r.id === "ui:queuedMessages")?.label,
+    ).toBe("排队消息");
+
+    const pastePreviewLayer = buildLayerRegion({
+      locale: "zh",
+      overlay: {
+        type: "paste-preview",
+        data: {
+          paste: {
+            n: 2,
+            token: "[Paste #2, +3 lines]",
+            content: "a\nb\nc",
+            lineCount: 3,
+            charCount: 5,
+          },
+          supportsDocKind: true,
+        },
+      },
+      completion: null,
+      permission: null,
+    });
+    expect(pastePreviewLayer.c?.[0]?.p?.head).toBe("粘贴 #2");
+    expect(pastePreviewLayer.c?.[0]?.p?.meta).toBe("+3 行");
 
     const prefsNode = buildPrefsNode(
       { page: "display", query: "", cursor: 0, focus: null },

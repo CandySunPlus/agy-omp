@@ -31,6 +31,7 @@ export interface ComposerContext {
   usage: AcpUsageUpdate | null;
   quota?: AgyQuotaSnapshot | null;
   tokensPerSec: number;
+  supportsRateKind?: boolean;
   planEntries?: AcpPlanEntry[];
   settings: UiSettings;
   locale?: Locale;
@@ -47,6 +48,8 @@ export const DRAFT_EDITOR_ID = "dock.composer.line.input";
 export function buildDockRegion(ctx: ComposerContext): TspNode {
   const locale = localeFromSettings(ctx.settings, ctx.locale);
   const dockChildren: TspNode[] = [];
+  const queuedMode =
+    ctx.settings.queuedMessages === "send-immediately" ? "send-immediately" : "queue";
 
   // 1. Active working status row (`dock.hud` -> `omp.working`)
   if (ctx.busy && ctx.turnStartedAt !== null) {
@@ -222,6 +225,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           key: `q${idx}`,
           role: "omp.queue.item",
           title: t(locale, "composer.queuedItemTitle"),
+          actions: { click: `edit-queued:${idx}` },
         },
         c: rowChildren,
       };
@@ -342,10 +346,22 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       p: {
         key: `paste:${paste.n}`,
         role: "omp.composer.chip",
+        kind: "paste",
+        expansion: paste.content,
         tone: "accent",
         head: [{ t: t(locale, "composer.pasteChipTitle", { n: paste.n }), s: "strong" }],
-        title: t(locale, "composer.pasteRemoveTitle"),
-        actions: { click: `remove-paste=${paste.n}` },
+        title: t(locale, "composer.pastePreviewHint"),
+        actions: {
+          click: `preview-paste=${paste.n}`,
+          menu: [
+            {
+              id: `remove-paste=${paste.n}`,
+              label: t(locale, "common.remove"),
+              icon: "x",
+              danger: true,
+            },
+          ],
+        },
       },
       c: [
         {
@@ -385,6 +401,12 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     ...(chipNodes.length > 0 ? { c: chipNodes } : {}),
   });
 
+  const editorPlaceholder = ctx.busy
+    ? queuedMode === "send-immediately"
+      ? t(locale, "composer.placeholder.busySteer")
+      : t(locale, "composer.placeholder.busyQueue")
+    : t(locale, "composer.placeholder");
+
   // Editor input row
   composerChildren.push({
     id: "dock.composer.line",
@@ -406,7 +428,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           cursor: ctx.cursor,
           ...(ctx.decor.length > 0 ? { decor: ctx.decor } : {}),
           ...(ctx.ghost ? { ghost: ctx.ghost } : {}),
-          placeholder: t(locale, "composer.placeholder"),
+          placeholder: editorPlaceholder,
           sendable: !ctx.connecting && !ctx.hasPendingPermission && !ctx.hasModalOverlay,
           readonly: ctx.connecting,
           maxLines: 18,
@@ -537,7 +559,28 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       });
     }
   }
-  if (ctx.settings.showRate && ctx.busy && ctx.tokensPerSec > 0) {
+  if (ctx.busy) {
+    extraSegs.push({
+      id: "dock.composer.bar.extras.delivery",
+      k: "seg",
+      p: {
+        side: "right",
+        text:
+          queuedMode === "send-immediately"
+            ? t(locale, "composer.delivery.steer")
+            : t(locale, "composer.delivery.queue"),
+        tone: queuedMode === "send-immediately" ? "accent" : "muted",
+        priority: 15,
+        title:
+          queuedMode === "send-immediately"
+            ? t(locale, "composer.delivery.steerTitle")
+            : t(locale, "composer.delivery.queueTitle"),
+        actions: { click: "toggle-queued-messages" },
+      },
+    });
+  }
+  const showRate = ctx.settings.showRate && ctx.busy && ctx.tokensPerSec > 0;
+  if (showRate && !ctx.supportsRateKind) {
     extraSegs.push({
       id: "dock.composer.bar.extras.rate",
       k: "seg",
@@ -546,6 +589,20 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         text: t(locale, "composer.rate", { rate: ctx.tokensPerSec.toFixed(1) }),
         tone: "muted",
         priority: 10,
+      },
+    });
+  }
+
+  if (showRate && ctx.supportsRateKind) {
+    barChildren.push({
+      id: "dock.composer.bar.rate",
+      k: "rate",
+      p: {
+        key: "rate",
+        role: "omp.composer.rate",
+        value: Number(ctx.tokensPerSec.toFixed(1)),
+        unit: "tok/s",
+        title: t(locale, "composer.rateTitle"),
       },
     });
   }
@@ -582,6 +639,11 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       },
     });
   } else {
+    const sendTitle = ctx.busy
+      ? queuedMode === "send-immediately"
+        ? t(locale, "composer.send.steerTitle")
+        : t(locale, "composer.send.queueTitle")
+      : t(locale, "composer.sendTitle");
     barChildren.push({
       id: "dock.composer.bar.send",
       k: "kbd",
@@ -589,7 +651,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         keys: ["enter"],
         key: "send",
         role: "omp.composer.send",
-        title: t(locale, "composer.sendTitle"),
+        title: sendTitle,
         actions: { click: "submit-draft" },
       },
     });

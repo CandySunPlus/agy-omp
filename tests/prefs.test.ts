@@ -142,6 +142,7 @@ describe("Native OMP Prefs Builder", () => {
       settings: makeSettings({
         syncAgySettings: false, // models (+1)
         permissionStyle: "modal", // session (+1)
+        queuedMessages: "send-immediately", // session (+2)
         diffMode: "split", // display (+1)
         useToasts: false, // display (+2)
         autocompleteStyle: "list", // composer (+1)
@@ -155,7 +156,7 @@ describe("Native OMP Prefs Builder", () => {
     const byId = Object.fromEntries(modifiedPages.map((p) => [p.id, p]));
 
     expect(byId.models?.changed).toBe(2);
-    expect(byId.session?.changed).toBe(1);
+    expect(byId.session?.changed).toBe(2);
     expect(byId.display?.changed).toBe(2);
     expect(byId.composer?.changed).toBe(1);
     expect(byId.shortcuts?.changed).toBeUndefined();
@@ -184,7 +185,17 @@ describe("Native OMP Prefs Builder", () => {
     expect(sections.map((s) => s.id)).toEqual(["execution", "acp-extra"]);
     // Without a search query, sections belong to the active page without page badges
     expect(sections[0]?.page).toBeUndefined();
-    expect(sections[0]?.rows.map((r) => r.id)).toEqual(["ui:permissionStyle", "mode"]);
+    expect(sections[0]?.rows.map((r) => r.id)).toEqual([
+      "ui:permissionStyle",
+      "mode",
+      "ui:queuedMessages",
+    ]);
+    const queuedRow = sections[0]?.rows.find((r) => r.id === "ui:queuedMessages");
+    expect(queuedRow?.control).toMatchObject({
+      k: "choice",
+      value: "queue",
+      style: "segmented",
+    });
     const modeRow = sections[0]?.rows.find((r) => r.id === "mode");
     expect(modeRow?.control.k).toBe("choice");
     if (modeRow?.control.k === "choice") {
@@ -247,6 +258,18 @@ describe("Native OMP Prefs Builder", () => {
     expect(shortcutRows.find((r) => r.id === "key:context")?.control).toEqual({
       k: "keys",
       keys: [["alt", "i"]],
+    });
+    expect(shortcutRows.find((r) => r.id === "key:alt-submit")?.control).toEqual({
+      k: "keys",
+      keys: [["alt", "enter"], ["ctrl", "enter"]],
+    });
+    expect(shortcutRows.find((r) => r.id === "key:queue")?.control).toEqual({
+      k: "keys",
+      keys: [["ctrl", "q"]],
+    });
+    expect(shortcutRows.find((r) => r.id === "key:dequeue")?.control).toEqual({
+      k: "keys",
+      keys: [["alt", "up"], ["shift", "up"]],
     });
   });
 

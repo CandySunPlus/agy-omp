@@ -4,6 +4,7 @@ import {
   getOrchestratorPresets,
   getOrchestratorWorkerCandidates,
   matchOrchestratorPreset,
+  type QueuedMessageMode,
 } from "../acp/agy-settings.ts";
 import {
   YOLO_MODE_ID,
@@ -444,6 +445,8 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
   const currentModeVal =
     modeChoices.find((m) => m.value === ctx.modeId)?.value ?? modeChoices[0]!.value;
   const permStyle = ctx.settings.permissionStyle ?? "inline";
+  const queuedMode: QueuedMessageMode =
+    ctx.settings.queuedMessages === "send-immediately" ? "send-immediately" : "queue";
 
   sections.push({
     id: "execution",
@@ -486,6 +489,30 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
           value: currentModeVal,
           options: modeChoices,
           style: "menu",
+        },
+      },
+      {
+        id: "ui:queuedMessages",
+        label: t(locale, "prefs.row.queuedMessages.label"),
+        hint: t(locale, "prefs.row.queuedMessages.hint"),
+        changed: queuedMode !== "queue",
+        defaultLabel: t(locale, "prefs.row.queuedMessages.queue"),
+        control: {
+          k: "choice",
+          value: queuedMode,
+          options: [
+            {
+              value: "queue",
+              label: t(locale, "prefs.row.queuedMessages.queue"),
+              detail: t(locale, "prefs.row.queuedMessages.queueDetail"),
+            },
+            {
+              value: "send-immediately",
+              label: t(locale, "prefs.row.queuedMessages.steer"),
+              detail: t(locale, "prefs.row.queuedMessages.steerDetail"),
+            },
+          ],
+          style: "segmented",
         },
       },
     ],
@@ -785,6 +812,21 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
     title: t(locale, "prefs.section.keysEdit"),
     page: "shortcuts",
     rows: [
+      {
+        id: "key:alt-submit",
+        label: t(locale, "prefs.key.altSubmit"),
+        control: { k: "keys", keys: [["alt", "enter"], ["ctrl", "enter"]] },
+      },
+      {
+        id: "key:queue",
+        label: t(locale, "prefs.key.queue"),
+        control: { k: "keys", keys: [["ctrl", "q"]] },
+      },
+      {
+        id: "key:dequeue",
+        label: t(locale, "prefs.key.dequeue"),
+        control: { k: "keys", keys: [["alt", "up"], ["shift", "up"]] },
+      },
       {
         id: "key:tools",
         label: t(locale, "prefs.key.tools"),

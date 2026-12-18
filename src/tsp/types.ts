@@ -33,6 +33,7 @@ export interface TspHelloReply {
   cols?: number;
   cell?: { w: number; h: number };
   dark?: boolean;
+  reduceMotion?: boolean;
   hour12?: boolean;
   locale?: string;
 }
@@ -58,6 +59,7 @@ export interface TspEvent {
   cols?: number;
   rows?: number;
   dark?: boolean;
+  reduce?: boolean;
   shown?: boolean;
   visible?: boolean;
   features?: string[];
@@ -94,6 +96,7 @@ export interface SurfaceOpenOptions {
   listen?: boolean;
   closable?: boolean;
   adopt?: boolean;
+  inline?: boolean;
 }
 
 export interface SurfaceRegions {

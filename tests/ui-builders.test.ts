@@ -34,8 +34,23 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       now: 1000,
     });
     expect(main.id).toBe("main");
-    const welcome = main.c?.[0];
-    expect(welcome?.id).toBe("main.e0");
+    const welcomeBlock = main.c?.[0];
+    expect(welcomeBlock?.id).toBe("main.e0");
+    expect(welcomeBlock?.k).toBe("col");
+    expect(welcomeBlock?.p?.role).toBe("omp.welcome.block");
+    expect(welcomeBlock?.c?.[0]).toEqual({
+      id: "main.e0.top",
+      k: "spacer",
+      p: { key: "top", size: "sm" },
+    });
+    expect(welcomeBlock?.c?.[2]).toEqual({
+      id: "main.e0.bot",
+      k: "spacer",
+      p: { key: "bot", size: "sm" },
+    });
+
+    const welcome = welcomeBlock?.c?.[1];
+    expect(welcome?.id).toBe("main.e0.card");
     expect(welcome?.k).toBe("card");
     expect(welcome?.p?.role).toBe("omp.welcome");
 
@@ -43,7 +58,7 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(lockup?.c?.find((n) => n.id === "main.e0.lockup.logo")?.p?.blob).toBe("sha256-test");
     const mark = lockup?.c?.find((n) => n.id === "main.e0.lockup.mark");
     expect(mark?.c?.find((n) => n.id === "main.e0.lockup.mark.version")?.p?.spans).toEqual([
-      { t: "1.5.30", s: "dim" },
+      { t: "1.5.30", s: "dim mono" },
     ]);
     expect(welcome?.c?.some((n) => n.id === "main.e0.tip")).toBe(true);
   });
@@ -278,6 +293,8 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
 
     const queue = dock.c?.[1];
     expect(queue?.p?.role).toBe("omp.queue");
+    expect(queue?.c?.[0]?.p?.actions).toEqual({ click: "edit-queued:0" });
+    expect(queue?.c?.[1]?.p?.actions).toEqual({ click: "edit-queued:1" });
     expect(queue?.c?.[0]?.c?.some((n) => n.p?.role === "omp.queue.count")).toBe(true);
     expect(queue?.c?.[1]?.c?.some((n) => n.p?.role === "omp.queue.edit")).toBe(true);
 
@@ -290,15 +307,85 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     const editor = line?.c?.find((n) => n.id === DRAFT_EDITOR_ID);
     expect(editor?.k).toBe("editor");
     expect(editor?.p?.ghost).toBe("ok ");
+    expect(editor?.p?.placeholder).toContain("Queue follow-up (Enter)");
+    expect(editor?.p?.placeholder).toContain("Steer now (Alt+Enter / Ctrl+Enter)");
 
     const bar = composer?.c?.find((n) => n.id === "dock.composer.bar");
     expect(bar?.p?.role).toBe("omp.composer.bar");
     const extras = bar?.c?.find((n) => n.id === "dock.composer.bar.extras");
     expect(extras?.k).toBe("status");
     expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.orch")?.p?.text).toBe("Carbon → Neon");
+    const deliverySeg = extras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery");
+    expect(deliverySeg?.p?.text).toBe("Queue");
+    expect(deliverySeg?.p?.tone).toBe("muted");
+    expect(deliverySeg?.p?.actions).toEqual({ click: "toggle-queued-messages" });
     expect(extras?.c?.find((n) => n.id === "dock.composer.bar.extras.rate")?.p?.text).toBe("42.3 tok/s");
     // Draft is non-empty so send kbd is shown instead of Stop
-    expect(bar?.c?.some((n) => n.id === "dock.composer.bar.send")).toBe(true);
+    const sendKbd = bar?.c?.find((n) => n.id === "dock.composer.bar.send");
+    expect(sendKbd).toBeDefined();
+    expect(sendKbd?.p?.title).toContain("Queue");
+
+    // Busy + send-immediately mode flips delivery seg, placeholder, and send tooltip
+    const steerBusy = buildDockRegion({
+      draftText: "redirect",
+      cursor: 8,
+      decor: [],
+      busy: true,
+      connecting: false,
+      workingLabel: "Working",
+      turnStartedAt: 1000,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: null,
+      hasModeOption: false,
+      hasEffortOption: false,
+      usage: null,
+      tokensPerSec: 0,
+      settings: { ...SETTINGS, queuedMessages: "send-immediately" },
+      now: 2000,
+    });
+    const steerComposer = steerBusy.c?.find((n) => n.id === "dock.composer");
+    const steerEditor = steerComposer?.c?.find((n) => n.id === "dock.composer.line")?.c?.find((n) => n.id === DRAFT_EDITOR_ID);
+    expect(steerEditor?.p?.placeholder).toContain("Steer active turn (Enter)");
+    expect(steerEditor?.p?.placeholder).toContain("Queue after turn (Alt+Enter / Ctrl+Enter)");
+    const steerBar = steerComposer?.c?.find((n) => n.id === "dock.composer.bar");
+    const steerExtras = steerBar?.c?.find((n) => n.id === "dock.composer.bar.extras");
+    const steerDeliverySeg = steerExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery");
+    expect(steerDeliverySeg?.p?.text).toBe("Steer");
+    expect(steerDeliverySeg?.p?.tone).toBe("accent");
+    expect(steerDeliverySeg?.p?.actions).toEqual({ click: "toggle-queued-messages" });
+    expect(steerBar?.c?.find((n) => n.id === "dock.composer.bar.send")?.p?.title).toContain("Steer turn");
+
+    // Idle hides delivery seg
+    const idleDock = buildDockRegion({
+      draftText: "",
+      cursor: 0,
+      decor: [],
+      busy: false,
+      connecting: false,
+      workingLabel: "Working",
+      turnStartedAt: null,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: null,
+      hasModeOption: false,
+      hasEffortOption: false,
+      usage: null,
+      tokensPerSec: 0,
+      settings: SETTINGS,
+      now: 2000,
+    });
+    const idleExtras = idleDock.c
+      ?.find((n) => n.id === "dock.composer")
+      ?.c?.find((n) => n.id === "dock.composer.bar")
+      ?.c?.find((n) => n.id === "dock.composer.bar.extras");
+    expect(idleExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.delivery")).toBeUndefined();
 
     // Empty draft while busy switches trailing action to Stop
     const busyEmpty = buildDockRegion({
@@ -509,7 +596,12 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     const pasteChip = chipsRow?.c?.[1];
     expect(pasteChip?.k).toBe("card");
     expect(pasteChip?.p?.role).toBe("omp.composer.chip");
-    expect(pasteChip?.p?.actions).toEqual({ click: "remove-paste=1" });
+    expect(pasteChip?.p?.kind).toBe("paste");
+    expect(pasteChip?.p?.expansion).toBe(paste.content);
+    expect(pasteChip?.p?.actions).toEqual({
+      click: "preview-paste=1",
+      menu: [{ id: "remove-paste=1", label: "Remove", icon: "x", danger: true }],
+    });
 
     // Prompt node renders omp.user.images thumbnails
     const main = buildMainRegion({
@@ -1009,7 +1101,6 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       tone: "warning",
     });
   });
-
   test("handles Always fold thinking (foldThinking) across live and completed thinking sections", () => {
     const liveThought: TranscriptItem = {
       id: "th-live",
@@ -1055,5 +1146,152 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     });
     expect(alwaysFoldMain.c?.[1]?.c?.[0]?.p?.collapsed).toBe(true);
     expect(alwaysFoldMain.c?.[2]?.c?.[0]?.p?.collapsed).toBe(true);
+  });
+
+  test("renders native rate node, paste-preview doc/code fallback, and streaming diff.stream", () => {
+    const dockWithRate = buildDockRegion({
+      draftText: "",
+      cursor: 0,
+      decor: [],
+      busy: true,
+      connecting: false,
+      workingLabel: "Working",
+      turnStartedAt: 1000,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: "High",
+      hasModeOption: true,
+      hasEffortOption: true,
+      usage: null,
+      tokensPerSec: 42.34,
+      supportsRateKind: true,
+      settings: SETTINGS,
+      now: 2000,
+    });
+    const rateBar = dockWithRate.c
+      ?.find((n) => n.id === "dock.composer")
+      ?.c?.find((n) => n.id === "dock.composer.bar");
+    const rateNode = rateBar?.c?.find((n) => n.id === "dock.composer.bar.rate");
+    expect(rateNode).toMatchObject({
+      id: "dock.composer.bar.rate",
+      k: "rate",
+      p: { role: "omp.composer.rate", value: 42.3, unit: "tok/s" },
+    });
+    const extrasNode = rateBar?.c?.find((n) => n.id === "dock.composer.bar.extras");
+    expect(extrasNode?.c?.some((n) => n.id === "dock.composer.bar.extras.rate")).toBeFalsy();
+
+    const paste = {
+      n: 1,
+      token: "[Paste #1, +3 lines]",
+      content: '{"ok": true}\n',
+      lineCount: 3,
+      charCount: 13,
+    };
+    const previewDocLayer = buildLayerRegion({
+      overlay: {
+        type: "paste-preview",
+        data: { paste, supportsDocKind: true },
+      },
+      completion: null,
+      permission: null,
+    });
+    const chipPreviewDoc = previewDocLayer.c?.[0];
+    expect(chipPreviewDoc?.id).toBe("layer.chipPreview");
+    expect(chipPreviewDoc?.k).toBe("overlay");
+    expect(chipPreviewDoc?.p?.role).toBe("omp.composer.chipPreview");
+    expect(chipPreviewDoc?.p?.anchor).toEqual({
+      node: "dock.composer.chips.paste:1",
+      side: "above",
+    });
+    expect(chipPreviewDoc?.c?.[0]).toMatchObject({
+      id: "layer.chipPreview.body",
+      k: "doc",
+      p: { edit: true, text: paste.content },
+    });
+
+    const previewCodeLayer = buildLayerRegion({
+      overlay: {
+        type: "paste-preview",
+        data: { paste, supportsDocKind: false },
+      },
+      completion: null,
+      permission: null,
+    });
+    expect(previewCodeLayer.c?.[0]?.c?.[0]).toMatchObject({
+      id: "layer.chipPreview.body",
+      k: "code",
+      p: { lang: "json", text: paste.content },
+    });
+
+    const mainDiff = buildMainRegion({
+      agentName: "Google Antigravity",
+      agentVersion: "1.5.32",
+      cwd: "/workspace",
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLabel: "High",
+      connecting: false,
+      connectionError: null,
+      settings: SETTINGS,
+      now: 2000,
+      items: [
+        {
+          id: "t-live",
+          kind: "tool",
+          at: 1000,
+          data: {
+            id: "t-live",
+            toolCallId: "tc-live",
+            name: "edit",
+            title: "src/app.ts",
+            kind: "edit",
+            status: "in_progress",
+            startedAt: 1000,
+            content: [
+              {
+                type: "diff",
+                path: "/workspace/src/app.ts",
+                oldText: "const x = 1;\n",
+                newText: "const x = 2;\n",
+              },
+            ],
+            locations: [],
+          },
+        },
+        {
+          id: "t-done",
+          kind: "tool",
+          at: 1500,
+          data: {
+            id: "t-done",
+            toolCallId: "tc-done",
+            name: "edit",
+            title: "src/app.ts",
+            kind: "edit",
+            status: "completed",
+            startedAt: 1500,
+            endedAt: 1800,
+            content: [
+              {
+                type: "diff",
+                path: "/workspace/src/app.ts",
+                oldText: "const x = 1;\n",
+                newText: "const x = 2;\n",
+              },
+            ],
+            locations: [],
+          },
+        },
+      ],
+    });
+    const liveDiff = mainDiff.c?.find((n) => n.id === "main.tool:tc-live")?.c?.[0];
+    const doneDiff = mainDiff.c?.find((n) => n.id === "main.tool:tc-done")?.c?.[0];
+    expect(liveDiff?.k).toBe("diff");
+    expect(liveDiff?.p?.stream).toBe(true);
+    expect(doneDiff?.k).toBe("diff");
+    expect(doneDiff?.p?.stream).toBeUndefined();
   });
 });

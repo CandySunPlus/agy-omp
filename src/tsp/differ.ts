@@ -9,6 +9,7 @@ const TEXT_KINDS = new Set([
   "editor",
   "input",
   "shimmer",
+  "doc",
   "el",
 ]);
 

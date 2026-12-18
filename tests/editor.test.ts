@@ -115,4 +115,23 @@ describe("EditorState", () => {
     expect(ed.yank()).toBe(true);
     expect(ed.text).toBe("hello !world");
   });
+
+  test("marks collapsed paste tokens as atomic editor decorations with plain fallback", () => {
+    const ed = new EditorState();
+    ed.insert("/ask [Paste #1, +12 lines] @src/app.ts");
+    const decors = ed.getDecorations([
+      { token: "[Paste #1, +12 lines]", content: "line 1\nline 2" },
+    ]);
+    expect(decors).toEqual([
+      { from: 0, to: 4, s: "accent" },
+      {
+        from: 5,
+        to: 26,
+        s: "accent",
+        atom: true,
+        plain: "line 1\nline 2",
+      },
+      { from: 27, to: 38, s: "accent" },
+    ]);
+  });
 });

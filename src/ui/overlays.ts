@@ -4,6 +4,7 @@ import {
   selectActiveQuotaGroup,
 } from "../acp/agy-usage.ts";
 import type { AcpAvailableCommand, AcpPermissionOption, AcpUsageUpdate } from "../acp/types.ts";
+import type { PastedTextChip } from "../editor/clipboard.ts";
 import { fuzzyMatch } from "../editor/files.ts";
 import type { CompletionTrigger } from "../editor/state.ts";
 import { type Locale, localeFromSettings, t } from "../i18n/index.ts";
@@ -159,12 +160,18 @@ export interface PermissionOverlayData {
   options: AcpPermissionOption[];
 }
 
+export interface PastePreviewData {
+  paste: PastedTextChip;
+  supportsDocKind: boolean;
+}
+
 export type ActiveOverlay =
   | { type: "none" }
   | { type: "picker"; state: ModalPickerState }
   | { type: "prefs"; state: PrefsState }
   | { type: "context"; data: ContextPanelData }
   | { type: "usage"; data: UsagePanelData }
+  | { type: "paste-preview"; data: PastePreviewData }
   | { type: "help" };
 
 export interface LayerContext {
@@ -245,6 +252,8 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
     children.push(buildContextOverlay(ctx.overlay.data, locale));
   } else if (ctx.overlay.type === "usage") {
     children.push(buildUsageOverlay(ctx.overlay.data, locale));
+  } else if (ctx.overlay.type === "paste-preview") {
+    children.push(buildPastePreviewOverlay(ctx.overlay.data, locale));
   } else if (ctx.overlay.type === "picker") {
     children.push(buildModalPicker(ctx.overlay.state, locale));
   } else if (ctx.overlay.type === "help") {
@@ -1346,33 +1355,141 @@ function buildContextOverlay(data: ContextPanelData, locale: Locale): TspNode {
   };
 }
 
+function buildPastePreviewOverlay(data: PastePreviewData, locale: Locale): TspNode {
+  const { paste, supportsDocKind } = data;
+  const countLabel =
+    paste.lineCount > 1
+      ? t(locale, "composer.pasteLines", { count: paste.lineCount })
+      : t(locale, "composer.pasteChars", { count: paste.charCount });
+  const trimmed = paste.content.trim();
+  let isJson = false;
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      JSON.parse(trimmed);
+      isJson = true;
+    } catch {
+      // Fall back to plain code view when invalid JSON
+    }
+  }
+
+  const bodyNode: TspNode = supportsDocKind
+    ? {
+        id: "layer.chipPreview.body",
+        k: "doc",
+        p: {
+          key: "body",
+          max: { w: "80ch" },
+          text: paste.content,
+          edit: true,
+          title: t(locale, "overlay.pastePreview.editHint"),
+        },
+      }
+    : {
+        id: "layer.chipPreview.body",
+        k: "code",
+        p: {
+          key: "body",
+          max: { w: "80ch" },
+          text: paste.content,
+          ...(isJson ? { lang: "json" } : {}),
+        },
+      };
+
+  const footNode: TspNode = {
+    id: "layer.chipPreview.foot",
+    k: "row",
+    p: { align: "center", gap: "sm", key: "foot", role: "omp.actions" },
+    c: [
+      { id: "layer.chipPreview.foot.fill", k: "spacer", p: { grow: 1, key: "fill" } },
+      {
+        id: "layer.chipPreview.foot.remove",
+        k: "row",
+        p: {
+          align: "center",
+          gap: "xs",
+          key: "remove",
+          role: "omp.btn",
+          tone: "error",
+          title: t(locale, "composer.pasteRemoveTitle"),
+          actions: { click: `remove-paste=${paste.n}` },
+        },
+        c: [
+          {
+            id: "layer.chipPreview.foot.remove.label",
+            k: "text",
+            p: { text: t(locale, "common.remove"), key: "label" },
+          },
+        ],
+      },
+      {
+        id: "layer.chipPreview.foot.close",
+        k: "row",
+        p: {
+          align: "center",
+          gap: "xs",
+          key: "close",
+          role: "omp.btn",
+          tone: "accent",
+          title: t(locale, "context.btn.closeTitle"),
+          actions: { click: "close-overlay" },
+        },
+        c: [
+          {
+            id: "layer.chipPreview.foot.close.label",
+            k: "text",
+            p: { text: t(locale, "common.close"), key: "label" },
+          },
+          {
+            id: "layer.chipPreview.foot.close.keys",
+            k: "kbd",
+            p: { keys: ["escape"], key: "keys" },
+          },
+        ],
+      },
+    ],
+  };
+
+  return {
+    id: "layer.chipPreview",
+    k: "overlay",
+    p: {
+      key: "preview",
+      role: "omp.composer.chipPreview",
+      anchor: { node: `dock.composer.chips.paste:${paste.n}`, side: "above" },
+      size: "md",
+      modal: true,
+      lightDismiss: true,
+      head: t(locale, "composer.pasteChipTitle", { n: paste.n }),
+      meta: countLabel,
+      actions: { outside: "close-overlay" },
+      foot: "layer.chipPreview.foot",
+    },
+    c: [bodyNode, footNode],
+  };
+}
+
 function buildHelpOverlay(acpCommands: AcpAvailableCommand[], locale: Locale): TspNode {
   const editingRows = [
     hotkeyRow("0", [{ s: "key", t: "enter" }], t(locale, "help.edit.send")),
     hotkeyRow(
       "1",
-      [{ s: "key", t: "ctrl+enter" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+q" }],
-      t(locale, "help.edit.queue"),
+      [{ s: "key", t: "alt+enter" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+enter" }],
+      t(locale, "help.edit.altSubmit"),
     ),
+    hotkeyRow("2", [{ s: "key", t: "ctrl+q" }], t(locale, "help.edit.queue")),
     hotkeyRow(
-      "2",
-      [
-        { s: "key", t: "shift+enter" },
-        { s: "dim", t: " " },
-        { s: "key", t: "alt+enter" },
-        { s: "dim", t: " " },
-        { s: "key", t: "ctrl+j" },
-      ],
+      "3",
+      [{ s: "key", t: "shift+enter" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+j" }],
       t(locale, "help.edit.newline"),
     ),
     hotkeyRow(
-      "3",
+      "4",
       [{ s: "key", t: "up" }, { s: "dim", t: " " }, { s: "key", t: "down" }],
       t(locale, "help.edit.linesHistory"),
     ),
-    hotkeyRow("4", [{ s: "key", t: "tab" }], t(locale, "help.edit.accept")),
+    hotkeyRow("5", [{ s: "key", t: "tab" }], t(locale, "help.edit.accept")),
     hotkeyRow(
-      "5",
+      "6",
       [
         { s: "key", t: "alt+left" },
         { s: "dim", t: " " },
@@ -1385,36 +1502,36 @@ function buildHelpOverlay(acpCommands: AcpAvailableCommand[], locale: Locale): T
       t(locale, "help.edit.wordMove"),
     ),
     hotkeyRow(
-      "6",
+      "7",
       [{ s: "key", t: "ctrl+a" }, { s: "dim", t: " " }, { s: "key", t: "ctrl+e" }],
       t(locale, "help.edit.lineEdges"),
     ),
     hotkeyRow(
-      "7",
+      "8",
       [{ s: "key", t: "ctrl+w" }, { s: "dim", t: " " }, { s: "key", t: "alt+backspace" }],
       t(locale, "help.edit.delWordBack"),
     ),
-    hotkeyRow("8", [{ s: "key", t: "ctrl+u" }], t(locale, "help.edit.delLineStart")),
-    hotkeyRow("9", [{ s: "key", t: "alt+d" }], t(locale, "help.edit.delWordFwd")),
-    hotkeyRow("10", [{ s: "key", t: "ctrl+k" }], t(locale, "help.edit.delLineEnd")),
-    hotkeyRow("11", [{ s: "key", t: "ctrl+y" }], t(locale, "help.edit.yank")),
+    hotkeyRow("9", [{ s: "key", t: "ctrl+u" }], t(locale, "help.edit.delLineStart")),
+    hotkeyRow("10", [{ s: "key", t: "alt+d" }], t(locale, "help.edit.delWordFwd")),
+    hotkeyRow("11", [{ s: "key", t: "ctrl+k" }], t(locale, "help.edit.delLineEnd")),
+    hotkeyRow("12", [{ s: "key", t: "ctrl+y" }], t(locale, "help.edit.yank")),
     hotkeyRow(
-      "12",
+      "13",
       [{ s: "key", t: "ctrl+z" }, { s: "dim", t: " " }, { s: "key", t: "shift+ctrl+z" }],
       t(locale, "help.edit.undoRedo"),
     ),
     hotkeyRow(
-      "13",
+      "14",
       [{ s: "key", t: "ctrl+v" }, { s: "dim", t: " " }, { s: "key", t: "alt+v" }],
       t(locale, "help.edit.paste"),
     ),
     hotkeyRow(
-      "14",
+      "15",
       [{ s: "key", t: "ctrl+shift+v" }, { s: "dim", t: " " }, { s: "key", t: "alt+shift+v" }],
       t(locale, "help.edit.pasteRaw"),
     ),
     hotkeyRow(
-      "15",
+      "16",
       [{ s: "key", t: "backspace" }],
       t(locale, "help.edit.removeImage"),
     ),
@@ -1442,7 +1559,11 @@ function buildHelpOverlay(acpCommands: AcpAvailableCommand[], locale: Locale): T
     ),
     hotkeyRow("7", [{ s: "key", t: "ctrl+o" }], t(locale, "help.ctrl.tools")),
     hotkeyRow("8", [{ s: "key", t: "ctrl+t" }], t(locale, "help.ctrl.todo")),
-    hotkeyRow("9", [{ s: "key", t: "alt+up" }], t(locale, "help.ctrl.editQueued")),
+    hotkeyRow(
+      "9",
+      [{ s: "key", t: "alt+up" }, { s: "dim", t: " " }, { s: "key", t: "shift+up" }],
+      t(locale, "help.ctrl.editQueued"),
+    ),
     hotkeyRow("10", [{ s: "key", t: "alt+i" }], t(locale, "help.ctrl.context")),
     hotkeyRow("11", [{ s: "key", t: "alt+u" }], t(locale, "help.ctrl.usage")),
     hotkeyRow("12", [{ s: "key", t: "?" }], t(locale, "help.ctrl.help")),

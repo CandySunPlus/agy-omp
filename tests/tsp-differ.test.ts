@@ -16,6 +16,14 @@ describe("TSP Differ", () => {
     expect(ops).toEqual([["text", "m1", "append", " world!"]]);
   });
 
+  test("emits text append when doc text grows by a suffix", () => {
+    const prev: TspNode[] = [{ id: "d1", k: "doc", p: { text: "# Draft" } }];
+    const next: TspNode[] = [{ id: "d1", k: "doc", p: { text: "# Draft\nmore" } }];
+
+    const ops = diffChildren("layer", prev, next);
+    expect(ops).toEqual([["text", "d1", "append", "\nmore"]]);
+  });
+
   test("emits del and add when children change", () => {
     const prev: TspNode[] = [
       { id: "main", k: "col", c: [{ id: "a", k: "text", p: { text: "one" } }] },

@@ -69,7 +69,7 @@ export interface SessionTrack {
   upstreamSessionId: string;
   cwd: string;
   hasTurns: boolean;
-  busy: boolean;
+  inFlightPrompts: number;
   rawConfigOptions: AcpConfigOption[];
   legacyModels: AcpLegacyModel[];
   legacyModes: AcpSessionModeState | null;
@@ -787,7 +787,7 @@ export class AgyAcpProxy {
       upstreamSessionId: sid,
       cwd,
       hasTurns: false,
-      busy: false,
+      inFlightPrompts: 0,
       rawConfigOptions: [],
       legacyModels: [],
       legacyModes: null,
@@ -1141,7 +1141,7 @@ export class AgyAcpProxy {
    * without breaking Tern's open session tab.
    */
   private async reloadWorkerTransparently(track: SessionTrack): Promise<boolean> {
-    if (track.busy) return false;
+    if (track.inFlightPrompts > 0) return false;
     const oldUpstream = track.upstreamSessionId;
     const targetModel = track.currentModelValue;
     const wasYolo = track.yoloMode;
@@ -1238,7 +1238,7 @@ export class AgyAcpProxy {
       return;
     }
 
-    track.busy = true;
+    track.inFlightPrompts += 1;
     track.hasTurns = true;
     try {
       const result = await this.requestUpstream("session/prompt", {
@@ -1248,7 +1248,7 @@ export class AgyAcpProxy {
       });
       this.sendToClient({ jsonrpc: "2.0", id: clientId, result });
     } finally {
-      track.busy = false;
+      track.inFlightPrompts = Math.max(0, track.inFlightPrompts - 1);
     }
   }
 
