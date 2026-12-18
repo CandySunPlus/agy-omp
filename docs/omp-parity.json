@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-18T05:45:35.559Z",
+  "updatedAt": "2026-12-18T15:14:33.545Z",
   "upstreams": {
     "omp": {
       "repo": "https://github.com/can1357/oh-my-pi.git",
@@ -208,8 +208,31 @@
     },
     {
       "id": "acp-native-figures",
-      "scope": ["src/omp", "src/ui/reply-figures.ts", "src/ui/reply-embeds.ts"],
+      "scope": [
+        "src/omp",
+        "src/ui/reply-figures.ts",
+        "src/ui/reply-embeds.ts"
+      ],
       "reason": "Use OMP's local auto-graph path, not its private model judge. Tern owns SVG, Mermaid, image loading and web previews; ACP carries Markdown, not TSP nodes."
+    },
+    {
+      "id": "acp-turn-progress",
+      "scope": [
+        "src/acp/conversation.ts",
+        "src/ui/turn.ts",
+        "src/ui/transcript.ts"
+      ],
+      "reason": "An ACP agent may send only thoughts and tools until its answer. Show one transient local activity summary outside folded work without adding assistant messages."
+    },
+    {
+      "id": "acp-native-tool-previews",
+      "scope": [
+        "src/ui/media.ts",
+        "src/ui/reply-embeds.ts",
+        "src/ui/shell.ts",
+        "src/ui/tool-results.ts"
+      ],
+      "reason": "Use canonical workspace files for media. ACP supplies whole-command results, not pi-shell execution journals or per-statement stdout. Show source views without replay, statement outcomes or invented timings."
     },
     {
       "id": "acp-backend-mapping",
@@ -221,6 +244,11 @@
     }
   ],
   "ignoredRoles": [],
-  "ignoredKinds": [],
+  "ignoredKinds": [
+    {
+      "name": "rows",
+      "reason": "Migration-only pre-rendered ANSI rows; agy-omp renders native TSP nodes instead."
+    }
+  ],
   "skippedCommits": []
 }
