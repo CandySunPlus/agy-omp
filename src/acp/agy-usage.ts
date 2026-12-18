@@ -1,3 +1,5 @@
+import { type Locale, t } from "../i18n/index.ts";
+
 export interface AgyQuotaBucket {
   id: string;
   name: string;
@@ -212,7 +214,11 @@ export function selectActiveQuotaGroup(
   return snapshot.groups[0] ?? null;
 }
 
-export function formatResetCountdown(resetTime: string | null, nowMs = Date.now()): string {
+export function formatResetCountdown(
+  resetTime: string | null,
+  nowMs = Date.now(),
+  locale: Locale = "en",
+): string {
   if (!resetTime) return "";
   const targetMs = Date.parse(resetTime);
   if (!Number.isFinite(targetMs)) return "";
@@ -220,25 +226,30 @@ export function formatResetCountdown(resetTime: string | null, nowMs = Date.now(
   if (diffMs <= 0) return "";
 
   const totalMins = Math.floor(diffMs / 60_000);
-  if (totalMins < 1) return "<1m";
+  if (totalMins < 1) return t(locale, "usage.countdown.subMin");
 
   const totalHours = Math.floor(totalMins / 60);
   const mins = totalMins % 60;
   if (totalHours >= 24) {
     const days = Math.floor(totalHours / 24);
     const hours = totalHours % 24;
-    return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+    return hours > 0
+      ? t(locale, "usage.countdown.daysHours", { days, hours })
+      : t(locale, "usage.countdown.days", { days });
   }
   if (totalHours >= 1) {
-    return mins > 0 ? `${totalHours}h ${mins}m` : `${totalHours}h`;
+    return mins > 0
+      ? t(locale, "usage.countdown.hoursMins", { hours: totalHours, mins })
+      : t(locale, "usage.countdown.hours", { hours: totalHours });
   }
-  return `${totalMins}m`;
+  return t(locale, "usage.countdown.mins", { mins: totalMins });
 }
 
 export function formatQuotaSummarySeg(
   snapshot: AgyQuotaSnapshot,
   activeModel: string,
   nowMs = Date.now(),
+  locale: Locale = "en",
 ): { text: string; tone?: "warning" | "error"; tooltip: string } | null {
   const active = selectActiveQuotaGroup(snapshot, activeModel);
   if (!active || active.buckets.length === 0) return null;
@@ -247,8 +258,8 @@ export function formatQuotaSummarySeg(
   const bWeekly = active.buckets.find((b) => b.window === "weekly");
 
   const parts: string[] = [];
-  if (b5h) parts.push(`5h ${b5h.remainingPct}%`);
-  if (bWeekly) parts.push(`wk ${bWeekly.remainingPct}%`);
+  if (b5h) parts.push(t(locale, "usage.summary.5h", { pct: b5h.remainingPct }));
+  if (bWeekly) parts.push(t(locale, "usage.summary.wk", { pct: bWeekly.remainingPct }));
   if (parts.length === 0) {
     const first = active.buckets[0]!;
     parts.push(`${first.window || first.name} ${first.remainingPct}%`);
@@ -263,14 +274,27 @@ export function formatQuotaSummarySeg(
     const isAct = g.name === active.name;
     const bucketSummary = g.buckets
       .map((b) => {
-        const w = b.window === "5h" ? "5h" : b.window === "weekly" ? "weekly" : b.name;
-        const reset = formatResetCountdown(b.resetTime, nowMs);
-        return reset ? `${w} ${b.remainingPct}% (resets in ${reset})` : `${w} ${b.remainingPct}%`;
+        const w =
+          b.window === "5h"
+            ? t(locale, "usage.window.short.5h")
+            : b.window === "weekly"
+              ? t(locale, "usage.window.short.weekly")
+              : b.name;
+        const reset = formatResetCountdown(b.resetTime, nowMs, locale);
+        return reset
+          ? `${w} ${b.remainingPct}% (${t(locale, "usage.resetsInInline", { time: reset })})`
+          : `${w} ${b.remainingPct}%`;
       })
       .join(" · ");
-    tipLines.push(`${g.name}${isAct ? " (active)" : ""}: ${bucketSummary}`);
+    tipLines.push(
+      t(locale, "usage.summary.tipLine", {
+        name: g.name,
+        active: isAct ? t(locale, "usage.groupActiveSuffix") : "",
+        summary: bucketSummary,
+      }),
+    );
   }
-  tipLines.push("Click or /usage (Alt+U) for details");
+  tipLines.push(t(locale, "usage.summary.tipHint"));
 
   return {
     text: parts.join(" · "),
@@ -283,37 +307,55 @@ export function formatUsageMarkdown(
   snapshot: AgyQuotaSnapshot,
   activeModel = "",
   nowMs = Date.now(),
+  locale: Locale = "en",
 ): string {
   if (snapshot.error || snapshot.groups.length === 0) {
-    return `Could not fetch Antigravity quota usage: ${snapshot.error || "no quota data returned"}.`;
+    return t(locale, "usage.md.error", {
+      error: snapshot.error || t(locale, "usage.md.noData"),
+    });
   }
 
   const active = selectActiveQuotaGroup(snapshot, activeModel);
   const rows: string[] = [
-    "| Group | Window | Remaining | Resets In |",
+    `| ${t(locale, "usage.md.colGroup")} | ${t(locale, "usage.md.colWindow")} | ${t(locale, "usage.md.colRemaining")} | ${t(locale, "usage.md.colResets")} |`,
     "| --- | --- | --- | --- |",
   ];
 
   for (const g of snapshot.groups) {
-    const groupLabel = active && g.name === active.name ? `**${g.name}** (active)` : g.name;
+    const groupLabel =
+      active && g.name === active.name
+        ? `**${g.name}**${t(locale, "usage.groupActiveSuffix")}`
+        : g.name;
     for (const b of g.buckets) {
       const winLabel =
-        b.window === "5h" ? "5-Hour" : b.window === "weekly" ? "Weekly" : b.name;
-      const reset = formatResetCountdown(b.resetTime, nowMs) || "Full";
+        b.window === "5h"
+          ? t(locale, "usage.table.win5h")
+          : b.window === "weekly"
+            ? t(locale, "usage.table.winWeekly")
+            : b.name;
+      const reset = formatResetCountdown(b.resetTime, nowMs, locale) || t(locale, "usage.full");
       rows.push(`| ${groupLabel} | ${winLabel} | **${b.remainingPct}%** | ${reset} |`);
     }
   }
 
   const summaryParts = active
     ? active.buckets.map((b) => {
-        const w = b.window === "5h" ? "5h" : b.window === "weekly" ? "weekly" : b.name;
+        const w =
+          b.window === "5h"
+            ? t(locale, "usage.window.short.5h")
+            : b.window === "weekly"
+              ? t(locale, "usage.window.short.weekly")
+              : b.name;
         return `**${w} ${b.remainingPct}%**`;
       })
     : [];
   const headline =
     active && summaryParts.length > 0
-      ? `**Antigravity Quota** (${active.name}): ${summaryParts.join(" · ")} remaining`
-      : "**Antigravity Quota**";
+      ? t(locale, "usage.md.headlineWithSummary", {
+          group: active.name,
+          summary: summaryParts.join(" · "),
+        })
+      : t(locale, "usage.md.headline");
 
   return `${headline}\n\n${rows.join("\n")}`;
 }
@@ -321,9 +363,11 @@ export function formatUsageMarkdown(
 export async function fetchAgyUsage(opts?: {
   binary?: string;
   timeoutMs?: number;
+  locale?: Locale;
 }): Promise<AgyQuotaSnapshot> {
   const bin = opts?.binary ?? "agy";
   const timeoutMs = opts?.timeoutMs ?? 12_000;
+  const locale = opts?.locale ?? "en";
   const fetchedAt = Date.now();
 
   let proc: ReturnType<typeof Bun.spawn> | null = null;
@@ -360,7 +404,10 @@ export async function fetchAgyUsage(opts?: {
       return {
         fetchedAt,
         groups: [],
-        error: `Timed out after ${Math.round(timeoutMs / 1000)}s running \`${bin} usage --json\``,
+        error: t(locale, "usage.fetchTimeout", {
+          secs: Math.round(timeoutMs / 1000),
+          bin,
+        }),
       };
     }
 

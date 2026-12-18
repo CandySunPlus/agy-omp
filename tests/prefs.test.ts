@@ -222,6 +222,14 @@ describe("Native OMP Prefs Builder", () => {
     });
 
     const displayRows = getVisiblePrefsRows({ page: "display", query: "", cursor: 0, focus: null }, ctx);
+    expect(displayRows.find((r) => r.id === "ui:language")?.control).toMatchObject({
+      k: "choice",
+      value: "auto",
+    });
+    expect(displayRows.find((r) => r.id === "ui:foldThinking")).toMatchObject({
+      label: "Always fold thinking",
+      control: { k: "switch", on: false },
+    });
     expect(displayRows.find((r) => r.id === "ui:toolPreviewLines")?.control).toMatchObject({
       k: "number",
       value: DEFAULT_TOOL_PREVIEW_LINES,
@@ -260,5 +268,22 @@ describe("Native OMP Prefs Builder", () => {
     expect(crossPage.length).toBe(1);
     expect(crossPage[0]?.page).toBe("composer");
     expect(crossPage[0]?.rows.map((r) => r.id)).toEqual(["ui:hostChips"]);
+
+    const zhCtx = makePrefsContext({
+      locale: "zh",
+      settings: makeSettings({ language: "zh", foldThinking: true }),
+    });
+    const zhPages = buildPrefsPages(zhCtx);
+    const zhDisplayPage = zhPages.find((p) => p.id === "display");
+    expect(zhDisplayPage?.changed).toBe(2); // ui:language ("zh") + ui:foldThinking (true)
+
+    const zhDisplayRows = getVisiblePrefsRows({ page: "display", query: "", cursor: 0, focus: null }, zhCtx);
+    expect(zhDisplayRows.find((r) => r.id === "ui:foldThinking")?.label).toBe("始终折叠思考过程");
+
+    // Both Chinese label queries and English ID queries match in Chinese mode
+    const zhQuery = getVisiblePrefsSections({ page: "models", query: "思考", cursor: 0, focus: null }, zhCtx);
+    expect(zhQuery.some((s) => s.rows.some((r) => r.id === "ui:foldThinking"))).toBe(true);
+    const idQuery = getVisiblePrefsSections({ page: "models", query: "foldThinking", cursor: 0, focus: null }, zhCtx);
+    expect(idQuery.some((s) => s.rows.some((r) => r.id === "ui:foldThinking"))).toBe(true);
   });
 });

@@ -8,6 +8,13 @@ import type {
   AcpToolStatus,
 } from "../acp/types.ts";
 import { type AttachedImage, formatImageMeta } from "../editor/clipboard.ts";
+import {
+  getIntlLocaleTag,
+  type LanguagePreference,
+  type Locale,
+  localeFromSettings,
+  t,
+} from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
 import { buildDiffHunks, formatDiffStat } from "./diff-util.ts";
 
@@ -84,6 +91,7 @@ export interface UiSettings {
   toolPreviewLines: number;
   showRate: boolean;
   showUsage: boolean;
+  language?: LanguagePreference;
   syncAgySettings?: boolean;
   recentCommands?: string[];
   permissionStyle?: "inline" | "modal";
@@ -123,24 +131,26 @@ export interface TranscriptContext {
   connectionError: string | null;
   items: TranscriptItem[];
   settings: UiSettings;
+  locale?: Locale;
   toast?: ToastData | null;
   supportsJsonKind?: boolean;
   now: number;
 }
 
 export function buildMainRegion(ctx: TranscriptContext): TspNode {
-  const children: TspNode[] = [buildWelcomeCard(ctx)];
+  const locale = localeFromSettings(ctx.settings, ctx.locale);
+  const children: TspNode[] = [buildWelcomeCard(ctx, locale)];
 
   for (const item of ctx.items) {
     switch (item.kind) {
       case "prompt":
-        children.push(buildPromptNode(item, ctx));
+        children.push(buildPromptNode(item, ctx, locale));
         break;
       case "thought":
-        children.push(buildThoughtReplyNode(item.id, item.at, item.data, ctx));
+        children.push(buildThoughtReplyNode(item.id, item.at, item.data, ctx, locale));
         break;
       case "plan":
-        children.push(buildPlanToolNode(item, ctx));
+        children.push(buildPlanToolNode(item, ctx, locale));
         break;
       case "tool":
         children.push(buildToolNode(item.data, ctx));
@@ -180,7 +190,7 @@ export function buildMainRegion(ctx: TranscriptContext): TspNode {
   };
 }
 
-function buildWelcomeCard(ctx: TranscriptContext): TspNode {
+function buildWelcomeCard(ctx: TranscriptContext, locale: Locale): TspNode {
   const lockupChildren: TspNode[] = [];
 
   if (ctx.logoBlobId) {
@@ -212,7 +222,7 @@ function buildWelcomeCard(ctx: TranscriptContext): TspNode {
   ];
 
   const versionText = ctx.connecting
-    ? "Connecting…"
+    ? t(locale, "common.connecting")
     : ctx.agentVersion.trim();
   if (versionText) {
     markChildren.push({
@@ -272,7 +282,7 @@ function buildWelcomeCard(ctx: TranscriptContext): TspNode {
           id: "main.e0.tip.text",
           k: "text",
           p: {
-            text: "Esc stops a turn · ⇧Tab changes thinking level · /orch · /skills · @ files · Ctrl+V pastes images",
+            text: t(locale, "transcript.welcome.tip"),
             key: "text",
             role: "omp.welcome.tip-text",
             wrap: "word",
@@ -309,6 +319,7 @@ function buildWelcomeCard(ctx: TranscriptContext): TspNode {
 function buildPromptNode(
   item: Extract<TranscriptItem, { kind: "prompt" }>,
   ctx: TranscriptContext,
+  locale: Locale,
 ): TspNode {
   const baseId = `main.${item.id}`;
   const children: TspNode[] = [
@@ -329,8 +340,8 @@ function buildPromptNode(
             name: "copy",
             key: "copy",
             role: "omp.user.tool",
-            title: "Copy message",
-            aria: "Copy message",
+            title: t(locale, "transcript.prompt.copy"),
+            aria: t(locale, "transcript.prompt.copy"),
             actions: { click: "copy-message" },
           },
         },
@@ -341,8 +352,8 @@ function buildPromptNode(
             name: "pen",
             key: "edit",
             role: "omp.user.tool",
-            title: "Edit message",
-            aria: "Edit message",
+            title: t(locale, "transcript.prompt.edit"),
+            aria: t(locale, "transcript.prompt.edit"),
             actions: { click: "edit-message" },
           },
         },
@@ -358,10 +369,10 @@ function buildPromptNode(
           id: `${baseId}.tools.time`,
           k: "text",
           p: {
-            spans: [{ t: formatClockTime(item.at, ctx.hour12), s: "dim" }],
+            spans: [{ t: formatClockTime(item.at, ctx.hour12, locale), s: "dim" }],
             key: "time",
             role: "omp.user.time",
-            title: formatFullTimestamp(item.at),
+            title: formatFullTimestamp(item.at, locale),
           },
         },
       ],
@@ -425,6 +436,7 @@ function buildThoughtReplyNode(
   at: number,
   thought: ThoughtBlock,
   ctx: TranscriptContext,
+  locale: Locale,
 ): TspNode {
   const replyId = `main.${itemId}`;
   const secId = `${replyId}.th`;
@@ -452,7 +464,7 @@ function buildThoughtReplyNode(
             id: `${secId}.head.label`,
             k: "text",
             p: {
-              spans: [{ t: "Thinking…", s: "muted" }],
+              spans: [{ t: t(locale, "transcript.thought.live"), s: "muted" }],
               key: "label",
             },
           },
@@ -471,12 +483,12 @@ function buildThoughtReplyNode(
         id: `${secId}.head`,
         k: "text",
         p: {
-          spans: [{ t: "Thought", s: "muted" }],
+          spans: [{ t: t(locale, "transcript.thought.done"), s: "muted" }],
           key: "head",
         },
       };
 
-  const collapsed = thought.live ? false : true;
+  const collapsed = ctx.settings.foldThinking ? true : !thought.live;
 
   return {
     id: replyId,
@@ -495,7 +507,7 @@ function buildThoughtReplyNode(
           key: "th",
           role: thought.live ? "omp.thinking.live" : "omp.thinking",
           collapsible: true,
-          collapsed: ctx.settings.foldThinking && !thought.live ? true : collapsed,
+          collapsed,
           head: `${secId}.head`,
           ...(took !== undefined ? { took } : {}),
         },
@@ -519,6 +531,7 @@ function buildThoughtReplyNode(
 function buildPlanToolNode(
   item: Extract<TranscriptItem, { kind: "plan" }>,
   ctx: TranscriptContext,
+  locale: Locale,
 ): TspNode {
   const baseId = `main.${item.id}`;
   const doneCount = item.entries.filter((e) => e.status === "completed").length;
@@ -531,7 +544,7 @@ function buildPlanToolNode(
       name: "todo",
       key: item.id,
       role: "omp.tool.todo",
-      title: "Todo",
+      title: t(locale, "transcript.plan.title"),
       target: `${doneCount}/${totalCount}`,
       targetKind: "text",
       status: item.status,
@@ -563,7 +576,12 @@ function buildPlanToolNode(
                   ? {
                       note: [
                         {
-                          t: `${entry.priority} priority`,
+                          t: t(
+                            locale,
+                            entry.priority === "high"
+                              ? "transcript.plan.priorityHigh"
+                              : "transcript.plan.priorityMedium",
+                          ),
                           s: entry.priority === "high" ? "warning" : "muted",
                         },
                       ],
@@ -579,8 +597,9 @@ function buildPlanToolNode(
 }
 
 export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext): TspNode {
+  const locale = localeFromSettings(ctx.settings, ctx.locale);
   const baseId = `main.tool:${tool.toolCallId}`;
-  const mapped = mapToolPresentation(tool, ctx.cwd);
+  const mapped = mapToolPresentation(tool, ctx.cwd, locale);
   const tspStatus = mapToolStatus(tool.status);
   const exitCode = extractToolExitCode(tool);
   const previewLines = Math.max(3, ctx.settings.toolPreviewLines || 10);
@@ -591,7 +610,18 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext): TspNode 
       : undefined;
 
   if (mapped.ompName === "bash") {
-    return buildBashToolNode(baseId, tool, mapped, tspStatus, exitCode, previewLines, age, took, ctx);
+    return buildBashToolNode(
+      baseId,
+      tool,
+      mapped,
+      tspStatus,
+      exitCode,
+      previewLines,
+      age,
+      took,
+      ctx,
+      locale,
+    );
   }
 
   const bodyChildren: TspNode[] = [];
@@ -666,7 +696,10 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext): TspNode 
           id: `${baseId}.raw`,
           k: "code",
           p: {
-            text: rawStr.length > 16000 ? `${rawStr.slice(0, 16000)}\n…(truncated)` : rawStr,
+            text:
+              rawStr.length > 16000
+                ? `${rawStr.slice(0, 16000)}\n${t(locale, "transcript.truncated")}`
+                : rawStr,
             key: "raw",
             lang: "json",
           },
@@ -681,7 +714,7 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext): TspNode 
 
   const isCard = hasDiff || mapped.ompName === "edit" || mapped.ompName === "write" || Boolean(tool.pendingApproval);
   const collapsed = !ctx.toolsExpandedAll;
-  const approvalProps = tool.pendingApproval ? buildInlineApprovalProps(tool.pendingApproval) : {};
+  const approvalProps = tool.pendingApproval ? buildInlineApprovalProps(tool.pendingApproval, locale) : {};
 
   return {
     id: baseId,
@@ -703,7 +736,7 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext): TspNode 
       ...(exitCode !== undefined && exitCode !== 0 ? { exit: exitCode } : {}),
       ...(tool.intent ? { intent: tool.intent } : {}),
       ...(tool.note ? { note: tool.note } : {}),
-      ...(bodyChildren.length > 0 ? { tools: [{ id: "copy", label: "Copy" }] } : {}),
+      ...(bodyChildren.length > 0 ? { tools: [{ id: "copy", label: t(locale, "common.copy") }] } : {}),
       ...(age !== undefined ? { age } : {}),
       ...(took !== undefined ? { took } : {}),
       at: tool.startedAt,
@@ -724,8 +757,9 @@ function buildBashToolNode(
   age: number | undefined,
   took: number | undefined,
   ctx: TranscriptContext,
+  locale: Locale,
 ): TspNode {
-  const commandText = mapped.command ?? tool.title ?? "command";
+  const commandText = mapped.command ?? tool.title ?? t(locale, "transcript.bash.commandFallback");
   const outputChunks: string[] = [];
   for (const part of tool.content) {
     if (part.type === "content" && part.content.type === "text" && part.content.text) {
@@ -743,12 +777,12 @@ function buildBashToolNode(
 
   const stateWord =
     tspStatus === "done"
-      ? "Done"
+      ? t(locale, "transcript.bash.done")
       : tspStatus === "error"
-        ? "Failed"
+        ? t(locale, "transcript.bash.failed")
         : tspStatus === "cancelled"
-          ? "Cancelled"
-          : "Running";
+          ? t(locale, "transcript.bash.cancelled")
+          : t(locale, "transcript.bash.running");
   const stateTone =
     tspStatus === "done"
       ? "success"
@@ -778,7 +812,10 @@ function buildBashToolNode(
       id: `${baseId}.run.output`,
       k: "ansi",
       p: {
-        text: combinedOutput.length > 24000 ? `${combinedOutput.slice(0, 24000)}\n…(truncated)` : combinedOutput,
+        text:
+          combinedOutput.length > 24000
+            ? `${combinedOutput.slice(0, 24000)}\n${t(locale, "transcript.truncated")}`
+            : combinedOutput,
         key: "output",
         role: "omp.tool.bash.output",
         follow: true,
@@ -818,7 +855,7 @@ function buildBashToolNode(
     ],
   });
 
-  const approvalProps = tool.pendingApproval ? buildInlineApprovalProps(tool.pendingApproval) : {};
+  const approvalProps = tool.pendingApproval ? buildInlineApprovalProps(tool.pendingApproval, locale) : {};
 
   return {
     id: baseId,
@@ -827,7 +864,7 @@ function buildBashToolNode(
       name: "bash",
       key: `tool:${tool.toolCallId}`,
       role: "omp.tool.bash",
-      title: "Bash",
+      title: t(locale, "transcript.tool.bash"),
       status: tspStatus,
       frame: "card",
       collapsible: true,
@@ -835,7 +872,7 @@ function buildBashToolNode(
       access: "execute",
       collapsed: !ctx.toolsExpandedAll,
       preview: "children",
-      tools: [{ id: "copy", label: "Copy" }],
+      tools: [{ id: "copy", label: t(locale, "common.copy") }],
       ...(exitCode !== undefined && exitCode !== 0 ? { exit: exitCode } : {}),
       ...(tool.intent ? { intent: tool.intent } : {}),
       ...(tool.note ? { note: tool.note } : {}),
@@ -862,6 +899,7 @@ function buildBashToolNode(
 
 export function buildInlineApprovalProps(
   approval: NonNullable<ToolBlock["pendingApproval"]>,
+  locale: Locale = "en",
 ): Record<string, unknown> {
   const allowOpts = approval.options.filter(
     (o) => o.kind !== "reject_once" && o.kind !== "reject_always",
@@ -874,9 +912,9 @@ export function buildInlineApprovalProps(
       confirm: "scopes",
       collapsed: false,
       ask: {
-        text: approval.title || "Allow this action?",
-        allow: primaryAllow?.name ?? "Allow",
-        deny: "Deny",
+        text: approval.title || t(locale, "approval.allowThisAction"),
+        allow: primaryAllow?.name ?? t(locale, "common.allow"),
+        deny: t(locale, "common.deny"),
         scopes: allowOpts.map((o) => ({ id: o.optionId, label: o.name })),
         scope: approval.selectedOptionId || primaryAllow?.optionId || allowOpts[0]!.optionId,
       },
@@ -888,9 +926,9 @@ export function buildInlineApprovalProps(
     confirm: "card",
     collapsed: false,
     ask: {
-      text: approval.title || "Allow this action?",
-      allow: primaryAllow?.name ?? "Allow",
-      deny: "Deny",
+      text: approval.title || t(locale, "approval.allowThisAction"),
+      allow: primaryAllow?.name ?? t(locale, "common.allow"),
+      deny: t(locale, "common.deny"),
       always: false,
     },
   };
@@ -1112,6 +1150,7 @@ export function buildFileHref(rawPath: string, cwd: string): string {
 function mapToolPresentation(
   tool: ToolBlock,
   cwd: string,
+  locale: Locale = "en",
 ): {
   ompName: string;
   verb: string;
@@ -1128,7 +1167,8 @@ function mapToolPresentation(
       : {};
 
   let ompName = "tool";
-  let verb = tool.title || tool.name || "Tool";
+  let englishVerb = "Tool";
+  let verb = tool.title || tool.name || t(locale, "transcript.tool.generic");
   let access: "read" | "write" | "execute" | undefined;
   let targetKind: "command" | "path" | "pattern" | "query" | "text" = "text";
   let target: string | undefined;
@@ -1142,7 +1182,8 @@ function mapToolPresentation(
     rawName.includes("shell")
   ) {
     ompName = "bash";
-    verb = "Bash";
+    englishVerb = "Bash";
+    verb = t(locale, "transcript.tool.bash");
     access = "execute";
     targetKind = "command";
     const cmd = strField(input, ["CommandLine", "command", "cmd"]);
@@ -1152,37 +1193,44 @@ function mapToolPresentation(
     }
   } else if (tool.kind === "edit" || rawName.includes("edit") || rawName.includes("replace")) {
     ompName = "edit";
-    verb = "Edit";
+    englishVerb = "Edit";
+    verb = t(locale, "transcript.tool.edit");
     access = "write";
     targetKind = "path";
   } else if (rawName.includes("write") || rawName.includes("create")) {
     ompName = "write";
-    verb = "Write";
+    englishVerb = "Write";
+    verb = t(locale, "transcript.tool.write");
     access = "write";
     targetKind = "path";
   } else if (tool.kind === "read" || rawName.includes("read") || rawName.includes("view")) {
     ompName = "read";
-    verb = "Read";
+    englishVerb = "Read";
+    verb = t(locale, "transcript.tool.read");
     access = "read";
     targetKind = "path";
   } else if (tool.kind === "search" || rawName.includes("grep") || rawName.includes("search")) {
     ompName = rawName.includes("glob") || rawName.includes("find") ? "glob" : "grep";
-    verb = "Search";
+    englishVerb = "Search";
+    verb = t(locale, "transcript.tool.search");
     access = "read";
     targetKind = "query";
     target = strField(input, ["Query", "query", "pattern", "Pattern"]);
   } else if (tool.kind === "fetch" || rawName.includes("web") || rawName.includes("url")) {
     ompName = "web";
-    verb = "Fetch";
+    englishVerb = "Fetch";
+    verb = t(locale, "transcript.tool.fetch");
     access = "read";
     targetKind = "query";
     target = strField(input, ["url", "Url", "query", "Query"]);
   } else if (rawName.includes("subagent") || rawName.includes("agent") || rawName.includes("task")) {
     ompName = "task";
-    verb = "Agent";
+    englishVerb = "Agent";
+    verb = t(locale, "transcript.tool.agent");
   } else if (rawName.includes("todo") || rawName.includes("step")) {
     ompName = "todo";
-    verb = "Todo";
+    englishVerb = "Todo";
+    verb = t(locale, "transcript.tool.todo");
   }
 
   const loc = tool.locations[0];
@@ -1201,7 +1249,12 @@ function mapToolPresentation(
     }
   }
 
-  if (!target && tool.title && tool.title.toLowerCase() !== verb.toLowerCase()) {
+  if (
+    !target &&
+    tool.title &&
+    tool.title.toLowerCase() !== verb.toLowerCase() &&
+    tool.title.toLowerCase() !== englishVerb.toLowerCase()
+  ) {
     target = tool.title;
   }
 
@@ -1243,9 +1296,9 @@ export function guessLangFromPath(path?: string): string | undefined {
   return ext ? map[ext] : undefined;
 }
 
-function formatClockTime(ts: number, hour12 = true): string {
+function formatClockTime(ts: number, hour12 = true, locale: Locale = "en"): string {
   try {
-    return new Intl.DateTimeFormat("en-US", {
+    return new Intl.DateTimeFormat(getIntlLocaleTag(locale), {
       hour: "numeric",
       minute: "2-digit",
       hour12,
@@ -1256,9 +1309,9 @@ function formatClockTime(ts: number, hour12 = true): string {
   }
 }
 
-function formatFullTimestamp(ts: number): string {
+function formatFullTimestamp(ts: number, locale: Locale = "en"): string {
   try {
-    return new Intl.DateTimeFormat("en-US", {
+    return new Intl.DateTimeFormat(getIntlLocaleTag(locale), {
       year: "numeric",
       month: "numeric",
       day: "numeric",

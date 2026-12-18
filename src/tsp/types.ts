@@ -34,6 +34,7 @@ export interface TspHelloReply {
   cell?: { w: number; h: number };
   dark?: boolean;
   hour12?: boolean;
+  locale?: string;
 }
 
 export interface TspEvent {

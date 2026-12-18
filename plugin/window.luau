@@ -18,6 +18,118 @@ local KV_AUTO_RESUME = "auto_resume"
 local KV_INTERRUPTED = "interrupted_sessions"
 local MAX_RECORD_AGE_MS = 7 * 24 * 60 * 60 * 1000
 local MAX_STATE_BYTES = 65536
+local MAX_SETTINGS_BYTES = 16384
+
+local function normalize_locale_tag(raw: any): string?
+	if type(raw) ~= "string" then
+		return nil
+	end
+	local trimmed = raw:match("^%s*(.-)%s*$") or raw
+	local low = trimmed:lower()
+	if low == "" or low == "auto" then
+		return nil
+	end
+	if low:sub(1, 2) == "zh" or low == "chinese" then
+		return "zh"
+	end
+	if low:sub(1, 2) == "en" or low == "english" or low == "c" or low == "posix" or low:sub(1, 2) == "c." then
+		return "en"
+	end
+	return nil
+end
+
+local function read_saved_language(): string?
+	local xdg = tern.getenv("XDG_CONFIG_HOME")
+	local base: string? = if xdg ~= nil and xdg ~= "" then (xdg:gsub("[/\\]+$", "")) else nil
+	if base == nil then
+		local home = tern.getenv("HOME")
+		if home == nil or home == "" then
+			home = tern.getenv("USERPROFILE")
+		end
+		if home ~= nil and home ~= "" then
+			base = home:gsub("[/\\]+$", "") .. "/.config"
+		end
+	end
+	if base == nil then
+		return nil
+	end
+	local path = base .. "/agy-omp/settings.json"
+	local ok_exists, exists = pcall(tern.fs.exists, path)
+	if not ok_exists or not exists then
+		return nil
+	end
+	local ok_read, raw = pcall(tern.fs.read, path, MAX_SETTINGS_BYTES)
+	if not ok_read or type(raw) ~= "string" or raw == "" then
+		return nil
+	end
+	local ok_dec, decoded = pcall(tern.json.decode, raw)
+	if not ok_dec or type(decoded) ~= "table" then
+		return nil
+	end
+	local lang = (decoded :: { [string]: any }).language
+	return normalize_locale_tag(lang)
+end
+
+local function resolve_ui_locale(): string
+	local saved = read_saved_language()
+	if saved ~= nil then
+		return saved
+	end
+	local env_override = normalize_locale_tag(tern.getenv("AGY_OMP_LANG"))
+	if env_override ~= nil then
+		return env_override
+	end
+	local ok_loc, host_loc = pcall(tern.i18n.locale)
+	if ok_loc then
+		local normalized = normalize_locale_tag(host_loc)
+		if normalized ~= nil then
+			return normalized
+		end
+	end
+	for _, var_name in { "LC_ALL", "LC_MESSAGES", "LANG" } do
+		local val = normalize_locale_tag(tern.getenv(var_name))
+		if val ~= nil then
+			return val
+		end
+	end
+	return "en"
+end
+
+local function msg(key: string, arg1: (string | number)?): string
+	local is_zh = resolve_ui_locale() == "zh"
+	if key == "cmd.new_tab" then
+		return if is_zh then "新建 Antigravity (OMP 界面) 标签页" else "New Antigravity (OMP UI) tab"
+	elseif key == "cmd.split_right" then
+		return if is_zh then "在右侧打开 Antigravity (OMP 界面)" else "Open Antigravity (OMP UI) beside"
+	elseif key == "cmd.continue_latest" then
+		return if is_zh then "继续最近的 Antigravity (OMP 界面) 会话" else "Continue latest Antigravity (OMP UI) session"
+	elseif key == "cmd.restore_interrupted" then
+		return if is_zh then "恢复中断的 Antigravity (OMP 界面) 会话" else "Restore interrupted Antigravity (OMP UI) sessions"
+	elseif key == "cmd.toggle_auto_resume" then
+		return if is_zh then "切换 Antigravity (OMP 界面) 自动恢复" else "Toggle Antigravity (OMP UI) auto-resume"
+	elseif key == "err.open_pane" then
+		return if is_zh then "无法打开 agy-omp 窗格" else "Could not open agy-omp pane"
+	elseif key == "info.no_interrupted" then
+		return if is_zh then "没有可恢复的中断会话" else "No interrupted sessions to restore"
+	elseif key == "restore.all_label" then
+		return if is_zh then "全部恢复（" .. tostring(arg1) .. " 个会话）" else "Restore all (" .. tostring(arg1) .. " sessions)"
+	elseif key == "restore.all_detail" then
+		return if is_zh then "在新标签页中打开每个中断会话" else "Open each interrupted session in a new tab"
+	elseif key == "restore.placeholder" then
+		return if is_zh then "选择要恢复的中断 Antigravity 会话" else "Select interrupted Antigravity session to restore"
+	elseif key == "restore.action" then
+		return if is_zh then "恢复" else "Restore"
+	elseif key == "err.restore_session" then
+		return if is_zh then "无法恢复会话 " .. tostring(arg1) else "Could not restore session " .. tostring(arg1)
+	elseif key == "ok.restored_many" then
+		return if is_zh then "已恢复 " .. tostring(arg1) .. " 个中断会话" else "Restored " .. tostring(arg1) .. " interrupted sessions"
+	elseif key == "auto_resume.enabled" then
+		return if is_zh then "已启用 Tern 守护进程重启后自动恢复" else "Auto-resume on Tern daemon restart enabled"
+	elseif key == "auto_resume.disabled" then
+		return if is_zh then "已关闭 Tern 守护进程重启后自动恢复" else "Auto-resume on Tern daemon restart disabled"
+	end
+	return key
+end
 
 local function now_unix_ms(): number
 	local ok, secs = pcall(os.time)
@@ -269,13 +381,13 @@ local function launch_agy_omp(cx: WindowCx, how: "tab" | "right", extra_args: st
 
 	local pane = cx.layout:new_tab(spec)
 	if pane == nil then
-		cx:toast("error", "Antigravity OMP", "Could not open agy-omp pane")
+		cx:toast("error", "Antigravity OMP", msg("err.open_pane"))
 	end
 end
 
 tern.command({
 	id = "new_tab",
-	title = "New Antigravity (OMP UI) tab",
+	title = msg("cmd.new_tab"),
 	icon = "sparkle",
 	group = "Antigravity OMP",
 	run = function(cx)
@@ -285,7 +397,7 @@ tern.command({
 
 tern.command({
 	id = "split_right",
-	title = "Open Antigravity (OMP UI) beside",
+	title = msg("cmd.split_right"),
 	icon = "sparkle",
 	group = "Antigravity OMP",
 	run = function(cx)
@@ -295,7 +407,7 @@ tern.command({
 
 tern.command({
 	id = "continue_latest",
-	title = "Continue latest Antigravity (OMP UI) session",
+	title = msg("cmd.continue_latest"),
 	icon = "history",
 	group = "Antigravity OMP",
 	run = function(cx)
@@ -305,21 +417,21 @@ tern.command({
 
 tern.command({
 	id = "restore_interrupted",
-	title = "Restore interrupted Antigravity (OMP UI) sessions",
+	title = msg("cmd.restore_interrupted"),
 	icon = "history",
 	group = "Antigravity OMP",
 	run = function(cx)
 		local records = collect_interrupted_records(cx)
 		if #records == 0 then
-			cx:toast("info", "Antigravity OMP", "No interrupted sessions to restore")
+			cx:toast("info", "Antigravity OMP", msg("info.no_interrupted"))
 			return
 		end
 
 		local items: { PickItem } = {}
 		if #records > 1 then
 			table.insert(items, {
-				label = "Restore all (" .. tostring(#records) .. " sessions)",
-				detail = "Open each interrupted session in a new tab",
+				label = msg("restore.all_label", #records),
+				detail = msg("restore.all_detail"),
 				icon = "history",
 				restore_all = true,
 			})
@@ -343,9 +455,9 @@ tern.command({
 		end
 
 		cx:pick({
-			placeholder = "Select interrupted Antigravity session to restore",
+			placeholder = msg("restore.placeholder"),
 			icon = "history",
-			action = "Restore",
+			action = msg("restore.action"),
 			items = items,
 		}):next(function(chosen: PickItem?, err: string?, next_cx: WindowCx?)
 			if err ~= nil or chosen == nil or next_cx == nil then
@@ -367,11 +479,11 @@ tern.command({
 					clear_restored_record(rec)
 					restored += 1
 				else
-					next_cx:toast("error", "Antigravity OMP", "Could not restore session " .. short_session_id(rec.sessionId))
+					next_cx:toast("error", "Antigravity OMP", msg("err.restore_session", short_session_id(rec.sessionId)))
 				end
 			end
 			if restored > 1 then
-				next_cx:toast("success", "Antigravity OMP", "Restored " .. tostring(restored) .. " interrupted sessions")
+				next_cx:toast("success", "Antigravity OMP", msg("ok.restored_many", restored))
 			end
 		end)
 	end,
@@ -379,7 +491,7 @@ tern.command({
 
 tern.command({
 	id = "toggle_auto_resume",
-	title = "Toggle Antigravity (OMP UI) auto-resume",
+	title = msg("cmd.toggle_auto_resume"),
 	icon = "history",
 	group = "Antigravity OMP",
 	run = function(cx)
@@ -391,8 +503,8 @@ tern.command({
 			"info",
 			"Antigravity OMP",
 			if next_val
-				then "Auto-resume on Tern daemon restart enabled"
-				else "Auto-resume on Tern daemon restart disabled"
+				then msg("auto_resume.enabled")
+				else msg("auto_resume.disabled")
 		)
 	end,
 })

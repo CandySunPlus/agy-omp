@@ -193,7 +193,7 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       click: "edit-message",
     });
 
-    // Thought section collapsed when completed
+    // Thought section collapsed when completed (even when foldThinking is false)
     const thoughtSec = kids[2]?.c?.[0];
     expect(thoughtSec?.k).toBe("section");
     expect(thoughtSec?.p?.role).toBe("omp.thinking");
@@ -1008,5 +1008,52 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
       text: "YOLO",
       tone: "warning",
     });
+  });
+
+  test("handles Always fold thinking (foldThinking) across live and completed thinking sections", () => {
+    const liveThought: TranscriptItem = {
+      id: "th-live",
+      kind: "thought",
+      at: 1000,
+      data: { id: "th-live", text: "Reasoning…", startedAt: 1000, live: true },
+    };
+    const doneThought: TranscriptItem = {
+      id: "th-done",
+      kind: "thought",
+      at: 2000,
+      data: { id: "th-done", text: "Finished", startedAt: 2000, endedAt: 2500, live: false },
+    };
+
+    const unfoldMain = buildMainRegion({
+      agentName: "Antigravity",
+      agentVersion: "1.5.32",
+      cwd: "/workspace",
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLabel: "High",
+      connecting: false,
+      connectionError: null,
+      items: [liveThought, doneThought],
+      settings: { ...SETTINGS, foldThinking: false },
+      now: 3000,
+    });
+    expect(unfoldMain.c?.[1]?.c?.[0]?.p?.collapsed).toBe(false);
+    expect(unfoldMain.c?.[2]?.c?.[0]?.p?.collapsed).toBe(true);
+
+    const alwaysFoldMain = buildMainRegion({
+      agentName: "Antigravity",
+      agentVersion: "1.5.32",
+      cwd: "/workspace",
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLabel: "High",
+      connecting: false,
+      connectionError: null,
+      items: [liveThought, doneThought],
+      settings: { ...SETTINGS, foldThinking: true },
+      now: 3000,
+    });
+    expect(alwaysFoldMain.c?.[1]?.c?.[0]?.p?.collapsed).toBe(true);
+    expect(alwaysFoldMain.c?.[2]?.c?.[0]?.p?.collapsed).toBe(true);
   });
 });

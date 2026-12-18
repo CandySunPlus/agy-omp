@@ -88,6 +88,14 @@ describe("exit resume hint helpers", () => {
         { currentCwd: "/tmp/proj", isTTY: true, platform: "linux" },
       ),
     ).toBe("\n\x1b[2mResume this session with:\x1b[0m\n\x1b[2magy-omp --resume sess-99\x1b[0m\n");
+
+    expect(
+      formatExitResumeHint(
+        "sess-99",
+        { cwd: "/tmp/proj" },
+        { currentCwd: "/tmp/proj", isTTY: false, platform: "linux", locale: "zh" },
+      ),
+    ).toBe("\n可通过以下命令恢复此会话：\nagy-omp --resume sess-99\n");
   });
 });
 
@@ -101,11 +109,13 @@ describe("AgyOmpApp.shutdown exit resume hint", () => {
     const internal = app as unknown as {
       sessionId: string | null;
       sessionHasTurns: boolean;
+      settings: { language?: "auto" | "en" | "zh" };
       tsp: { setProgramStatus: (...args: unknown[]) => void; close: (keep?: boolean) => void };
       acp: { stop: () => void };
     };
     internal.sessionId = setup.sessionId;
     internal.sessionHasTurns = setup.sessionHasTurns;
+    internal.settings.language = "en";
     internal.tsp = {
       setProgramStatus: () => {
         events.push("tsp.setProgramStatus");

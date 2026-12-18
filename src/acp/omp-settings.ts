@@ -2,6 +2,12 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  type LanguagePreference,
+  type Locale,
+  normalizeLanguagePreference,
+  t,
+} from "../i18n/index.ts";
+import {
   type AcpConfigOption,
   type AcpConfigSelectGroup,
   type AcpConfigSelectOption,
@@ -27,6 +33,10 @@ export const YOLO_MODE_ID = "yolo";
 export const YOLO_MODE_LABEL = "YOLO";
 export const YOLO_MODE_DESCRIPTION =
   "Auto-approve all tool permission requests without prompting";
+
+export function getYoloModeDescription(locale: Locale = "en"): string {
+  return t(locale, "yolo.description");
+}
 
 function readJsonObject(filePath: string): Record<string, unknown> | null {
   try {
@@ -130,6 +140,33 @@ export function saveDefaultMode(
   return updateOmpSettings({ defaultMode: clean }, filePath, legacyFilePath);
 }
 
+/**
+ * Reads the persisted `language` preference (`"auto" | "en" | "zh"`) from
+ * `${XDG_CONFIG_HOME:-~/.config}/agy-omp/settings.json`, if present.
+ */
+export function readSavedLanguage(
+  filePath?: string,
+  legacyFilePath?: string,
+): LanguagePreference | undefined {
+  const raw = readOmpSettings(filePath, legacyFilePath).language;
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return normalizeLanguagePreference(trimmed);
+}
+
+/**
+ * Persists `language` preference atomically to `${XDG_CONFIG_HOME:-~/.config}/agy-omp/settings.json`.
+ */
+export function saveLanguagePreference(
+  language: LanguagePreference,
+  filePath?: string,
+  legacyFilePath?: string,
+): { ok: boolean; error?: string; settings: Record<string, unknown> } {
+  const normalized = normalizeLanguagePreference(language);
+  return updateOmpSettings({ language: normalized }, filePath, legacyFilePath);
+}
+
 export function isYoloModeId(modeId?: string | null): boolean {
   return modeId?.trim().toLowerCase() === YOLO_MODE_ID;
 }
@@ -225,6 +262,7 @@ export function pickAutoApproveOption(
  */
 export function ensureYoloInSelectOptions(
   options?: Array<AcpConfigSelectOption | AcpConfigSelectGroup>,
+  locale: Locale = "en",
 ): Array<AcpConfigSelectOption | AcpConfigSelectGroup> {
   const copy = options ? [...options] : [];
   const flat = flattenConfigOptions(copy);
@@ -234,7 +272,7 @@ export function ensureYoloInSelectOptions(
   copy.push({
     value: YOLO_MODE_ID,
     name: YOLO_MODE_LABEL,
-    description: YOLO_MODE_DESCRIPTION,
+    description: getYoloModeDescription(locale),
   });
   return copy;
 }

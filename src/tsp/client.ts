@@ -40,6 +40,7 @@ export class TspClient {
   private cols = process.stdout.columns || 120;
   private dark = true;
   private hour12 = false;
+  private locale: string | null = null;
   private supportedFeatures = new Set<string>();
   private supportedKinds = new Set<string>();
   private checkoutShown = false;
@@ -81,6 +82,10 @@ export class TspClient {
 
   isHour12(): boolean {
     return this.hour12;
+  }
+
+  getLocale(): string | null {
+    return this.locale;
   }
 
   hasFeature(name: string): boolean {
@@ -450,6 +455,9 @@ export class TspClient {
         if (typeof reply.cols === "number") this.cols = reply.cols;
         if (typeof reply.dark === "boolean") this.dark = reply.dark;
         if (typeof reply.hour12 === "boolean") this.hour12 = reply.hour12;
+        if (typeof reply.locale === "string" && reply.locale.trim()) {
+          this.locale = reply.locale.trim();
+        }
         if (Array.isArray(reply.features)) {
           this.supportedFeatures = new Set(reply.features);
         }
