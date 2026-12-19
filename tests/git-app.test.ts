@@ -10,6 +10,7 @@ import {
   getGitFileDiff,
   getGitSnapshot,
   gitBranchSummariesEqual,
+  hasGitRepoMarker,
   parseNumstatZ,
   parsePorcelainZStatus,
   parseUnifiedPatch,
@@ -683,5 +684,24 @@ describe("git branch summary helpers", () => {
     expect(detached?.staged).toBe(1);
     expect(detached?.modified).toBe(1);
     expect(detached?.untracked).toBe(1);
+  });
+
+  test("hasGitRepoMarker detects repos, subdirectories, worktree files, and env overrides", () => {
+    const nonGitDir = mkdtempSync(join(tmpdir(), "agy-omp-marker-nongit-"));
+    tempDirs.push(nonGitDir);
+    expect(hasGitRepoMarker(nonGitDir, {})).toBe(false);
+    expect(hasGitRepoMarker(nonGitDir, { GIT_DIR: "/some/.git" })).toBe(true);
+    expect(hasGitRepoMarker(nonGitDir, { GIT_WORK_TREE: "/some/tree" })).toBe(true);
+
+    const repo = createTempRepo();
+    const nested = join(repo, "a", "b");
+    mkdirSync(nested, { recursive: true });
+    expect(hasGitRepoMarker(repo, {})).toBe(true);
+    expect(hasGitRepoMarker(nested, {})).toBe(true);
+
+    const worktreeDir = mkdtempSync(join(tmpdir(), "agy-omp-marker-wt-"));
+    tempDirs.push(worktreeDir);
+    writeFileSync(join(worktreeDir, ".git"), "gitdir: /path/to/gitdir\n", "utf8");
+    expect(hasGitRepoMarker(worktreeDir, {})).toBe(true);
   });
 });

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { buildDiffHunks } from "../ui/diff-util.ts";
 import { mediaFormat } from "../ui/media.ts";
 import { canonicalPath, reviewPath } from "../ui/review-path.ts";
@@ -427,12 +427,33 @@ export function gitBranchSummariesEqual(
 }
 
 /**
+ * Checks whether `cwd` is inside a Git working tree (or has `GIT_DIR`/`GIT_WORK_TREE` set)
+ * without spawning `git`, avoiding unnecessary process forks and Windows directory locks.
+ */
+export function hasGitRepoMarker(
+  cwd: string,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (env.GIT_DIR?.trim() || env.GIT_WORK_TREE?.trim()) {
+    return true;
+  }
+  let cur = resolve(cwd);
+  while (true) {
+    if (existsSync(join(cur, ".git"))) return true;
+    const parent = dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
+
+/**
  * Asynchronously fetches a lightweight Git branch summary using `--no-optional-locks`.
  */
 export async function fetchGitBranchSummary(
   cwd: string,
   opts?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<GitBranchSummary | null> {
+  if (!hasGitRepoMarker(cwd)) return null;
   const statusRes = await runGitCliAsync(
     ["status", "--porcelain=v1", "-z", "-b", "--untracked-files=normal"],
     cwd,
