@@ -6,14 +6,18 @@ import {
   buildSingleHunkPatch,
   commitChanges,
   discardFile,
+  fetchGitBranchSummary,
   getGitFileDiff,
   getGitSnapshot,
+  gitBranchSummariesEqual,
   parseNumstatZ,
   parsePorcelainZStatus,
   parseUnifiedPatch,
   runGitCli,
   stageFile,
   stageHunk,
+  summarizeGitSnapshot,
+  summarizeGitStatus,
   unstageFile,
   unstageHunk,
 } from "../src/git/client.ts";
@@ -533,5 +537,151 @@ describe("git-app UI builder", () => {
       const helpBtn = findNode(overlay, (n) => n.id === `${GIT_APP_OVERLAY_ID}.bar.help`);
       expect(helpBtn?.p?.title).toBe(locale === "zh" ? "快捷键帮助 (?)" : "Keyboard shortcuts (?)");
     }
+  });
+});
+
+describe("git branch summary helpers", () => {
+  test("summarizeGitStatus, summarizeGitSnapshot, and gitBranchSummariesEqual work accurately", () => {
+    const parsed = parsePorcelainZStatus(
+      [
+        "## feat/chip...origin/feat/chip [ahead 2, behind 1]",
+        "M  src/a.ts",
+        " M src/b.ts",
+        "D  src/c.ts",
+        "UU src/conflict.ts",
+        "?? notes.md",
+        "",
+      ].join("\0"),
+    );
+
+    const summary = summarizeGitStatus(parsed);
+    expect(summary).toEqual({
+      branch: "feat/chip",
+      upstream: "origin/feat/chip",
+      ahead: 2,
+      behind: 1,
+      detached: false,
+      staged: 2,
+      modified: 1,
+      untracked: 1,
+      unmerged: 1,
+    });
+    expect(gitBranchSummariesEqual(summary, { ...summary })).toBe(true);
+    expect(gitBranchSummariesEqual(summary, { ...summary, ahead: 3 })).toBe(false);
+    expect(gitBranchSummariesEqual(summary, null)).toBe(false);
+    expect(gitBranchSummariesEqual(null, null)).toBe(true);
+
+    const detachedParsed = parsePorcelainZStatus(["## HEAD (no branch)", ""].join("\0"));
+    expect(summarizeGitStatus(detachedParsed, "abc1234")).toEqual({
+      branch: "abc1234",
+      ahead: 0,
+      behind: 0,
+      detached: true,
+      staged: 0,
+      modified: 0,
+      untracked: 0,
+      unmerged: 0,
+    });
+
+    expect(
+      summarizeGitSnapshot({
+        isRepo: false,
+        root: "/tmp",
+        branch: "",
+        ahead: 0,
+        behind: 0,
+        detached: false,
+        staged: [],
+        unstaged: [],
+        headCommit: null,
+      }),
+    ).toBeNull();
+
+    expect(
+      summarizeGitSnapshot({
+        isRepo: true,
+        root: "/repo",
+        branch: "HEAD",
+        ahead: 0,
+        behind: 0,
+        detached: true,
+        staged: [],
+        unstaged: [],
+        headCommit: {
+          hash: "0123456789abcdef",
+          shortHash: "0123456",
+          subject: "init",
+          author: "Test",
+          relativeTime: "now",
+          files: [],
+        },
+      }),
+    ).toEqual({
+      branch: "0123456",
+      ahead: 0,
+      behind: 0,
+      detached: true,
+      staged: 0,
+      modified: 0,
+      untracked: 0,
+      unmerged: 0,
+    });
+  });
+
+  test("fetchGitBranchSummary reads clean, dirty, detached HEAD, and non-git directories", async () => {
+    const nonGitDir = mkdtempSync(join(tmpdir(), "agy-omp-nongit-test-"));
+    tempDirs.push(nonGitDir);
+    expect(await fetchGitBranchSummary(nonGitDir)).toBeNull();
+
+    const repo = createTempRepo();
+    writeFileSync(join(repo, "a.txt"), "one\n", "utf8");
+    writeFileSync(join(repo, "b.txt"), "two\n", "utf8");
+    expect(runGitCli(["add", "a.txt", "b.txt"], repo).ok).toBe(true);
+    expect(runGitCli(["commit", "-m", "initial"], repo).ok).toBe(true);
+    const branchRes = runGitCli(["rev-parse", "--abbrev-ref", "HEAD"], repo);
+    const shortRes = runGitCli(["rev-parse", "--short", "HEAD"], repo);
+    expect(branchRes.ok).toBe(true);
+    expect(shortRes.ok).toBe(true);
+    const initialBranch = branchRes.stdout.trim();
+    const shortHash = shortRes.stdout.trim();
+
+    const clean = await fetchGitBranchSummary(repo);
+    expect(clean).toEqual({
+      branch: initialBranch,
+      ahead: 0,
+      behind: 0,
+      detached: false,
+      staged: 0,
+      modified: 0,
+      untracked: 0,
+      unmerged: 0,
+    });
+
+    // Staged + modified + untracked
+    writeFileSync(join(repo, "a.txt"), "one staged\n", "utf8");
+    expect(runGitCli(["add", "a.txt"], repo).ok).toBe(true);
+    writeFileSync(join(repo, "b.txt"), "two modified\n", "utf8");
+    writeFileSync(join(repo, "new.txt"), "untracked\n", "utf8");
+
+    const dirty = await fetchGitBranchSummary(repo);
+    expect(dirty).toEqual({
+      branch: initialBranch,
+      ahead: 0,
+      behind: 0,
+      detached: false,
+      staged: 1,
+      modified: 1,
+      untracked: 1,
+      unmerged: 0,
+    });
+
+    // Detached HEAD
+    expect(runGitCli(["checkout", "--detach", "HEAD"], repo).ok).toBe(true);
+    const detached = await fetchGitBranchSummary(repo);
+    expect(detached?.detached).toBe(true);
+    expect(detached?.branch).toBe(shortHash);
+    expect(detached?.staged).toBe(1);
+    expect(detached?.modified).toBe(1);
+    expect(detached?.untracked).toBe(1);
   });
 });

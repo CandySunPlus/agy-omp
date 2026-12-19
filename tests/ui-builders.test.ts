@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SubagentView } from "../src/acp/subagents.ts";
+import { GIT_EVENT_MIN_INTERVAL_MS, shouldRefreshGitSummary } from "../src/app.ts";
 import { detectSecretsInText } from "../src/editor/secrets.ts";
 import { buildDockRegion, DRAFT_EDITOR_ID } from "../src/ui/composer.ts";
 import {
@@ -973,7 +974,176 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     expect(chips?.c?.[0]?.p?.variant).toBe("tile");
 
     const bar = composer?.c?.find((n) => n.id === "dock.composer.bar");
-    expect(bar?.p?.hostChips).toEqual(["place", "git"]);
+    expect(bar?.p?.hostChips).toEqual(["place"]);
+  });
+
+  test("renders self-drawn composer git branch chip and strips git from Tern hostChips", () => {
+    const baseDockCtx = {
+      draftText: "",
+      cursor: 0,
+      decor: [],
+      busy: false,
+      connecting: false,
+      workingLabel: "Working",
+      turnStartedAt: null,
+      queuedPrompts: [],
+      hasPendingPermission: false,
+      hasModalOverlay: false,
+      modelLabel: "Gemini 4 Neon",
+      modeLabel: "Default",
+      effortLevel: "high",
+      hasModeOption: true,
+      hasEffortOption: true,
+      usage: null,
+      tokensPerSec: 0,
+      now: 1000,
+    };
+
+    const dirtyDock = buildDockRegion({
+      ...baseDockCtx,
+      gitSummary: {
+        branch: "feat/remote-git-chip",
+        upstream: "origin/feat/remote-git-chip",
+        ahead: 2,
+        behind: 1,
+        detached: false,
+        staged: 3,
+        modified: 4,
+        untracked: 5,
+        unmerged: 1,
+      },
+      settings: {
+        ...SETTINGS,
+        hostChips: ["place", "git", "pull"],
+      },
+    });
+    const dirtyBar = dirtyDock.c
+      ?.find((n) => n.id === "dock.composer")
+      ?.c?.find((n) => n.id === "dock.composer.bar");
+    expect(dirtyBar?.p?.hostChips).toEqual(["place", "pull"]);
+    const dirtyExtras = dirtyBar?.c?.find((n) => n.id === "dock.composer.bar.extras");
+    const gitSeg = dirtyExtras?.c?.find((n) => n.id === "dock.composer.bar.extras.git");
+    expect(gitSeg?.k).toBe("seg");
+    expect(gitSeg?.p).toMatchObject({
+      side: "right",
+      icon: "branch",
+      priority: 15,
+      min: { w: "10ch" },
+      actions: { click: "open-git" },
+      spans: [
+        { t: "feat/remote-git-chip" },
+        { t: " ●4", s: "warning mono" },
+        { t: " +3", s: "success mono" },
+        { t: " ?5", s: "muted mono" },
+        { t: " !1", s: "error mono" },
+        { t: " ↑2", s: "muted mono" },
+        { t: " ↓1", s: "muted mono" },
+      ],
+    });
+    expect(String(gitSeg?.p?.title)).toContain("feat/remote-git-chip");
+    expect(String(gitSeg?.p?.title)).toContain("4 modified");
+    expect(gitSeg?.p?.hovercard).toBeDefined();
+
+    // Detached HEAD renders @<hash> with muted mono span and detached hovercard heading
+    const detachedDock = buildDockRegion({
+      ...baseDockCtx,
+      gitSummary: {
+        branch: "abc1234",
+        ahead: 0,
+        behind: 0,
+        detached: true,
+        staged: 0,
+        modified: 0,
+        untracked: 0,
+        unmerged: 0,
+      },
+      settings: SETTINGS,
+    });
+    const detachedBar = detachedDock.c
+      ?.find((n) => n.id === "dock.composer")
+      ?.c?.find((n) => n.id === "dock.composer.bar");
+    expect(detachedBar?.p?.hostChips).toEqual(["place", "pull"]);
+    const detachedGitSeg = detachedBar?.c
+      ?.find((n) => n.id === "dock.composer.bar.extras")
+      ?.c?.find((n) => n.id === "dock.composer.bar.extras.git");
+    expect(detachedGitSeg?.p?.spans).toEqual([{ t: "@abc1234", s: "muted mono" }]);
+    expect(JSON.stringify(detachedGitSeg?.p?.hovercard)).toContain("HEAD (detached · abc1234)");
+
+    // Omitting "git" hides the self-drawn seg and forwards remaining chips verbatim
+    for (const chips of [["place"], []] as Array<Array<"place" | "git" | "pull">>) {
+      const hiddenDock = buildDockRegion({
+        ...baseDockCtx,
+        gitSummary: {
+          branch: "dev",
+          ahead: 0,
+          behind: 0,
+          detached: false,
+          staged: 0,
+          modified: 0,
+          untracked: 0,
+          unmerged: 0,
+        },
+        settings: { ...SETTINGS, hostChips: chips },
+      });
+      const hiddenBar = hiddenDock.c
+        ?.find((n) => n.id === "dock.composer")
+        ?.c?.find((n) => n.id === "dock.composer.bar");
+      expect(hiddenBar?.p?.hostChips).toEqual(chips);
+      const hiddenExtras = hiddenBar?.c?.find((n) => n.id === "dock.composer.bar.extras");
+      expect(hiddenExtras?.c?.some((n) => n.id === "dock.composer.bar.extras.git")).toBeFalsy();
+    }
+
+    // Refresh guard helper
+    expect(
+      shouldRefreshGitSummary({
+        force: true,
+        disposed: true,
+        showGitChip: true,
+        lastFetchAt: 0,
+        now: 10_000,
+        minIntervalMs: GIT_EVENT_MIN_INTERVAL_MS,
+      }),
+    ).toBe(false);
+    expect(
+      shouldRefreshGitSummary({
+        force: true,
+        disposed: false,
+        showGitChip: false,
+        lastFetchAt: 0,
+        now: 10_000,
+        minIntervalMs: GIT_EVENT_MIN_INTERVAL_MS,
+      }),
+    ).toBe(false);
+    expect(
+      shouldRefreshGitSummary({
+        force: true,
+        disposed: false,
+        showGitChip: true,
+        lastFetchAt: 9_900,
+        now: 10_000,
+        minIntervalMs: GIT_EVENT_MIN_INTERVAL_MS,
+      }),
+    ).toBe(true);
+    expect(
+      shouldRefreshGitSummary({
+        force: false,
+        disposed: false,
+        showGitChip: true,
+        lastFetchAt: 9_000,
+        now: 10_000,
+        minIntervalMs: GIT_EVENT_MIN_INTERVAL_MS,
+      }),
+    ).toBe(false);
+    expect(
+      shouldRefreshGitSummary({
+        force: false,
+        disposed: false,
+        showGitChip: true,
+        lastFetchAt: 8_000,
+        now: 10_000,
+        minIntervalMs: GIT_EVENT_MIN_INTERVAL_MS,
+      }),
+    ).toBe(true);
   });
 
   test("renders tool inline approvals, exit badge, intent, preview lines, json fallback, and toasts", () => {

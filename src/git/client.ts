@@ -53,6 +53,18 @@ export interface GitSnapshot {
   error?: string;
 }
 
+export interface GitBranchSummary {
+  branch: string;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  detached: boolean;
+  staged: number;
+  modified: number;
+  untracked: number;
+  unmerged: number;
+}
+
 export interface GitParsedHunk {
   index: number;
   header: string;
@@ -124,6 +136,75 @@ export function runGitCli(
       stdout: "",
       stderr: err instanceof Error ? err.message : String(err),
     };
+  }
+}
+
+async function runGitCliAsync(
+  args: string[],
+  cwd: string,
+  opts?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<GitCommandResult> {
+  if (opts?.signal?.aborted) {
+    return { ok: false, exitCode: 1, stdout: "", stderr: "Aborted" };
+  }
+  const timeoutMs = opts?.timeoutMs ?? 5_000;
+  let proc: ReturnType<typeof Bun.spawn> | null = null;
+  let killed = false;
+  const abort = () => {
+    killed = true;
+    try {
+      proc?.kill();
+    } catch {
+      // ignore kill errors
+    }
+  };
+  const timer = setTimeout(abort, timeoutMs);
+  (timer as { unref?: () => void }).unref?.();
+  opts?.signal?.addEventListener("abort", abort, { once: true });
+
+  try {
+    proc = Bun.spawn(["git", "--no-optional-locks", ...args], {
+      cwd,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: {
+        ...process.env,
+        LC_ALL: "C",
+        GIT_PAGER: "cat",
+      },
+    });
+    const stdoutPromise =
+      proc.stdout && typeof proc.stdout !== "number"
+        ? new Response(proc.stdout).text()
+        : Promise.resolve("");
+    const stderrPromise =
+      proc.stderr && typeof proc.stderr !== "number"
+        ? new Response(proc.stderr).text()
+        : Promise.resolve("");
+    const [stdout, stderr, exitCode] = await Promise.all([
+      stdoutPromise,
+      stderrPromise,
+      proc.exited,
+    ]);
+    if (killed || opts?.signal?.aborted) {
+      return { ok: false, exitCode: exitCode || 1, stdout: "", stderr: "Aborted" };
+    }
+    return {
+      ok: exitCode === 0,
+      exitCode,
+      stdout,
+      stderr,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      exitCode: 1,
+      stdout: "",
+      stderr: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    clearTimeout(timer);
+    opts?.signal?.removeEventListener("abort", abort);
   }
 }
 
@@ -274,6 +355,100 @@ export function parsePorcelainZStatus(stdout: string): ParsedPorcelainStatus {
     staged,
     unstaged,
   };
+}
+
+/**
+ * Condenses a parsed porcelain status into branch metadata and working-tree counters.
+ */
+export function summarizeGitStatus(
+  parsed: ParsedPorcelainStatus,
+  detachedShortHash?: string,
+): GitBranchSummary {
+  let modified = 0;
+  let untracked = 0;
+  let unmerged = 0;
+  for (const file of parsed.unstaged) {
+    if (file.kind === "untracked") {
+      untracked++;
+    } else if (file.kind === "unmerged") {
+      unmerged++;
+    } else {
+      modified++;
+    }
+  }
+  const branch = parsed.detached && detachedShortHash ? detachedShortHash : parsed.branch;
+  return {
+    branch,
+    ...(parsed.upstream ? { upstream: parsed.upstream } : {}),
+    ahead: parsed.ahead,
+    behind: parsed.behind,
+    detached: parsed.detached,
+    staged: parsed.staged.length,
+    modified,
+    untracked,
+    unmerged,
+  };
+}
+
+/**
+ * Condenses a full `GitSnapshot` into a `GitBranchSummary`, or `null` outside a repo.
+ */
+export function summarizeGitSnapshot(
+  snapshot: GitSnapshot,
+  fallbackDetachedHash?: string,
+): GitBranchSummary | null {
+  if (!snapshot.isRepo) return null;
+  const detachedShortHash = snapshot.detached
+    ? (snapshot.headCommit?.shortHash ?? fallbackDetachedHash)
+    : undefined;
+  return summarizeGitStatus(snapshot, detachedShortHash);
+}
+
+/**
+ * Compares two `GitBranchSummary` values field-by-field to skip redundant re-renders.
+ */
+export function gitBranchSummariesEqual(
+  a: GitBranchSummary | null,
+  b: GitBranchSummary | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.branch === b.branch &&
+    a.upstream === b.upstream &&
+    a.ahead === b.ahead &&
+    a.behind === b.behind &&
+    a.detached === b.detached &&
+    a.staged === b.staged &&
+    a.modified === b.modified &&
+    a.untracked === b.untracked &&
+    a.unmerged === b.unmerged
+  );
+}
+
+/**
+ * Asynchronously fetches a lightweight Git branch summary using `--no-optional-locks`.
+ */
+export async function fetchGitBranchSummary(
+  cwd: string,
+  opts?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<GitBranchSummary | null> {
+  const statusRes = await runGitCliAsync(
+    ["status", "--porcelain=v1", "-z", "-b", "--untracked-files=normal"],
+    cwd,
+    opts,
+  );
+  if (!statusRes.ok) return null;
+  const parsed = parsePorcelainZStatus(statusRes.stdout);
+  let detachedShortHash: string | undefined;
+  if (parsed.detached) {
+    const revRes = await runGitCliAsync(["rev-parse", "--short", "HEAD"], cwd, opts);
+    if (revRes.ok) {
+      const trimmed = revRes.stdout.trim();
+      if (trimmed) detachedShortHash = trimmed;
+    }
+  }
+  return summarizeGitStatus(parsed, detachedShortHash);
 }
 
 /**

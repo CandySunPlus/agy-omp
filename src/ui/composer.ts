@@ -6,10 +6,12 @@ import type { AcpPermissionOption, AcpPlanEntry, AcpUsageUpdate } from "../acp/t
 import { type AttachedImage, formatImageMeta, type PastedTextChip } from "../editor/clipboard.ts";
 import { type DetectedSecret, maskSecretPreview } from "../editor/secrets.ts";
 import type { EditorDecor } from "../editor/state.ts";
+import type { GitBranchSummary } from "../git/client.ts";
 import { type Locale, localeFromSettings, t } from "../i18n/index.ts";
 import type { TspNode, TspPropNode } from "../tsp/types.ts";
 import type { DiffHunk } from "./diff-util.ts";
 import { type FleetState, fleetStatus } from "./fleet.ts";
+import { DEFAULT_HOST_CHIPS } from "./prefs.ts";
 import type { UiSettings } from "./transcript.ts";
 import { buildPills, buildTray } from "./tray.ts";
 
@@ -159,6 +161,7 @@ export interface ComposerContext {
   orchestratorSummary?: string | null;
   usage: AcpUsageUpdate | null;
   quota?: AgyQuotaSnapshot | null;
+  gitSummary?: GitBranchSummary | null;
   tokensPerSec: number;
   supportsRateKind?: boolean;
   supportsAnnotate?: boolean;
@@ -874,6 +877,29 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     });
   }
 
+  const configuredHostChips = Array.isArray(ctx.settings.hostChips)
+    ? ctx.settings.hostChips
+    : DEFAULT_HOST_CHIPS;
+  const showGitChip = configuredHostChips.includes("git");
+  const hostChipsForTern = configuredHostChips.filter((chip) => chip !== "git");
+
+  if (showGitChip && ctx.gitSummary) {
+    extraSegs.push({
+      id: "dock.composer.bar.extras.git",
+      k: "seg",
+      p: {
+        side: "right",
+        icon: "branch",
+        spans: buildGitChipSpans(ctx.gitSummary),
+        priority: 15,
+        min: { w: "10ch" },
+        title: formatGitChipTitle(ctx.gitSummary, locale),
+        hovercard: buildGitHovercard(ctx.gitSummary, locale),
+        actions: { click: "open-git" },
+      },
+    });
+  }
+
   if (showRate && ctx.supportsRateKind) {
     barChildren.push({
       id: "dock.composer.bar.rate",
@@ -976,7 +1002,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
       role: "omp.composer.bar",
       composerPart: "bar",
       responsive: true,
-      ...(Array.isArray(ctx.settings.hostChips) ? { hostChips: ctx.settings.hostChips } : {}),
+      hostChips: hostChipsForTern,
     },
     c: barChildren,
   });
@@ -1510,6 +1536,83 @@ function buildOrchestratorHovercard(summary: string, locale: Locale): TspPropNod
       { k: "text", p: { spans: [{ t: t(locale, "composer.hover.orchClick"), s: "dim" }] } },
     ],
   };
+}
+
+function formatGitBranchLabel(summary: GitBranchSummary): string {
+  if (summary.detached) {
+    return summary.branch && summary.branch !== "HEAD" ? `@${summary.branch}` : "HEAD";
+  }
+  return summary.branch.length > 24 ? `${summary.branch.slice(0, 23)}…` : summary.branch;
+}
+
+function buildGitChipSpans(summary: GitBranchSummary): Array<{ t: string; s?: string }> {
+  const label = formatGitBranchLabel(summary);
+  const spans: Array<{ t: string; s?: string }> = [
+    summary.detached
+      ? { t: label, s: summary.branch !== "HEAD" ? "muted mono" : "muted" }
+      : { t: label },
+  ];
+  if (summary.modified > 0) spans.push({ t: ` ●${summary.modified}`, s: "warning mono" });
+  if (summary.staged > 0) spans.push({ t: ` +${summary.staged}`, s: "success mono" });
+  if (summary.untracked > 0) spans.push({ t: ` ?${summary.untracked}`, s: "muted mono" });
+  if (summary.unmerged > 0) spans.push({ t: ` !${summary.unmerged}`, s: "error mono" });
+  if (summary.ahead > 0) spans.push({ t: ` ↑${summary.ahead}`, s: "muted mono" });
+  if (summary.behind > 0) spans.push({ t: ` ↓${summary.behind}`, s: "muted mono" });
+  return spans;
+}
+
+function formatGitStatusParts(summary: GitBranchSummary, locale: Locale): string[] {
+  const parts: string[] = [];
+  if (summary.modified > 0) parts.push(t(locale, "composer.gitModified", { count: summary.modified }));
+  if (summary.staged > 0) parts.push(t(locale, "composer.gitStaged", { count: summary.staged }));
+  if (summary.untracked > 0) parts.push(t(locale, "composer.gitUntracked", { count: summary.untracked }));
+  if (summary.unmerged > 0) parts.push(t(locale, "composer.gitUnmerged", { count: summary.unmerged }));
+  return parts;
+}
+
+function formatGitBranchHeading(summary: GitBranchSummary, locale: Locale): string {
+  if (!summary.detached) return summary.branch;
+  return summary.branch && summary.branch !== "HEAD"
+    ? t(locale, "composer.gitDetached", { hash: summary.branch })
+    : t(locale, "composer.gitDetachedNoHash");
+}
+
+function formatGitChipTitle(summary: GitBranchSummary, locale: Locale): string {
+  const branch = formatGitBranchHeading(summary, locale);
+  const statusParts = formatGitStatusParts(summary, locale);
+  return statusParts.length > 0
+    ? t(locale, "composer.gitTitleDirty", { branch, status: statusParts.join(", ") })
+    : t(locale, "composer.gitTitle", { branch });
+}
+
+function buildGitHovercard(summary: GitBranchSummary, locale: Locale): TspPropNode {
+  const children: TspPropNode[] = [
+    { k: "text", p: { spans: [{ t: formatGitBranchHeading(summary, locale), s: "strong" }] } },
+  ];
+  if (summary.upstream || summary.ahead > 0 || summary.behind > 0) {
+    const trackParts: string[] = [];
+    if (summary.upstream) trackParts.push(summary.upstream);
+    if (summary.ahead > 0) trackParts.push(`↑${summary.ahead}`);
+    if (summary.behind > 0) trackParts.push(`↓${summary.behind}`);
+    children.push({ k: "text", p: { spans: [{ t: trackParts.join(" · "), s: "muted" }] } });
+  }
+  const statusParts = formatGitStatusParts(summary, locale);
+  children.push({
+    k: "text",
+    p: {
+      spans: [
+        {
+          t: statusParts.length > 0 ? statusParts.join(" · ") : t(locale, "composer.gitClean"),
+          s: "muted",
+        },
+      ],
+    },
+  });
+  children.push({
+    k: "text",
+    p: { spans: [{ t: t(locale, "composer.hover.gitClick"), s: "dim" }] },
+  });
+  return { k: "col", p: { gap: "xs" }, c: children };
 }
 
 function buildQuotaHovercard(

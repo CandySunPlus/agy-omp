@@ -88,11 +88,15 @@ import {
 import {
   commitChanges,
   discardFile,
+  fetchGitBranchSummary,
   getGitFileDiff,
   getGitSnapshot,
+  type GitBranchSummary,
+  gitBranchSummariesEqual,
   stageAll,
   stageFile,
   stageHunk,
+  summarizeGitSnapshot,
   unstageAll,
   unstageFile,
   unstageHunk,
@@ -443,6 +447,27 @@ export function shouldRefreshQuota(opts: {
   return true;
 }
 
+export const GIT_POLL_INTERVAL_MS = 10_000;
+export const GIT_POLL_MIN_INTERVAL_MS = 8_000;
+export const GIT_EVENT_MIN_INTERVAL_MS = 1_500;
+
+export function shouldRefreshGitSummary(opts: {
+  force: boolean;
+  disposed: boolean;
+  showGitChip: boolean;
+  lastFetchAt: number;
+  now: number;
+  minIntervalMs: number;
+}): boolean {
+  if (opts.disposed) return false;
+  if (!opts.showGitChip) return false;
+  if (opts.force) return true;
+  if (opts.lastFetchAt > 0 && opts.now - opts.lastFetchAt < opts.minIntervalMs) {
+    return false;
+  }
+  return true;
+}
+
 interface PendingPermission {
   toolCallId: string;
   options: AcpPermissionOption[];
@@ -522,6 +547,9 @@ export const AGY_OMP_SURFACE_CSS = `
 [data-id='dock.composer.bar.extras.orch'] {
   color: var(--omp-statusLineModel, var(--accent-ink));
 }
+[data-id='dock.composer.bar.extras.git']:not(:hover) .sf-seg-t {
+  color: var(--t2);
+}
 [data-role='omp.overlay.context'] .sf-stats {
   margin-bottom: 4px;
 }
@@ -588,6 +616,12 @@ export class AgyOmpApp {
   private quotaFetchInFlight: Promise<void> | null = null;
   private quotaPollTimer: ReturnType<typeof setInterval> | null = null;
   private quotaAbortController: AbortController | null = null;
+  private gitSummary: GitBranchSummary | null = null;
+  private lastGitFetchAt = 0;
+  private gitFetchInFlight: Promise<void> | null = null;
+  private gitRefreshQueued = false;
+  private gitPollTimer: ReturnType<typeof setInterval> | null = null;
+  private gitAbortController: AbortController | null = null;
   private readonly forkLinks = new ForkLinks();
   private workspaceFiles: FileEntry[] = [];
 
@@ -879,6 +913,9 @@ export class AgyOmpApp {
       })
       .catch(() => {});
 
+    this.startGitPolling();
+    void this.refreshGitSummary(true);
+
     // 3. Connect to `agy acp --process-per-session`
     try {
       const init = await this.acp.start();
@@ -1005,6 +1042,7 @@ export class AgyOmpApp {
     this.splashExiting = false;
     this.resolveSplashWaiters();
     this.stopQuotaPolling();
+    this.stopGitPolling();
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;
@@ -3306,6 +3344,7 @@ export class AgyOmpApp {
         this.emitProgramStatus("done");
         this.scheduleRender();
         void this.refreshQuota(false, QUOTA_TURN_MIN_INTERVAL_MS);
+        void this.refreshGitSummary(true);
 
         if (!wasCancelled) this.drainQueue();
       } else {
@@ -4275,6 +4314,108 @@ export class AgyOmpApp {
     return job;
   }
 
+  private isGitChipEnabled(): boolean {
+    return !Array.isArray(this.settings.hostChips) || this.settings.hostChips.includes("git");
+  }
+
+  private startGitPolling(): void {
+    if (this.gitPollTimer) {
+      clearInterval(this.gitPollTimer);
+    }
+    this.gitPollTimer = setInterval(() => {
+      if (!this.disposed && !this.busy && this.isGitChipEnabled()) {
+        void this.refreshGitSummary(false, GIT_POLL_MIN_INTERVAL_MS);
+      }
+    }, GIT_POLL_INTERVAL_MS);
+    (this.gitPollTimer as { unref?: () => void }).unref?.();
+  }
+
+  private stopGitPolling(): void {
+    if (this.gitPollTimer) {
+      clearInterval(this.gitPollTimer);
+      this.gitPollTimer = null;
+    }
+    this.gitRefreshQueued = false;
+    if (this.gitAbortController) {
+      this.gitAbortController.abort();
+      this.gitAbortController = null;
+    }
+  }
+
+  private syncGitSummaryFromSnapshot(snapshot: ReturnType<typeof getGitSnapshot>): void {
+    const prevDetachedHash =
+      this.gitSummary?.detached && this.gitSummary.branch !== "HEAD"
+        ? this.gitSummary.branch
+        : undefined;
+    const next = summarizeGitSnapshot(snapshot, prevDetachedHash);
+    this.lastGitFetchAt = Date.now();
+    if (!gitBranchSummariesEqual(this.gitSummary, next)) {
+      this.gitSummary = next;
+    }
+    if (
+      snapshot.isRepo &&
+      snapshot.detached &&
+      !snapshot.headCommit?.shortHash &&
+      !(this.gitSummary?.detached && this.gitSummary.branch !== "HEAD") &&
+      this.isGitChipEnabled()
+    ) {
+      void this.refreshGitSummary(true);
+    }
+  }
+
+  private async refreshGitSummary(
+    force = false,
+    minIntervalMs = GIT_EVENT_MIN_INTERVAL_MS,
+  ): Promise<void> {
+    if (
+      !shouldRefreshGitSummary({
+        force,
+        disposed: this.disposed,
+        showGitChip: this.isGitChipEnabled(),
+        lastFetchAt: this.lastGitFetchAt,
+        now: Date.now(),
+        minIntervalMs,
+      })
+    ) {
+      return;
+    }
+    if (this.gitFetchInFlight) {
+      if (force) {
+        this.gitRefreshQueued = true;
+      }
+      return this.gitFetchInFlight;
+    }
+
+    const ac = new AbortController();
+    this.gitAbortController = ac;
+
+    const job = (async () => {
+      try {
+        const next = await fetchGitBranchSummary(this.opts.cwd, { signal: ac.signal });
+        if (this.disposed || ac.signal.aborted || !this.isGitChipEnabled()) return;
+        this.lastGitFetchAt = Date.now();
+        if (!gitBranchSummariesEqual(this.gitSummary, next)) {
+          this.gitSummary = next;
+          this.scheduleRender();
+        }
+      } finally {
+        if (this.gitAbortController === ac) {
+          this.gitAbortController = null;
+        }
+        this.gitFetchInFlight = null;
+        if (this.gitRefreshQueued) {
+          this.gitRefreshQueued = false;
+          if (!this.disposed && this.isGitChipEnabled()) {
+            void this.refreshGitSummary(true);
+          }
+        }
+      }
+    })();
+
+    this.gitFetchInFlight = job;
+    return job;
+  }
+
   private async runSlashUpdate(rawArg: string): Promise<void> {
     const tokens = rawArg.trim() ? rawArg.trim().split(/\s+/) : [];
     let hasCheckFlag = false;
@@ -5018,6 +5159,7 @@ export class AgyOmpApp {
 
   private openGitApp(review = false): void {
     const snapshot = getGitSnapshot(this.opts.cwd);
+    this.syncGitSummaryFromSnapshot(snapshot);
     const first = orderedGitFiles(snapshot)[0];
     const defaultViewMode: GitViewMode = this.settings.gitViewMode ?? "split";
     const diff =
@@ -5039,6 +5181,7 @@ export class AgyOmpApp {
 
   private refreshGitAppState(state: GitAppState, preserveSelection = true): void {
     const snapshot = getGitSnapshot(this.opts.cwd);
+    this.syncGitSummaryFromSnapshot(snapshot);
     state.snapshot = snapshot;
     state.confirmDiscardKey = null;
     const files = orderedGitFiles(snapshot);
@@ -5227,6 +5370,9 @@ export class AgyOmpApp {
           (v): v is "place" | "git" | "pull" =>
             v === "place" || v === "git" || v === "pull",
         );
+      }
+      if (this.isGitChipEnabled()) {
+        void this.refreshGitSummary(true);
       }
     }
     saveSettings(this.settings);
@@ -6941,6 +7087,7 @@ export class AgyOmpApp {
     ) {
       this.tsp.focus(DRAFT_EDITOR_ID);
       this.desiredFocusSynced = DRAFT_EDITOR_ID;
+      void this.refreshGitSummary(false, GIT_EVENT_MIN_INTERVAL_MS);
       return;
     }
 
@@ -7679,6 +7826,9 @@ export class AgyOmpApp {
           break;
         case "open-usage":
           this.openUsagePanel(true);
+          break;
+        case "open-git":
+          this.openGitApp();
           break;
         case "open-session":
           this.openSessionInfoPanel();
@@ -9164,6 +9314,7 @@ export class AgyOmpApp {
       orchestratorSummary: orchSummary,
       usage: this.usage,
       quota: this.quota,
+      gitSummary: this.gitSummary,
       tokensPerSec: this.tokensPerSec,
       supportsRateKind: this.tsp?.hasKind?.("rate") ?? false,
       supportsAnnotate: this.tsp?.hasFeature?.("annotate") ?? false,
