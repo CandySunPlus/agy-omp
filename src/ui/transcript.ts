@@ -120,6 +120,7 @@ export type TranscriptItem =
       at: number;
       severity: "info" | "warning" | "error";
       text: string;
+      action?: { label: string; act: string };
     };
 
 export interface UiSettings {
@@ -1575,6 +1576,20 @@ function buildNoticeRowNode(item: Extract<TranscriptItem, { kind: "notice" }>): 
           shrink: 1,
         },
       },
+      ...(item.action
+        ? [
+            {
+              id: `${baseId}.action`,
+              k: "button" as const,
+              p: {
+                label: item.action.label,
+                act: item.action.act,
+                variant: "outline" as const,
+                size: "sm" as const,
+              },
+            },
+          ]
+        : []),
     ],
   };
 }

@@ -1,11 +1,17 @@
 import { Database } from "bun:sqlite";
 import { constants, existsSync, mkdirSync } from "node:fs";
 import { open, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { detectSecretsInText, redactSecretsInText } from "../editor/secrets.ts";
 import { DEFAULT_AGY_SETTINGS_PATH } from "./agy-settings.ts";
-import { resolvePaneStateDir } from "./pane-state.ts";
+
+function defaultForkDbPath(env: Record<string, string | undefined> = process.env): string {
+  const xdg = env.XDG_STATE_HOME?.trim();
+  const baseDir = xdg && xdg.length > 0 ? xdg : join(homedir(), ".local", "state");
+  return join(baseDir, "agy-omp", "forks.sqlite");
+}
 
 export interface Passage {
   role: "prompt" | "reply";
@@ -106,7 +112,7 @@ export async function readSessionHistory(
 
 /** This table is shared by panes. Only the two ACP identifiers ever go to disk. */
 export class ForkLinks {
-  constructor(private readonly path = join(dirname(resolvePaneStateDir()), "forks.sqlite")) {}
+  constructor(private readonly path = defaultForkDbPath()) {}
 
   read(): Map<string, string> {
     const links = new Map<string, string>();

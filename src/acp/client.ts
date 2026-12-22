@@ -1,4 +1,6 @@
+import { type ChildProcess, spawn } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
+import { stripResumeTokenEnv } from "../tsp/resume.ts";
 import { AGY_OMP_VERSION } from "../version.ts";
 import { newSessionGuidance } from "./conversation.ts";
 import type {
@@ -40,8 +42,15 @@ interface PendingRpc {
   reject: (err: Error) => void;
 }
 
+/** Default timeout waiting for `session/close` during graceful shutdown. */
+export const ACP_CLOSE_WAIT_MS = 2000;
+/** Default grace window waiting for the agent process to exit after stdin EOF. */
+export const ACP_SHUTDOWN_GRACE_MS = 3000;
+
 export class AcpClient {
-  private proc: ReturnType<typeof Bun.spawn> | null = null;
+  private proc: ChildProcess | null = null;
+  private procExited: Promise<number | null> | null = null;
+  private procDetached = false;
   private nextId = 0;
   private pending = new Map<JsonRpcId, PendingRpc>();
   private opts: AcpClientOptions;
@@ -57,6 +66,8 @@ export class AcpClient {
   }
 
   async start(): Promise<AcpInitializeResult> {
+    this.closed = false;
+    this.initResult = null;
     const bin = this.opts.binary ?? "agy";
     const args = this.opts.args ?? ["acp", "--process-per-session"];
     const fullArgs = [...args];
@@ -69,27 +80,54 @@ export class AcpClient {
       for (const d of this.opts.addDirs) fullArgs.push("--add-dir", d);
     }
 
-    const proc = Bun.spawn([bin, ...fullArgs], {
+    // Isolate the agent into its own Unix session so pane hangup (SIGHUP) reaches
+    // agy-omp first, allowing us to send `session/close` before stopping the agent.
+    const detached = process.platform !== "win32";
+    const proc = spawn(bin, fullArgs, {
       cwd: this.opts.cwd,
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
-      env: { ...process.env },
+      stdio: ["pipe", "pipe", "pipe"],
+      env: stripResumeTokenEnv(process.env),
+      detached,
+      windowsHide: true,
     });
     this.proc = proc;
+    this.procDetached = detached;
 
-    this.readLineStream(proc.stdout as ReadableStream<Uint8Array>, (line) =>
-      this.handleStdoutLine(line),
-    );
-    this.readLineStream(proc.stderr as ReadableStream<Uint8Array>, (line) =>
-      this.opts.onStderr?.(line),
-    );
+    let spawnError: Error | null = null;
+    const exitDeferred = Promise.withResolvers<number | null>();
+    let exitSettled = false;
+    const finishExit = (code: number | null) => {
+      if (exitSettled) return;
+      exitSettled = true;
+      exitDeferred.resolve(code);
+    };
+    proc.once("error", (err) => {
+      spawnError = err instanceof Error ? err : new Error(String(err));
+      finishExit(null);
+    });
+    proc.once("close", (code) => {
+      finishExit(code);
+    });
+    this.procExited = exitDeferred.promise;
 
-    proc.exited.then((code) => {
+    if (proc.stdout) {
+      this.attachLineReader(proc.stdout, (line) => this.handleStdoutLine(line));
+    }
+    if (proc.stderr) {
+      this.attachLineReader(proc.stderr, (line) => this.opts.onStderr?.(line));
+    }
+
+    this.procExited.then((code) => {
+      const reason = spawnError
+        ? spawnError
+        : new Error(`agy acp exited with code ${code}`);
       for (const [, p] of this.pending) {
-        p.reject(new Error(`agy acp exited with code ${code}`));
+        p.reject(reason);
       }
       this.pending.clear();
+      if (this.proc === proc) {
+        this.proc = null;
+      }
       if (!this.closed) {
         this.opts.onExit?.(code);
       }
@@ -233,21 +271,106 @@ export class AcpClient {
     this.notify("session/cancel", { sessionId });
   }
 
-  stop(): void {
+  private signalProc(proc: ChildProcess, signal: NodeJS.Signals): void {
+    if (this.procDetached && typeof proc.pid === "number" && proc.pid > 0) {
+      try {
+        process.kill(-proc.pid, signal);
+        return;
+      } catch {
+        // fall back to direct child signal
+      }
+    }
+    try {
+      proc.kill(signal);
+    } catch {
+      // ignore if already exited
+    }
+  }
+
+  /**
+   * Gracefully shuts down the agent: sends `session/close` when supported (up to
+   * `closeTimeoutMs`), closes stdin to signal EOF, waits up to `graceTimeoutMs`
+   * for exit, and escalates to SIGTERM / SIGKILL so the agent never outlives the chat.
+   */
+  async shutdown(
+    sessionId?: string | null,
+    opts?: { closeTimeoutMs?: number; graceTimeoutMs?: number },
+  ): Promise<void> {
+    const proc = this.proc;
+    const exited = this.procExited;
+    if (!proc || this.closed) {
+      this.closed = true;
+      return;
+    }
+
+    const closeTimeoutMs = opts?.closeTimeoutMs ?? ACP_CLOSE_WAIT_MS;
+    const graceTimeoutMs = opts?.graceTimeoutMs ?? ACP_SHUTDOWN_GRACE_MS;
+
+    if (sessionId && this.initResult?.agentCapabilities?.sessionCapabilities?.close) {
+      const timeout = Promise.withResolvers<void>();
+      const closeTimer = setTimeout(() => timeout.resolve(), closeTimeoutMs);
+      closeTimer.unref?.();
+      try {
+        await Promise.race([this.closeSession(sessionId), timeout.promise]);
+      } finally {
+        clearTimeout(closeTimer);
+      }
+    }
+
     this.closed = true;
-    if (this.proc) {
+    try {
+      proc.stdin?.end();
+    } catch {
+      // ignore
+    }
+
+    const waitWithTimeout = async (ms: number): Promise<boolean> => {
+      if (!exited || proc.exitCode !== null || proc.signalCode !== null) return true;
+      const timeout = Promise.withResolvers<boolean>();
+      const timer = setTimeout(() => timeout.resolve(false), ms);
+      timer.unref?.();
       try {
-        (this.proc.stdin as { end?: () => void } | null)?.end?.();
-      } catch {
-        // ignore
+        return await Promise.race([exited.then(() => true), timeout.promise]);
+      } finally {
+        clearTimeout(timer);
       }
-      try {
-        this.proc.kill();
-      } catch {
-        // ignore
+    };
+
+    const exitedAfterEof = await waitWithTimeout(graceTimeoutMs);
+    if (!exitedAfterEof) {
+      this.signalProc(proc, "SIGTERM");
+      const exitedAfterTerm = await waitWithTimeout(500);
+      if (!exitedAfterTerm) {
+        this.signalProc(proc, "SIGKILL");
+        await waitWithTimeout(250);
       }
+    }
+
+    for (const [, p] of this.pending) {
+      p.reject(new Error("ACP client shut down"));
+    }
+    this.pending.clear();
+    if (this.proc === proc) {
       this.proc = null;
     }
+  }
+
+  stop(): void {
+    this.closed = true;
+    const proc = this.proc;
+    if (proc) {
+      try {
+        proc.stdin?.end();
+      } catch {
+        // ignore
+      }
+      this.signalProc(proc, "SIGTERM");
+      this.proc = null;
+    }
+    for (const [, p] of this.pending) {
+      p.reject(new Error("ACP client stopped"));
+    }
+    this.pending.clear();
   }
 
   request<T = unknown>(method: string, params?: unknown): Promise<T> {
@@ -277,42 +400,39 @@ export class AcpClient {
   }
 
   private sendJson(obj: unknown): void {
-    if (!this.proc?.stdin || typeof this.proc.stdin === "number") return;
+    if (!this.proc?.stdin || this.proc.stdin.destroyed || this.proc.stdin.writableEnded) return;
     const line = `${JSON.stringify(obj)}\n`;
     try {
       this.proc.stdin.write(line);
-      this.proc.stdin.flush?.();
     } catch {
       // ignore write errors during exit
     }
   }
 
-  private async readLineStream(
-    stream: ReadableStream<Uint8Array>,
+  private attachLineReader(
+    stream: NodeJS.ReadableStream,
     onLine: (line: string) => void,
-  ): Promise<void> {
-    const reader = stream.getReader();
+  ): void {
     const decoder = new TextDecoder();
     let buffer = "";
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let nl = buffer.indexOf("\n");
-        while (nl !== -1) {
-          const line = buffer.slice(0, nl).replace(/\r$/, "");
-          buffer = buffer.slice(nl + 1);
-          if (line.length > 0) onLine(line);
-          nl = buffer.indexOf("\n");
-        }
+    stream.on("data", (chunk: Buffer | Uint8Array | string) => {
+      buffer += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+      let nl = buffer.indexOf("\n");
+      while (nl !== -1) {
+        const line = buffer.slice(0, nl).replace(/\r$/, "");
+        buffer = buffer.slice(nl + 1);
+        if (line.length > 0) onLine(line);
+        nl = buffer.indexOf("\n");
       }
-      if (buffer.trim().length > 0) onLine(buffer.trim());
-    } catch {
-      // stream closed
-    } finally {
-      reader.releaseLock();
-    }
+    });
+    stream.on("end", () => {
+      buffer += decoder.decode();
+      const tail = buffer.trim();
+      if (tail.length > 0) onLine(tail);
+    });
+    stream.on("error", () => {
+      // ignore closed pipe errors
+    });
   }
 
   private handleStdoutLine(line: string): void {

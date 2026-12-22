@@ -77,6 +77,7 @@ import type {
 import { flattenConfigOptions } from "./acp/types.ts";
 import { CommandRegistry, scanLocalSkills } from "./commands/registry.ts";
 import { type Locale, readTernHostLocale, resolveLocale, t } from "./i18n/index.ts";
+import { stripResumeTokenEnv } from "./tsp/resume.ts";
 import { AGY_OMP_VERSION } from "./version.ts";
 
 export const ORCH_PRESET_CONFIG_ID = "orchestrator_preset";
@@ -474,7 +475,7 @@ export class AgyAcpProxy {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env },
+      env: stripResumeTokenEnv(process.env),
     });
     this.proc = proc;
 

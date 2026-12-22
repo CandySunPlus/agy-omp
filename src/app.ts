@@ -49,11 +49,12 @@ import {
   toggleMcpServerDisabled,
 } from "./acp/project-mcp.ts";
 import {
-  clearPaneRecoveryState,
-  pruneStalePaneRecoveryStates,
-  sanitizePaneId,
-  writePaneRecoveryState,
-} from "./acp/pane-state.ts";
+  captureAndScrubResumeToken,
+  formatOsc7577Clear,
+  formatOsc7577Resume,
+  isHibernateResume,
+  resolveResumeProgramArgv,
+} from "./tsp/resume.ts";
 import { readAgySteps } from "./acp/agy-steps.ts";
 import { ForkLinks } from "./acp/session-history.ts";
 import { SessionBrowser } from "./ui/session-browser.ts";
@@ -395,7 +396,8 @@ export function buildResumeCommand(
 }
 
 export interface ShutdownOptions {
-  preservePaneState?: boolean;
+  /** True on SIGHUP / SIGTERM / terminal loss — never clears OSC 7577 resume state. */
+  hungUp?: boolean;
   printResumeHint?: boolean;
   exitCode?: number;
 }
@@ -586,8 +588,13 @@ export class AgyOmpApp {
   // Session & ACP metadata
   private sessionId: string | null = null;
   private sessionHasTurns = false;
-  private ternPaneId: string | null;
-  private paneStateDir?: string;
+  private resumeToken: string | null;
+  private resumeSequenceSent = false;
+  private readonly hibernateResume: boolean;
+  private acpStderrTail: string[] = [];
+  private agentRestarting = false;
+  private shutdownPromise: Promise<void> | null = null;
+  private exitProcess: (code: number) => void = (code) => process.exit(code);
   private agentName = "Antigravity";
   private agentVersion = "";
   private updateInProgress = false;
@@ -703,7 +710,8 @@ export class AgyOmpApp {
 
   constructor(opts: AppLaunchOptions) {
     this.opts = opts;
-    this.ternPaneId = sanitizePaneId(process.env.TERN_PANE);
+    this.resumeToken = captureAndScrubResumeToken(process.env);
+    this.hibernateResume = isHibernateResume(process.env);
     this.settings = loadSettings();
     const sandbox = this.settings.sandboxMode;
     this.launchSandbox = opts.sandbox ?? (sandbox === "inherit" ? undefined : sandbox === "on");
@@ -772,13 +780,17 @@ export class AgyOmpApp {
       { app: "agy", ver: AGY_OMP_VERSION },
     );
 
-    this.acp = new AcpClient({
-      binary: opts.agyBinary ?? "agy",
-      cwd: opts.cwd,
+    this.acp = this.createAcpClient();
+  }
+
+  private createAcpClient(): AcpClient {
+    return new AcpClient({
+      binary: this.opts.agyBinary ?? "agy",
+      cwd: this.opts.cwd,
       sandbox: this.launchSandbox,
-      skipPermissions: opts.skipPermissions,
-      agent: opts.agent,
-      addDirs: opts.addDirs,
+      skipPermissions: this.opts.skipPermissions,
+      agent: this.opts.agent,
+      addDirs: this.opts.addDirs,
       onSessionUpdate: (sid, update) => this.handleSessionUpdate(sid, update),
       onPermissionRequest: (params) => this.handlePermissionRequest(params),
       onStderr: (line) => this.handleAcpStderr(line),
@@ -786,21 +798,42 @@ export class AgyOmpApp {
         this.logger.error("acp", "ACP process exited", { code });
         if (!this.disposed) {
           this.connecting = false;
+          this.agentRestarting = false;
           this.inFlightPrompts.clear();
           this.resetSessionWork();
-          this.connectionError = this.t("notice.disconnected.body", {
+          const baseBody = this.t("notice.disconnected.body", {
             code: code ?? this.t("common.unknown"),
           });
+          const stderrTail = this.acpStderrTail.join("\n").trim();
+          this.connectionError = stderrTail ? `${baseBody}\n${stderrTail}` : baseBody;
+          const restartAction = {
+            label: this.t("notice.disconnected.restart"),
+            act: "restart-agent",
+          };
           if (this.request) {
-            this.request.record(this.promptSeq, this.request.promptId, { stopReason: "error", error: this.connectionError });
+            this.request.record(this.promptSeq, this.request.promptId, {
+              stopReason: "error",
+              error: this.connectionError,
+            });
             this.finishTurn(this.request);
+            this.addNotice(
+              "error",
+              this.t("notice.disconnected.title"),
+              this.connectionError,
+              restartAction,
+            );
           } else {
             this.stopSubagents(true);
-            this.addNotice("error", this.t("notice.disconnected.title"), this.connectionError);
+            this.addNotice(
+              "error",
+              this.t("notice.disconnected.title"),
+              this.connectionError,
+              restartAction,
+            );
           }
           this.turnCancelled = false;
           this.queuedPrompts = [];
-          this.emitProgramStatus("done");
+          this.tsp.clearProgramStatus();
           if (this.splashActive) {
             this.dismissSplash(true);
           } else {
@@ -847,28 +880,25 @@ export class AgyOmpApp {
   }
 
   async run(): Promise<void> {
-    process.on("SIGINT", () =>
-      this.shutdown(false, { preservePaneState: false, printResumeHint: true, exitCode: 0 }),
-    );
-    process.on("SIGTERM", () =>
-      this.shutdown(false, { preservePaneState: true, printResumeHint: false, exitCode: 143 }),
-    );
+    process.on("SIGINT", () => {
+      void this.shutdown(false, { hungUp: false, printResumeHint: true, exitCode: 0 });
+    });
+    process.on("SIGTERM", () => {
+      void this.shutdown(false, { hungUp: true, printResumeHint: false, exitCode: 143 });
+    });
     if (process.platform !== "win32") {
       process.on("SIGTSTP", () => {
         this.tsp.suspend();
         process.kill(process.pid, "SIGSTOP");
       });
       process.on("SIGCONT", () => this.tsp.resume());
-      process.on("SIGHUP", () =>
-        this.shutdown(false, { preservePaneState: true, printResumeHint: false, exitCode: 129 }),
-      );
+      process.on("SIGHUP", () => {
+        void this.shutdown(false, { hungUp: true, printResumeHint: false, exitCode: 129 });
+      });
     }
-    process.stdin.once("end", () =>
-      this.shutdown(false, { preservePaneState: true, printResumeHint: false, exitCode: 129 }),
-    );
-    if (this.ternPaneId) {
-      pruneStalePaneRecoveryStates(undefined, undefined, this.paneStateDir);
-    }
+    process.stdin.once("end", () => {
+      void this.shutdown(false, { hungUp: true, printResumeHint: false, exitCode: 129 });
+    });
 
     // 1. Open animated startup splash (or direct inline OMP-role TSP surface)
     if (this.shouldStartWithSplash()) {
@@ -966,7 +996,7 @@ export class AgyOmpApp {
       if (this.disposed) return;
 
       this.applySessionState(sessionRes);
-      this.syncPaneRecoveryState();
+      this.syncResumeState();
       this.setSplashStage("configuring");
 
       if (this.opts.initialModel) {
@@ -1022,7 +1052,10 @@ export class AgyOmpApp {
           ? err.message
           : this.t("notice.connectFailed.fallback", { error: String(err) });
       this.logger.error("acp", "Connect failed", { error: this.connectionError });
-      this.addNotice("error", this.t("notice.connectFailed.title"), this.connectionError);
+      this.addNotice("error", this.t("notice.connectFailed.title"), this.connectionError, {
+        label: this.t("notice.disconnected.restart"),
+        act: "restart-agent",
+      });
       if (this.splashActive) {
         this.dismissSplash(true);
       } else {
@@ -1031,70 +1064,179 @@ export class AgyOmpApp {
     }
   }
 
-  shutdown(keepTranscript = false, options: ShutdownOptions = {}): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    this.request?.dispose();
-    this.request = undefined;
-    this.resetSessionWork();
-    this.askServer.dispose();
-    this.stopSubagents();
-    this.clearSplashTimers();
-    this.splashActive = false;
-    this.splashExiting = false;
-    this.resolveSplashWaiters();
-    this.stopQuotaPolling();
-    this.stopGitPolling();
-    if (this.toastTimer) {
-      clearTimeout(this.toastTimer);
-      this.toastTimer = null;
-    }
-    if (this.permissionArmTimer) {
-      clearTimeout(this.permissionArmTimer);
-      this.permissionArmTimer = null;
-    }
-    if (this.pendingPermission) {
-      this.pendingPermission.resolve({ outcome: "cancelled" });
-      this.pendingPermission = null;
-    }
-    if (!options.preservePaneState && this.ternPaneId) {
-      clearPaneRecoveryState(this.ternPaneId, this.paneStateDir);
-    }
-    this.tsp.setProgramStatus("idle");
+  private async restartAgent(): Promise<void> {
+    if (this.disposed || this.connecting || this.agentRestarting) return;
+    this.agentRestarting = true;
+    this.connecting = true;
+    this.connectionError = null;
+    this.acpStderrTail = [];
+    this.clearRestartNoticeActions();
+
+    const prevSessionId = this.sessionId ?? this.opts.resumeSessionId ?? null;
+    const prevHadTurns = this.sessionHasTurns;
+    const prevModelId = this.getCurrentModelId();
+    const prevEffortOpt = this.getEffortConfigOption();
+    const prevEffort =
+      typeof prevEffortOpt?.currentValue === "string" ? prevEffortOpt.currentValue : undefined;
+    const prevModeId = this.getCurrentModeId();
+
     this.acp.stop();
-    this.tsp.close(keepTranscript);
-    if (options.printResumeHint !== false) {
-      this.printExitResumeHint();
+    this.acp = this.createAcpClient();
+    this.scheduleRender();
+
+    try {
+      const init = await this.acp.start();
+      if (this.disposed) return;
+      if (init.agentInfo?.title || init.agentInfo?.name) {
+        this.agentName = init.agentInfo.title || init.agentInfo.name;
+      }
+      if (init.agentInfo?.version) {
+        this.agentVersion = init.agentInfo.version;
+      }
+
+      const authRes = await this.acp.authenticate();
+      if (this.disposed) return;
+      const tierName = authRes?._meta?.antigravity?.tier?.name;
+      if (tierName && !this.agentName.includes(tierName)) {
+        this.agentName = `Antigravity · ${tierName}`;
+      }
+
+      const servers = this.sessionServers(this.refreshMcpInventory());
+      let sessionRes: AcpNewSessionResult;
+      if (prevSessionId && prevHadTurns) {
+        try {
+          sessionRes = await this.acp.loadSession(prevSessionId, this.opts.cwd, servers);
+          this.sessionHasTurns = true;
+        } catch (loadErr) {
+          this.logger.warn("acp", "Failed to reopen session after restart; starting fresh", {
+            sessionId: prevSessionId,
+            error: loadErr instanceof Error ? loadErr.message : String(loadErr),
+          });
+          sessionRes = await this.acp.newSession(this.opts.cwd, this.opts.addDirs, servers);
+          this.sessionHasTurns = false;
+        }
+      } else {
+        sessionRes = await this.acp.newSession(this.opts.cwd, this.opts.addDirs, servers);
+        this.sessionHasTurns = false;
+      }
+      if (this.disposed) return;
+
+      this.applySessionState(sessionRes);
+      this.syncResumeState();
+
+      if (prevModelId) {
+        await this.restoreActiveModel(prevModelId, prevEffort).catch(() => {});
+      } else if (this.settings.syncAgySettings !== false && this.savedAgyModel) {
+        await this.selectModel(this.savedAgyModel, false).catch(() => {});
+      }
+      if (prevModeId) {
+        await this.selectMode(prevModeId, false).catch(() => {});
+      }
+      if (this.disposed) return;
+
+      this.connecting = false;
+      this.agentRestarting = false;
+      this.connectionError = null;
+      this.emitProgramStatus("idle");
+      this.showToast("success", this.t("toast.agentRestarted"));
+      this.scheduleRender();
+    } catch (err) {
+      if (this.disposed) return;
+      this.connecting = false;
+      this.agentRestarting = false;
+      this.connectionError = err instanceof Error ? err.message : String(err);
+      this.logger.error("acp", "Agent restart failed", { error: this.connectionError });
+      this.addNotice("error", this.t("notice.restartFailed"), this.connectionError, {
+        label: this.t("notice.disconnected.restart"),
+        act: "restart-agent",
+      });
+      this.scheduleRender();
     }
-    process.exit(options.exitCode ?? 0);
   }
 
-  private syncPaneRecoveryState(): void {
-    if (!this.ternPaneId) return;
+  private clearRestartNoticeActions(): void {
+    for (const item of this.items) {
+      if (item.kind === "notice" && item.action?.act === "restart-agent") {
+        item.action = undefined;
+      }
+    }
+  }
+
+  shutdown(keepTranscript = false, options: ShutdownOptions = {}): Promise<void> {
+    if (this.disposed) return this.shutdownPromise ?? Promise.resolve();
+    this.disposed = true;
+    const run = async (): Promise<void> => {
+      const activeSessionId = this.sessionId;
+      this.request?.dispose();
+      this.request = undefined;
+      this.resetSessionWork();
+      this.askServer.dispose();
+      this.stopSubagents();
+      this.clearSplashTimers();
+      this.splashActive = false;
+      this.splashExiting = false;
+      this.resolveSplashWaiters();
+      this.stopQuotaPolling();
+      this.stopGitPolling();
+      if (this.toastTimer) {
+        clearTimeout(this.toastTimer);
+        this.toastTimer = null;
+      }
+      if (this.permissionArmTimer) {
+        clearTimeout(this.permissionArmTimer);
+        this.permissionArmTimer = null;
+      }
+      if (this.pendingPermission) {
+        this.pendingPermission.resolve({ outcome: "cancelled" });
+        this.pendingPermission = null;
+      }
+
+      this.tsp.clearProgramStatus();
+      // Clear OSC 7577 only on user-initiated exit, never on SIGHUP/SIGTERM/terminal loss.
+      if (!options.hungUp && this.resumeToken) {
+        const clearSeq = formatOsc7577Clear({ token: this.resumeToken });
+        if (clearSeq) {
+          this.tsp.writeOsc(clearSeq);
+        }
+        this.resumeSequenceSent = false;
+      }
+      this.tsp.close(keepTranscript);
+      if (options.printResumeHint !== false) {
+        this.printExitResumeHint();
+      }
+      await this.acp.shutdown(activeSessionId);
+      this.exitProcess(options.exitCode ?? 0);
+    };
+    this.shutdownPromise = run();
+    return this.shutdownPromise;
+  }
+
+  private syncResumeState(): void {
+    if (!this.resumeToken) return;
     if (this.sessionId && this.sessionHasTurns) {
       const resumeArgs = buildResumeArgs(this.sessionId, this.opts, {
         currentCwd: this.opts.cwd,
       });
-      const resumeCommand = buildResumeCommand(this.sessionId, this.opts, {
-        currentCwd: this.opts.cwd,
-      });
-      if (resumeArgs && resumeCommand) {
-        writePaneRecoveryState(
-          {
-            version: 1,
-            pane: this.ternPaneId,
-            sessionId: this.sessionId,
-            cwd: this.opts.cwd,
-            resumeCommand,
-            resumeArgs,
-            pid: process.pid,
-            updatedAt: Date.now(),
-          },
-          this.paneStateDir,
-        );
+      if (resumeArgs) {
+        const argv = resolveResumeProgramArgv(resumeArgs);
+        const seq = formatOsc7577Resume({
+          argv,
+          cwd: this.opts.cwd,
+          token: this.resumeToken,
+        });
+        if (seq) {
+          this.tsp.writeOsc(seq);
+          this.resumeSequenceSent = true;
+          return;
+        }
       }
-    } else {
-      clearPaneRecoveryState(this.ternPaneId, this.paneStateDir);
+    }
+    if (this.resumeSequenceSent) {
+      const clearSeq = formatOsc7577Clear({ token: this.resumeToken });
+      if (clearSeq) {
+        this.tsp.writeOsc(clearSeq);
+      }
+      this.resumeSequenceSent = false;
     }
   }
 
@@ -1142,6 +1284,7 @@ export class AgyOmpApp {
       cliForce: this.opts.splash === true,
       cliDisable: this.opts.splash === false,
       reduceMotion: this.tsp.isReduceMotion(),
+      hibernateResume: this.hibernateResume,
     });
   }
 
@@ -1757,7 +1900,7 @@ export class AgyOmpApp {
         : await this.acp.newSession(this.opts.cwd, this.opts.addDirs, servers);
       this.applySessionState(res);
       this.sessionHasTurns = hasTurns;
-      this.syncPaneRecoveryState();
+      this.syncResumeState();
 
       if (prevModelId) {
         await this.selectModel(prevModelId, false).catch(() => {});
@@ -1875,7 +2018,7 @@ export class AgyOmpApp {
         if (update.content.type === "image" && update.content.data && update.content.mimeType && !this.busy) {
           if (!this.sessionHasTurns) {
             this.sessionHasTurns = true;
-            this.syncPaneRecoveryState();
+            this.syncResumeState();
           }
           const bytes = new Uint8Array(Buffer.from(update.content.data, "base64"));
           const mimeType = update.content.mimeType as SupportedImageMime;
@@ -1907,7 +2050,7 @@ export class AgyOmpApp {
         if (!txt || this.busy) break;
         if (!this.sessionHasTurns) {
           this.sessionHasTurns = true;
-          this.syncPaneRecoveryState();
+          this.syncResumeState();
         }
         const last = this.items[this.items.length - 1];
         if (last && last.kind === "prompt") {
@@ -1954,7 +2097,7 @@ export class AgyOmpApp {
         if (!txt && !media) break;
         if (!this.sessionHasTurns) {
           this.sessionHasTurns = true;
-          this.syncPaneRecoveryState();
+          this.syncResumeState();
         }
         this.finishOpenThoughts();
         this.workingState = { kind: "key", key: "common.responding" };
@@ -2420,6 +2563,10 @@ export class AgyOmpApp {
     const clean = line.trim();
     if (clean) {
       this.logger.warn("acp.stderr", clean);
+      this.acpStderrTail.push(clean);
+      if (this.acpStderrTail.length > 20) {
+        this.acpStderrTail.splice(0, this.acpStderrTail.length - 20);
+      }
     }
     if (/login|unauthenticated|permission denied|fatal/i.test(line) && !this.sessionId) {
       this.connectionError = line;
@@ -2434,7 +2581,12 @@ export class AgyOmpApp {
     this.tokensPerSec = this.streamChars / 4 / elapsedSec;
   }
 
-  private addNotice(severity: "info" | "warning" | "error", title: string, description?: string): void {
+  private addNotice(
+    severity: "info" | "warning" | "error",
+    title: string,
+    description?: string,
+    action?: { label: string; act: string },
+  ): void {
     const text = description ? `${title}: ${description}` : title;
     this.items.push({
       id: this.nextId("n"),
@@ -2442,6 +2594,7 @@ export class AgyOmpApp {
       at: Date.now(),
       severity,
       text,
+      ...(action ? { action } : {}),
     });
   }
 
@@ -3152,7 +3305,7 @@ export class AgyOmpApp {
 
       case "quit":
       case "exit":
-        this.shutdown(false);
+        void this.shutdown(false);
         return true;
 
       default:
@@ -3291,7 +3444,7 @@ export class AgyOmpApp {
   ): Promise<void> {
     if (!this.sessionId) return;
     this.sessionHasTurns = true;
-    this.syncPaneRecoveryState();
+    this.syncResumeState();
 
     const isSteer = Boolean(opts?.isSteer && this.inFlightPrompts.size > 0);
     const promptId = ++this.promptSeq;
@@ -3591,7 +3744,7 @@ export class AgyOmpApp {
       const res = await this.acp.newSession(this.opts.cwd, this.opts.addDirs, servers);
       this.applySessionState(res);
       this.sessionHasTurns = false;
-      this.syncPaneRecoveryState();
+      this.syncResumeState();
       if (prevModelId) {
         await this.selectModel(prevModelId, false).catch(() => {});
       }
@@ -3662,7 +3815,7 @@ export class AgyOmpApp {
       }
       this.applySessionState(res);
       this.sessionHasTurns = true;
-      this.syncPaneRecoveryState();
+      this.syncResumeState();
       await this.restoreActiveModel(targetModel, prevEffort);
       if (targetMode) {
         await this.selectMode(targetMode, false).catch(() => {});
@@ -3708,7 +3861,7 @@ export class AgyOmpApp {
       const res = await this.acp.loadSession(sessionId, this.opts.cwd, servers);
       this.applySessionState(res);
       this.sessionHasTurns = true;
-      this.syncPaneRecoveryState();
+      this.syncResumeState();
       await this.restoreActiveModel(targetModel, prevEffort);
       const targetMode =
         this.settings.defaultMode ?? (this.yoloMode ? YOLO_MODE_ID : undefined);
@@ -6076,7 +6229,7 @@ export class AgyOmpApp {
   private handleKey(key: KeyEvent): void {
     if (this.splashActive) {
       if (key.ctrl && (key.name === "c" || key.name === "d")) {
-        this.shutdown(false, { preservePaneState: false, printResumeHint: false, exitCode: 0 });
+        void this.shutdown(false, { hungUp: false, printResumeHint: false, exitCode: 0 });
         return;
       }
       if (isSplashSkipKey(key)) {
@@ -6150,7 +6303,7 @@ export class AgyOmpApp {
       }
       const now = Date.now();
       if (now - this.lastCtrlC < 1500) {
-        this.shutdown(false);
+        void this.shutdown(false);
         return;
       }
       this.lastCtrlC = now;
@@ -6190,7 +6343,7 @@ export class AgyOmpApp {
       this.overlay.type === "none" &&
       !this.pendingPermission
     ) {
-      this.shutdown(false);
+      void this.shutdown(false);
       return;
     }
 
@@ -7710,6 +7863,10 @@ export class AgyOmpApp {
       }
       if (ev.act?.startsWith("pick-block=") && this.overlay.type === "none" && !this.pendingPermission && !this.pendingSecretPaste) {
         this.openReplyPicker("blocks", ev.act.slice("pick-block=".length));
+        return;
+      }
+      if (ev.act === "restart-agent") {
+        void this.restartAgent();
         return;
       }
       if (ev.act === "restart-request") {

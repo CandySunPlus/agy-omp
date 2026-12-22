@@ -516,6 +516,22 @@ export class TspClient {
   }
 
   /**
+   * Clears Tern's program status record (OSC 7501 `state=clear`) and progress ring (OSC 9;4;0).
+   */
+  clearProgramStatus(): void {
+    if (this.closed) return;
+    this.writeRaw(`${ESC}]9;4;0\x07${ESC}]7501;state=clear${ST}`);
+  }
+
+  /**
+   * Writes an already-framed OSC escape sequence (e.g. OSC 7577 program resume report).
+   */
+  writeOsc(sequence: string): void {
+    if (this.closed || !sequence) return;
+    this.writeRaw(sequence);
+  }
+
+  /**
    * Copies text to the system clipboard via OSC 52.
    */
   copyToClipboard(text: string): void {

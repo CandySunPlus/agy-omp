@@ -960,8 +960,10 @@ export const zh: Record<EnMessageKey, string> = {
   // Notices & Toasts
   "notice.disconnected.title": "Antigravity 连接已断开",
   "notice.disconnected.body": "Antigravity ACP 进程已退出（退出码 {code}）。",
+  "notice.disconnected.restart": "重启",
   "notice.connectFailed.title": "无法连接到 Antigravity ACP",
   "notice.connectFailed.fallback": "启动 agy acp 失败：{error}",
+  "notice.restartFailed": "重启 Antigravity ACP 失败",
   "notice.effortSwitchFailed": "切换思考强度失败",
   "notice.orchSaveFailed.title": "无法保存 Orchestrator 配置",
   "notice.orchSaveFailed.fallback": "写入 ~/.gemini/antigravity-cli/settings.json 失败",
@@ -1075,6 +1077,7 @@ export const zh: Record<EnMessageKey, string> = {
   "toast.nothingToCopy": "暂无可复制的内容",
   "toast.copiedAnswer": "已复制上一条回复到剪贴板",
   "toast.newSession": "已开启新会话",
+  "toast.agentRestarted": "已重启 Antigravity ACP",
   "toast.sessionForked": "会话已分叉",
   "toast.sessionResumed": "已恢复会话",
   "toast.sessionDeleted": "会话已删除",

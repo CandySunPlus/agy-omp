@@ -411,6 +411,8 @@ interface AppHarnessInternal {
     focus: (id: string | null) => void;
     reveal: (id: string, align?: "start" | "end" | "nearest") => void;
     setProgramStatus: (state: string) => void;
+    clearProgramStatus: () => void;
+    writeOsc: (seq: string) => void;
     setTitle: (title: string) => void;
     copyToClipboard: (text: string) => void;
     sendBlob: (mime: string, data: Uint8Array | string) => string;
@@ -432,8 +434,10 @@ interface AppHarnessInternal {
     setConfigOption: (sid: string, id: string, val: string) => Promise<Record<string, unknown>>;
     setModel: (sid: string, modelId: string) => Promise<void>;
     stop: () => void;
+    shutdown: (sessionId?: string | null) => Promise<void>;
   };
   disposed: boolean;
+  shutdownPromise: Promise<void> | null;
   splashActive: boolean;
   splashExiting: boolean;
   splashStartedAt: number;
@@ -506,6 +510,8 @@ function createSplashAppHarness(opts?: {
     focus: (id) => events.push({ type: "tsp.focus", data: id }),
     reveal: () => {},
     setProgramStatus: (state) => events.push({ type: "tsp.status", data: state }),
+    clearProgramStatus: () => events.push({ type: "tsp.clearStatus" }),
+    writeOsc: (seq) => events.push({ type: "tsp.osc", data: seq }),
     setTitle: () => {},
     copyToClipboard: () => {},
     sendBlob: (mime) => `blob-${mime}`,
@@ -536,6 +542,9 @@ function createSplashAppHarness(opts?: {
     setConfigOption: async () => ({}),
     setModel: async () => {},
     stop: () => events.push({ type: "acp.stop" }),
+    shutdown: async (sessionId) => {
+      events.push({ type: "acp.shutdown", data: sessionId });
+    },
   };
 
   return {
@@ -729,7 +738,7 @@ describe("AgyOmpApp startup splash lifecycle", () => {
     h.dispose();
   });
 
-  test("handles Ctrl+C clean exit while splash is active", () => {
+  test("handles Ctrl+C clean exit while splash is active", async () => {
     const h = createSplashAppHarness();
     void h.app.run();
     expect(h.internal.splashActive).toBe(true);
@@ -748,6 +757,7 @@ describe("AgyOmpApp startup splash lifecycle", () => {
         shift: false,
         meta: false,
       });
+      await h.internal.shutdownPromise;
     } finally {
       process.exit = origExit;
       h.dispose();
@@ -755,7 +765,7 @@ describe("AgyOmpApp startup splash lifecycle", () => {
 
     expect(exitCodes).toEqual([0]);
     expect(h.internal.splashActive).toBe(false);
-    expect(h.events.some((e) => e.type === "acp.stop")).toBe(true);
+    expect(h.events.some((e) => e.type === "acp.shutdown")).toBe(true);
     expect(h.events.some((e) => e.type === "tsp.close")).toBe(true);
   });
 });

@@ -222,8 +222,9 @@ export function shouldShowStartupSplash(opts: {
   cliForce?: boolean;
   cliDisable?: boolean;
   reduceMotion?: boolean;
+  hibernateResume?: boolean;
 }): boolean {
-  if (opts.cliDisable || opts.reduceMotion) return false;
+  if (opts.cliDisable || opts.reduceMotion || opts.hibernateResume) return false;
   if (opts.cliForce) return true;
   return opts.enabled !== false;
 }

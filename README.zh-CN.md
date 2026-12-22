@@ -123,7 +123,7 @@ bun link
 
 ### 2. 独立 OMP 风格 TSP 界面（`agy-omp`）+ Tern 启动插件
 
-可在任意 Tern 终端中直接运行 `agy-omp`，或安装 Luau 启动与会话恢复插件（`host.luau` + `window.luau`；要求 `PATH` 中存在 `bun`、`agy` 与 `agy-omp`）：
+可在任意 Tern 终端中直接运行 `agy-omp`，或安装 Luau 启动与语言同步插件（`host.luau` + `window.luau`；要求 `PATH` 中存在 `bun`、`agy` 与 `agy-omp`）：
 
 ```sh
 tern plugin install github.com/CandySunPlus/agy-omp/plugin
@@ -133,8 +133,7 @@ tern plugin install github.com/CandySunPlus/agy-omp/plugin
 - **新建 Antigravity (OMP 界面) 标签页**（`New Antigravity (OMP UI) tab`）
 - **在右侧打开 Antigravity (OMP 界面)**（`Open Antigravity (OMP UI) beside`）
 - **继续最近的 Antigravity (OMP 界面) 会话**（`Continue latest Antigravity (OMP UI) session`）
-- **恢复中断的 Antigravity (OMP 界面) 会话**（`Restore interrupted Antigravity (OMP UI) sessions`）（重启后可选择单个或一键恢复全部中断会话）
-- **切换 Antigravity (OMP 界面) 自动恢复**（`Toggle Antigravity (OMP UI) auto-resume`）（在 Tern 守护进程或机器重启后自动恢复中断的 `agy-omp` 窗格；当远程主机守护进程也安装了插件时，同样支持远程主机）
+- **Tern 原生会话恢复与休眠（OSC 7577）**：活动中的 `agy-omp` 会话通过带签名的 OSC 7577 协议上报恢复指令，由 Tern 守护进程原生接管重启/崩溃恢复及空闲休眠唤醒
 - **退出恢复提示**：退出活动中的 `agy-omp` 会话时，会在终端滚动区打印对应的 `agy-omp --resume <sessionId>` 恢复命令
 
 你可以在 **Settings › Keyboard** 中为以上命令自由绑定快捷键。

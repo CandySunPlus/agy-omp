@@ -100,7 +100,7 @@ describe("exit resume hint helpers", () => {
 });
 
 describe("AgyOmpApp.shutdown exit resume hint", () => {
-  function runShutdownCase(setup: { sessionId: string | null; sessionHasTurns: boolean }) {
+  async function runShutdownCase(setup: { sessionId: string | null; sessionHasTurns: boolean }) {
     const app = new AgyOmpApp({ cwd: process.cwd(), agent: "coder" });
     const events: string[] = [];
     const written: string[] = [];
@@ -110,23 +110,28 @@ describe("AgyOmpApp.shutdown exit resume hint", () => {
       sessionId: string | null;
       sessionHasTurns: boolean;
       settings: { language?: "auto" | "en" | "zh" };
-      tsp: { setProgramStatus: (...args: unknown[]) => void; close: (keep?: boolean) => void };
-      acp: { stop: () => void };
+      tsp: {
+        clearProgramStatus: () => void;
+        writeOsc: (seq: string) => void;
+        close: (keep?: boolean) => void;
+      };
+      acp: { shutdown: (sessionId?: string | null) => Promise<void> };
     };
     internal.sessionId = setup.sessionId;
     internal.sessionHasTurns = setup.sessionHasTurns;
     internal.settings.language = "en";
     internal.tsp = {
-      setProgramStatus: () => {
-        events.push("tsp.setProgramStatus");
+      clearProgramStatus: () => {
+        events.push("tsp.clearProgramStatus");
       },
+      writeOsc: () => {},
       close: () => {
         events.push("tsp.close");
       },
     };
     internal.acp = {
-      stop: () => {
-        events.push("acp.stop");
+      shutdown: async () => {
+        events.push("acp.shutdown");
       },
     };
 
@@ -146,7 +151,7 @@ describe("AgyOmpApp.shutdown exit resume hint", () => {
     }) as typeof process.exit;
 
     try {
-      app.shutdown(false);
+      await app.shutdown(false);
     } finally {
       process.stdout.write = origWrite;
       process.exit = origExit;
@@ -155,32 +160,32 @@ describe("AgyOmpApp.shutdown exit resume hint", () => {
     return { events, written, exitCodes };
   }
 
-  test("prints nothing when sessionId is null", () => {
-    const res = runShutdownCase({ sessionId: null, sessionHasTurns: true });
+  test("prints nothing when sessionId is null", async () => {
+    const res = await runShutdownCase({ sessionId: null, sessionHasTurns: true });
     expect(res.written).toEqual([]);
     expect(res.events).toEqual([
-      "tsp.setProgramStatus",
-      "acp.stop",
+      "tsp.clearProgramStatus",
       "tsp.close",
+      "acp.shutdown",
       "process.exit",
     ]);
     expect(res.exitCodes).toEqual([0]);
   });
 
-  test("prints nothing when session has no turns", () => {
-    const res = runShutdownCase({ sessionId: "sess-empty", sessionHasTurns: false });
+  test("prints nothing when session has no turns", async () => {
+    const res = await runShutdownCase({ sessionId: "sess-empty", sessionHasTurns: false });
     expect(res.written).toEqual([]);
     expect(res.events).toEqual([
-      "tsp.setProgramStatus",
-      "acp.stop",
+      "tsp.clearProgramStatus",
       "tsp.close",
+      "acp.shutdown",
       "process.exit",
     ]);
     expect(res.exitCodes).toEqual([0]);
   });
 
-  test("prints formatted resume hint after tsp.close when session has activity", () => {
-    const res = runShutdownCase({ sessionId: "sess-active-1", sessionHasTurns: true });
+  test("prints formatted resume hint after tsp.close when session has activity", async () => {
+    const res = await runShutdownCase({ sessionId: "sess-active-1", sessionHasTurns: true });
     const expected = formatExitResumeHint(
       "sess-active-1",
       { cwd: process.cwd(), agent: "coder" },
@@ -188,10 +193,10 @@ describe("AgyOmpApp.shutdown exit resume hint", () => {
     );
     expect(res.written).toEqual([expected!]);
     expect(res.events).toEqual([
-      "tsp.setProgramStatus",
-      "acp.stop",
+      "tsp.clearProgramStatus",
       "tsp.close",
       "stdout.write",
+      "acp.shutdown",
       "process.exit",
     ]);
     expect(res.exitCodes).toEqual([0]);

@@ -965,8 +965,10 @@ export const en = {
   // Notices & Toasts
   "notice.disconnected.title": "Antigravity disconnected",
   "notice.disconnected.body": "Antigravity ACP process exited (code {code}).",
+  "notice.disconnected.restart": "Restart",
   "notice.connectFailed.title": "Could not connect to Antigravity ACP",
   "notice.connectFailed.fallback": "Failed to start agy acp: {error}",
+  "notice.restartFailed": "Failed to restart Antigravity ACP",
   "notice.effortSwitchFailed": "Effort switch failed",
   "notice.orchSaveFailed.title": "Could not save Orchestrator settings",
   "notice.orchSaveFailed.fallback": "Failed to write ~/.gemini/antigravity-cli/settings.json",
@@ -1081,6 +1083,7 @@ export const en = {
   "toast.nothingToCopy": "Nothing to copy yet",
   "toast.copiedAnswer": "Copied last answer to clipboard",
   "toast.newSession": "New session started",
+  "toast.agentRestarted": "Antigravity ACP restarted",
   "toast.sessionForked": "Session forked",
   "toast.sessionResumed": "Session resumed",
   "toast.sessionDeleted": "Session deleted",

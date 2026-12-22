@@ -123,7 +123,7 @@ What the proxy adds on top of `agy acp`:
 
 ### 2. Standalone OMP-style TSP UI (`agy-omp`) + Tern Launcher Plugin
 
-Run `agy-omp` directly in any Tern terminal, or install the Luau launcher & session-recovery plugin (`host.luau` + `window.luau`; requires `bun`, `agy`, and `agy-omp` on `PATH`):
+Run `agy-omp` directly in any Tern terminal, or install the Luau launcher & locale-sync plugin (`host.luau` + `window.luau`; requires `bun`, `agy`, and `agy-omp` on `PATH`):
 
 ```sh
 tern plugin install github.com/CandySunPlus/agy-omp/plugin
@@ -133,8 +133,7 @@ Features & Command Palette (`Ctrl+Shift+P` / `Cmd+K`) commands:
 - **New Antigravity (OMP UI) tab**
 - **Open Antigravity (OMP UI) beside**
 - **Continue latest Antigravity (OMP UI) session**
-- **Restore interrupted Antigravity (OMP UI) sessions** (pick one or restore all interrupted sessions after a restart)
-- **Toggle Antigravity (OMP UI) auto-resume** (automatically resumes interrupted `agy-omp` panes across Tern daemon or machine restarts, including remote hosts when the plugin is installed on the host daemon)
+- **Native Tern session recovery & hibernation (OSC 7577)**: active `agy-omp` sessions emit authenticated OSC 7577 resume reports so Tern's daemon natively restores panes across restarts/crashes and supports idle hibernation/wake
 - **Exit resume hint**: exiting an active `agy-omp` session prints an `agy-omp --resume <sessionId>` command in the terminal scrollback
 
 You can bind any preferred shortcuts to these commands in **Settings › Keyboard**.
