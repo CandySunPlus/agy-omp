@@ -36,6 +36,21 @@ export interface TurnSummary extends Trace {
   removed: number;
 }
 
+export function isPendingQuestionTool(tool: ToolBlock): boolean {
+  if (tool.status !== "pending" || tool.pendingApproval) return false;
+  const name = tool.name.trim().toLowerCase();
+  const title = tool.title.trim().toLowerCase();
+  if (name === "ask_question" || title === "ask_question" || title === "run ask_question") {
+    return true;
+  }
+  return Boolean(
+    tool.rawInput &&
+      typeof tool.rawInput === "object" &&
+      !Array.isArray(tool.rawInput) &&
+      Array.isArray((tool.rawInput as Record<string, unknown>).questions),
+  );
+}
+
 /** One visible turn can have several concurrent session/prompt calls (steering). */
 export class TurnTrace implements Trace {
   events = 0;
@@ -162,6 +177,7 @@ export class TurnTrace implements Trace {
     const paths = new Set<string>();
     let added = 0, removed = 0, done = 0, failed = 0, stopped = 0;
     for (const tool of this.tools) {
+      if (reason === "end_turn" && isPendingQuestionTool(tool)) continue;
       if (tool.status === "pending" || tool.status === "in_progress") {
         tool.status = reason === "error" ? "failed" : "cancelled";
         tool.endedAt = now;

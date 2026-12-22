@@ -263,7 +263,7 @@ import {
 } from "./ui/transcript.ts";
 import { applyShellAction, shellApprovalNotes } from "./ui/shell.ts";
 import { safeToolOutput } from "./ui/tool-results.ts";
-import { QUIET_MS, requestReport, TurnTrace } from "./ui/turn.ts";
+import { isPendingQuestionTool, QUIET_MS, requestReport, type TurnSummary, TurnTrace } from "./ui/turn.ts";
 import { performUpdate } from "./updater.ts";
 import { AGY_OMP_VERSION } from "./version.ts";
 
@@ -663,6 +663,8 @@ export class AgyOmpApp {
   private imageSeq = 0;
   private pasteSeq = 0;
   private pendingPermission: PendingPermission | null = null;
+  private pendingQuestionToolCallId: string | null = null;
+  private serverPendingQuestion = false;
   private permissionArmTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSecretPaste: PendingSecretPaste | null = null;
   private usageTab: "overview" | "details" = "overview";
@@ -1292,8 +1294,21 @@ export class AgyOmpApp {
 
   private resetSessionWork(): void {
     this.askServer.cancelTurn();
+    this.pendingQuestionToolCallId = null;
+    this.serverPendingQuestion = false;
     this.resetSideTurns();
     this.resetJobs();
+  }
+
+  private hasPendingQuestion(): boolean {
+    if (this.serverPendingQuestion) return true;
+    if (!this.pendingQuestionToolCallId) return false;
+    const tool = this.toolsByCallId.get(this.pendingQuestionToolCallId);
+    if (!tool || !isPendingQuestionTool(tool)) {
+      this.pendingQuestionToolCallId = null;
+      return false;
+    }
+    return true;
   }
 
   private stopSubagents(interrupted = false): void {
@@ -1981,6 +1996,12 @@ export class AgyOmpApp {
           });
         }
         const tool = this.upsertToolCall(update, now);
+        if (isPendingQuestionTool(tool)) {
+          this.pendingQuestionToolCallId = tool.toolCallId;
+        } else if (this.pendingQuestionToolCallId === tool.toolCallId) {
+          this.pendingQuestionToolCallId = null;
+          this.serverPendingQuestion = false;
+        }
         if (tool.name === "invoke_subagent" || tool.title === "Run invoke_subagent") {
           this.subagents ??= new SubagentTracker(sessionId, undefined, () => this.updateFleet());
           if (this.subagents.parent === sessionId) {
@@ -2748,6 +2769,10 @@ export class AgyOmpApp {
       this.showToast("warning", this.t("fleet.unavailable"));
       return;
     }
+    if (!this.busy && !this.fleet.to && this.hasPendingQuestion() && images.length > 0 && intent !== "queue") {
+      this.showToast("warning", this.t("toast.pendingQuestionTextOnly"));
+      return;
+    }
     if (raw) this.editor.recordHistory(raw);
     this.editor.clear();
     this.attachedImages = [];
@@ -2801,7 +2826,8 @@ export class AgyOmpApp {
     const shownPrompt = displayPrompt ?? raw;
     if (this.busy) {
       const delivery = this.resolveBusyDelivery(intent);
-      if (delivery === "queue" || this.pendingPermission !== null || this.childTurn) {
+      const pendingQuestion = this.hasPendingQuestion();
+      if (delivery === "queue" || this.pendingPermission !== null || this.askState !== undefined || pendingQuestion || this.childTurn) {
         this.queuedPrompts.push({
           text: resolved.text,
           ...(shownPrompt !== resolved.text ? { displayText: shownPrompt } : {}),
@@ -2810,6 +2836,8 @@ export class AgyOmpApp {
         });
         if (delivery === "send-immediately" && this.pendingPermission !== null) {
           this.showToast("info", this.t("toast.queuedWhilePermission"));
+        } else if (delivery === "send-immediately" && pendingQuestion) {
+          this.showToast("info", this.t("toast.queuedWhilePendingQuestion"));
         }
         this.scheduleRender();
         return;
@@ -2820,6 +2848,31 @@ export class AgyOmpApp {
         pastedTexts,
       });
       return;
+    }
+
+    if (this.hasPendingQuestion()) {
+      if (intent === "queue") {
+        this.queuedPrompts.push({
+          text: resolved.text,
+          ...(shownPrompt !== resolved.text ? { displayText: shownPrompt } : {}),
+          ...(images.length > 0 ? { images } : {}),
+          ...(pastedTexts.length > 0 ? { pastedTexts } : {}),
+        });
+        this.showToast("info", this.t("toast.queuedWhilePendingQuestion"));
+        this.scheduleRender();
+        return;
+      }
+      if (images.length > 0) {
+        this.restoreQueuedEntriesToEditor([{
+          text: resolved.text,
+          ...(shownPrompt !== resolved.text ? { displayText: shownPrompt } : {}),
+          images,
+          ...(pastedTexts.length > 0 ? { pastedTexts } : {}),
+        }]);
+        this.showToast("warning", this.t("toast.pendingQuestionTextOnly"));
+        this.scheduleRender();
+        return;
+      }
     }
 
     await this.executeTurn(resolved.text, shownPrompt, images, {
@@ -3184,7 +3237,7 @@ export class AgyOmpApp {
     this.activePlanItem = null;
   }
 
-  private finishTurn(trace: TurnTrace): void {
+  private finishTurn(trace: TurnTrace): TurnSummary {
     this.askServer.cancelTurn();
     const now = Date.now();
     const durationMs = Math.max(0, now - trace.startedAt);
@@ -3208,6 +3261,7 @@ export class AgyOmpApp {
       this.items.push({ id: this.nextId("u"), kind: "turn", at: now, durationMs, turn });
     }
     if (this.turnCancelled || turn.reason === "error") this.stopSubagents(true);
+    return turn;
   }
 
   private retryPrompt(id: string, stop = false): void {
@@ -3233,7 +3287,7 @@ export class AgyOmpApp {
     promptText: string,
     displayPrompt?: string,
     images: AttachedImage[] = [],
-    opts?: { isSteer?: boolean; pastedTexts?: PastedTextChip[] },
+    opts?: { isSteer?: boolean; pastedTexts?: PastedTextChip[]; fromQueue?: boolean },
   ): Promise<void> {
     if (!this.sessionId) return;
     this.sessionHasTurns = true;
@@ -3295,58 +3349,106 @@ export class AgyOmpApp {
       blocks.push({ type: "text", text: promptText });
     }
 
+    const hadPendingQuestionId = this.pendingQuestionToolCallId;
+    const hadServerPendingQuestion = this.serverPendingQuestion;
+    let deferredPendingQuestionRejection = false;
+
     try {
       const res = await this.acp.prompt(this.sessionId, blocks);
       this.logger.info("acp.prompt", "Prompt finished", {
         promptId,
         stopReason: res.stopReason,
       });
+      if (images.length === 0) {
+        if (hadServerPendingQuestion) this.serverPendingQuestion = false;
+        if (hadPendingQuestionId && this.pendingQuestionToolCallId === hadPendingQuestionId) {
+          this.pendingQuestionToolCallId = null;
+        }
+      }
       trace.record(promptId, promptItemId, res);
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const pendingQuestionMediaErr = isPendingQuestionMediaError(err);
+      if (pendingQuestionMediaErr) {
+        this.serverPendingQuestion = true;
+      }
       this.logger.error("acp.prompt", "Prompt error", {
         promptId,
-        error: err instanceof Error ? err.message : String(err),
+        error: errMsg,
       });
+      const entry: QueuedPrompt = {
+        text: promptText,
+        ...(displayPrompt && displayPrompt !== promptText ? { displayText: displayPrompt } : {}),
+        ...(images.length > 0 ? { images } : {}),
+        ...(opts?.pastedTexts?.length ? { pastedTexts: opts.pastedTexts } : {}),
+      };
       const otherStillRunning = this.inFlightPrompts.size > 1;
       if (isSteer && otherStillRunning) {
         const idx = this.items.findIndex((it) => it.id === promptItemId);
         if (idx !== -1) {
           this.items.splice(idx, 1);
         }
-        this.queuedPrompts.unshift({
-          text: promptText,
-          ...(displayPrompt && displayPrompt !== promptText ? { displayText: displayPrompt } : {}),
-          ...(images.length > 0 ? { images } : {}),
-          ...(opts?.pastedTexts?.length ? { pastedTexts: opts.pastedTexts } : {}),
-        });
+        this.queuedPrompts.unshift(entry);
         if (this.workingState.kind === "key" && this.workingState.key === "common.steering") {
           this.workingState = { kind: "key", key: "common.working" };
         }
-        this.showToast(
-          "warning",
-          this.t("toast.steerFallbackQueued"),
-          err instanceof Error ? err.message : String(err),
-        );
+        if (pendingQuestionMediaErr) {
+          this.showToast("warning", this.t("toast.pendingQuestionQueuePaused"));
+        } else {
+          this.showToast("warning", this.t("toast.steerFallbackQueued"), errMsg);
+        }
+      } else if (pendingQuestionMediaErr && trace.events === 0) {
+        deferredPendingQuestionRejection = true;
+        const idx = this.items.findIndex((it) => it.id === promptItemId);
+        if (idx !== -1) {
+          this.items.splice(idx, 1);
+        }
+        if (opts?.fromQueue || isSteer) {
+          this.queuedPrompts.unshift(entry);
+          this.showToast("warning", this.t("toast.pendingQuestionQueuePaused"));
+        } else {
+          this.restoreQueuedEntriesToEditor([entry]);
+          this.showToast("warning", this.t("toast.pendingQuestionTextOnly"));
+        }
       } else {
         trace.record(promptId, promptItemId, {
           stopReason: "error",
-          error: err instanceof Error ? err.message : String(err),
+          error: errMsg,
         });
       }
     } finally {
       this.inFlightPrompts.delete(promptId);
       if (this.inFlightPrompts.size === 0 && trace === this.request) {
-        this.finishTurn(trace);
-        const wasCancelled = this.turnCancelled;
-        this.turnCancelled = false;
-        this.tokensPerSec = 0;
-        this.pendingSteps.clear();
-        this.emitProgramStatus("done");
-        this.scheduleRender();
-        void this.refreshQuota(false, QUOTA_TURN_MIN_INTERVAL_MS);
-        void this.refreshGitSummary(true);
+        if (deferredPendingQuestionRejection) {
+          trace.dispose();
+          this.request = undefined;
+          this.turnCancelled = false;
+          this.tokensPerSec = 0;
+          this.pendingSteps.clear();
+          this.emitProgramStatus("done");
+          this.syncFocus();
+          this.scheduleRender();
+        } else {
+          const turn = this.finishTurn(trace);
+          const wasCancelled = this.turnCancelled;
+          this.turnCancelled = false;
+          this.tokensPerSec = 0;
+          this.pendingSteps.clear();
+          this.emitProgramStatus("done");
+          this.scheduleRender();
+          void this.refreshQuota(false, QUOTA_TURN_MIN_INTERVAL_MS);
+          void this.refreshGitSummary(true);
 
-        if (!wasCancelled) this.drainQueue();
+          if (!wasCancelled) {
+            if (this.hasPendingQuestion()) {
+              if (this.queuedPrompts.length > 0) {
+                this.showToast("info", this.t("toast.pendingQuestionQueuePaused"));
+              }
+            } else if (turn.reason === "end_turn") {
+              this.drainQueue();
+            }
+          }
+        }
       } else {
         this.scheduleRender();
       }
@@ -3354,11 +3456,11 @@ export class AgyOmpApp {
   }
 
   private drainQueue(): void {
-    if (this.disposed || this.connectionError) return;
+    if (this.disposed || this.connectionError || this.hasPendingQuestion()) return;
     const next = this.queuedPrompts.shift();
     if (next) {
       void this.executeTurn(next.text, next.displayText ?? next.text, next.images ?? [], {
-        isSteer: false, pastedTexts: next.pastedTexts,
+        isSteer: false, pastedTexts: next.pastedTexts, fromQueue: true,
       });
     }
   }
@@ -3423,6 +3525,8 @@ export class AgyOmpApp {
     }
     if (this.busy && this.sessionId) {
       this.turnCancelled = true;
+      this.pendingQuestionToolCallId = null;
+      this.serverPendingQuestion = false;
       this.workingState = { kind: "key", key: "common.stopping" };
       this.askServer.cancelTurn();
       if (this.queuedPrompts.length > 0) {
@@ -3441,6 +3545,34 @@ export class AgyOmpApp {
       else this.acp.cancel(this.sessionId);
       this.scheduleRender();
     }
+  }
+
+  private cancelPendingQuestion(): void {
+    if (!this.sessionId) return;
+    const callId = this.pendingQuestionToolCallId;
+    this.pendingQuestionToolCallId = null;
+    this.serverPendingQuestion = false;
+    if (callId) {
+      const tool = this.toolsByCallId.get(callId);
+      if (tool && tool.status === "pending") {
+        tool.status = "cancelled";
+        tool.endedAt = Date.now();
+      }
+    }
+    this.acp.cancel(this.sessionId);
+    if (this.queuedPrompts.length > 0) {
+      const withdrawn = this.queuedPrompts.splice(0);
+      const count = this.restoreQueuedEntriesToEditor(withdrawn);
+      const restored =
+        count === 1
+          ? this.t("toast.queuedRestoredOne")
+          : this.t("toast.queuedRestoredMany", { count });
+      this.showToast("info", this.t("toast.pendingQuestionDismissed"), restored);
+    } else {
+      this.showToast("info", this.t("toast.pendingQuestionDismissed"));
+    }
+    this.syncFocus();
+    this.scheduleRender();
   }
 
   private async startNewSession(): Promise<void> {
@@ -3468,6 +3600,8 @@ export class AgyOmpApp {
       }
       this.items = [];
       this.queuedPrompts = [];
+      this.pendingQuestionToolCallId = null;
+      this.serverPendingQuestion = false;
       this.activeThoughtItem = null;
       this.activeTextItem = null;
       this.activePlanItem = null;
@@ -6354,6 +6488,10 @@ export class AgyOmpApp {
     if (key.name === "escape") {
       if (this.busy) {
         this.cancelTurn();
+        return;
+      }
+      if (this.hasPendingQuestion() && this.sessionId) {
+        this.cancelPendingQuestion();
         return;
       }
       if (
@@ -9297,6 +9435,7 @@ export class AgyOmpApp {
         return `${imgNote}${q.displayText ?? q.text}`.trim();
       }),
       hasPendingPermission: this.pendingPermission !== null,
+      hasPendingQuestion: this.hasPendingQuestion(),
       hasModalOverlay:
         this.overlay.type !== "none" &&
         this.overlay.type !== "paste-preview" &&
@@ -9375,6 +9514,14 @@ export class AgyOmpApp {
 
     return { main, dock, layer, reader: !!reader };
   }
+}
+
+export function isPendingQuestionMediaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    /media attachments?\s+can(?:'|’)t\s+answer\s+.*pending\s+question/i.test(msg) ||
+    (/pending\s+question/i.test(msg) && /reply\s+in\s+text/i.test(msg))
+  );
 }
 
 function isTspPicture(value: unknown): value is TspPicture {

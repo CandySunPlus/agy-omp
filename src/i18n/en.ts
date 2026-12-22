@@ -282,6 +282,8 @@ export const en = {
     "Steer active turn (Enter) · Queue after turn (Alt+Enter / Ctrl+Enter)",
   "composer.placeholder.busyQueue":
     "Queue follow-up (Enter) · Steer now (Alt+Enter / Ctrl+Enter)",
+  "composer.placeholder.pendingQuestion":
+    "Reply in text to answer the agent's question… (Esc to dismiss)",
   "composer.effortTitle": "Thinking: {level} · click to cycle  ⇧⇥",
   "composer.modelTitle": "Model: {model} · click to switch",
   "composer.modeYoloTitle": "Mode: YOLO (auto-approving all permissions) · click to switch",
@@ -1090,6 +1092,11 @@ export const en = {
   "toast.queuedRestoredMany": "Restored {count} queued messages to editor",
   "toast.queuedWhilePermission": "Waiting for permission · queued for after turn",
   "toast.steerFallbackQueued": "Couldn't steer active turn · queued for after turn",
+  "toast.pendingQuestionQueuePaused": "Agent is waiting for a text reply · queued messages paused",
+  "toast.pendingQuestionTextOnly":
+    "Agent is waiting for a text reply · send text only, Ctrl+Q to queue, or Esc to dismiss",
+  "toast.queuedWhilePendingQuestion": "Waiting for question reply · queued for after answer",
+  "toast.pendingQuestionDismissed": "Dismissed pending question",
   "toast.annotatedImage": "Updated {name} with terminal annotations",
   "toast.redactedSecrets": "Redacted {count} secret(s) before pasting",
   "toast.pasteCancelled": "Paste cancelled",

@@ -149,6 +149,7 @@ export interface ComposerContext {
   turnStartedAt: number | null;
   queuedPrompts: string[];
   hasPendingPermission: boolean;
+  hasPendingQuestion?: boolean;
   hasModalOverlay: boolean;
   modelLabel: string;
   modeLabel: string;
@@ -661,11 +662,15 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
     ...(chipNodes.length > 0 ? { c: chipNodes } : {}),
   });
 
-  const editorPlaceholder = sideTag ? t(locale, "side.placeholder", { tag: sideTag }) : ctx.busy
-    ? queuedMode === "send-immediately"
-      ? t(locale, "composer.placeholder.busySteer")
-      : t(locale, "composer.placeholder.busyQueue")
-    : t(locale, "composer.placeholder");
+  const editorPlaceholder = sideTag
+    ? t(locale, "side.placeholder", { tag: sideTag })
+    : ctx.busy
+      ? queuedMode === "send-immediately"
+        ? t(locale, "composer.placeholder.busySteer")
+        : t(locale, "composer.placeholder.busyQueue")
+      : ctx.hasPendingQuestion
+        ? t(locale, "composer.placeholder.pendingQuestion")
+        : t(locale, "composer.placeholder");
 
   // Editor input row
   composerChildren.push({

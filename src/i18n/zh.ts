@@ -286,6 +286,8 @@ export const zh: Record<EnMessageKey, string> = {
     "直接引导当前轮次（Enter）· 排队到本轮后（Alt+Enter / Ctrl+Enter）",
   "composer.placeholder.busyQueue":
     "排队后续消息（Enter）· 立即引导（Alt+Enter / Ctrl+Enter）",
+  "composer.placeholder.pendingQuestion":
+    "请输入文字回复代理的提问…（按 Esc 取消提问）",
   "composer.effortTitle": "思考强度：{level} · 点击切换  ⇧⇥",
   "composer.modelTitle": "模型：{model} · 点击切换",
   "composer.modeYoloTitle": "模式：YOLO（自动批准所有权限）· 点击切换",
@@ -1084,6 +1086,11 @@ export const zh: Record<EnMessageKey, string> = {
   "toast.queuedRestoredMany": "已将 {count} 条排队消息还原到输入框",
   "toast.queuedWhilePermission": "正在等待权限确认 · 已加入本轮后队列",
   "toast.steerFallbackQueued": "无法中途引导当前轮次 · 已改为本轮后排队发送",
+  "toast.pendingQuestionQueuePaused": "代理正在等待文字回复 · 已暂停发送排队消息",
+  "toast.pendingQuestionTextOnly":
+    "代理正在等待文字回复 · 请仅发送文字、按 Ctrl+Q 加入队列，或按 Esc 取消提问",
+  "toast.queuedWhilePendingQuestion": "正在等待提问回复 · 已加入回复后队列",
+  "toast.pendingQuestionDismissed": "已取消待回答的问题",
   "toast.annotatedImage": "已保存 {name} 的终端标注",
   "toast.redactedSecrets": "粘贴前已对 {count} 处敏感信息进行脱敏",
   "toast.pasteCancelled": "已取消粘贴",

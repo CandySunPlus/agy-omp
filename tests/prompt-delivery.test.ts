@@ -993,4 +993,349 @@ describe("prompt delivery (queue vs mid-turn steer)", () => {
     await internal.resumeSession("sess-old");
     expect(internal.queuedPrompts).toEqual([]);
   });
+
+  test("pauses queued image prompts while ask_question is pending, guards direct image sends, and resumes after text reply", async () => {
+    const { internal, promptCalls } = createHarness({ queuedMessages: "queue" });
+    const img: AttachedImage = {
+      id: "img1",
+      name: "shot.png",
+      mimeType: "image/png",
+      data: "AQID",
+      size: 3,
+      blobId: "b1",
+    };
+
+    // Start turn 1
+    internal.editor.setText("ask me", 6);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    expect(promptCalls).toHaveLength(1);
+
+    // Queue #0 with image and #1 text-only while busy
+    internal.attachedImages.push(img);
+    internal.editor.setText("inspect screenshot", 18);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    internal.editor.setText("follow up 2", 11);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    expect(internal.queuedPrompts).toHaveLength(2);
+
+    // Turn 1 emits ask_question (in_progress -> pending) and resolves end_turn
+    internal.handleSessionUpdate("sess-1", {
+      sessionUpdate: "tool_call",
+      toolCallId: "q1",
+      name: "ask_question",
+      title: "Run ask_question",
+      kind: "other",
+      status: "in_progress",
+      rawInput: { questions: [{ question: "Red or Blue?", options: ["Red", "Blue"], is_multi_select: false }] },
+    });
+    internal.handleSessionUpdate("sess-1", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "q1",
+      name: "ask_question",
+      title: "Run ask_question",
+      status: "pending",
+    });
+    internal.handleSessionUpdate("sess-1", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Red or Blue?" },
+    });
+    promptCalls[0]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+
+    // ask_question remains pending, stopped count is 0, and queued prompts are NOT drained
+    const q1Item = internal.items.find((i) => i.kind === "tool" && i.data.toolCallId === "q1");
+    expect(q1Item?.kind === "tool" && q1Item.data.status).toBe("pending");
+    const lastReply = internal.items.findLast((i) => i.kind === "reply");
+    expect(lastReply?.kind === "reply" && lastReply.turn?.stopped).toBe(0);
+    expect(promptCalls).toHaveLength(1);
+    expect(internal.queuedPrompts).toHaveLength(2);
+    expect(internal.toast?.text).toContain("paused");
+
+    // Composer placeholder reflects pending question
+    expect(JSON.stringify(internal.buildRegions().dock)).toContain("Reply in text");
+
+    // Direct Enter with an image attached while idle with pending question is blocked without losing draft/image
+    const extraImg: AttachedImage = {
+      id: "img2",
+      name: "extra.png",
+      mimeType: "image/png",
+      data: "BAUG",
+      size: 3,
+      blobId: "b2",
+    };
+    internal.attachedImages.push(extraImg);
+    internal.editor.setText("with extra image", 16);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    expect(promptCalls).toHaveLength(1);
+    expect(internal.editor.text).toBe("with extra image");
+    expect(internal.attachedImages.map((i) => i.id)).toEqual(["img2"]);
+    expect(internal.toast?.text).toContain("send text only");
+
+    // Ctrl+Q queues the image prompt instead of sending it
+    internal.handleKey(keyEvt("q", { ctrl: true }));
+    await flushMicrotasks();
+    expect(promptCalls).toHaveLength(1);
+    expect(internal.queuedPrompts).toHaveLength(3);
+    expect(internal.attachedImages).toEqual([]);
+
+    // Text-only answer resolves ask_question and auto-drains the queued image prompt
+    internal.editor.setText("Red", 3);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    expect(promptCalls).toHaveLength(2);
+    expect(promptTextOf(promptCalls[1]!)).toBe("Red");
+    internal.handleSessionUpdate("sess-1", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "q1",
+      name: "ask_question",
+      status: "in_progress",
+    });
+    internal.handleSessionUpdate("sess-1", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "q1",
+      name: "ask_question",
+      status: "completed",
+    });
+    promptCalls[1]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+
+    // Queue #0 (with image) is now drained automatically
+    expect(promptCalls).toHaveLength(3);
+    expect(promptCalls[2]!.blocks).toEqual([
+      { type: "image", mimeType: "image/png", data: "AQID" },
+      { type: "text", text: "inspect screenshot" },
+    ]);
+    promptCalls[2]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+
+    // Queue #1 and #2 drain sequentially afterwards
+    expect(promptCalls).toHaveLength(4);
+    expect(promptTextOf(promptCalls[3]!)).toBe("follow up 2");
+    promptCalls[3]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+    expect(promptCalls).toHaveLength(5);
+    expect(promptCalls[4]!.blocks).toEqual([
+      { type: "image", mimeType: "image/png", data: "BAUG" },
+      { type: "text", text: "with extra image" },
+    ]);
+    promptCalls[4]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+    expect(internal.queuedPrompts).toEqual([]);
+  });
+
+  test("keeps queued prompts paused across chained ask_question calls until the last question is answered", async () => {
+    const { internal, promptCalls } = createHarness({ queuedMessages: "queue" });
+    const img: AttachedImage = {
+      id: "img1",
+      name: "shot.png",
+      mimeType: "image/png",
+      data: "AQID",
+      size: 3,
+      blobId: "b1",
+    };
+
+    internal.editor.setText("start", 5);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    internal.attachedImages.push(img);
+    internal.editor.setText("queued img", 10);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    // Q1 opens and ends turn 1
+    internal.handleSessionUpdate("sess-1", {
+      sessionUpdate: "tool_call",
+      toolCallId: "q1",
+      name: "ask_question",
+      title: "Run ask_question",
+      status: "pending",
+      rawInput: { questions: [{ question: "First?", options: ["A", "B"], is_multi_select: false }] },
+    });
+    promptCalls[0]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+    expect(promptCalls).toHaveLength(1);
+    expect(internal.queuedPrompts).toHaveLength(1);
+
+    // Answer Q1; turn 2 completes Q1 and immediately opens Q2
+    internal.editor.setText("A", 1);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    expect(promptCalls).toHaveLength(2);
+    internal.handleSessionUpdate("sess-1", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "q1",
+      name: "ask_question",
+      status: "completed",
+    });
+    internal.handleSessionUpdate("sess-1", {
+      sessionUpdate: "tool_call",
+      toolCallId: "q2",
+      name: "ask_question",
+      title: "Run ask_question",
+      status: "pending",
+      rawInput: { questions: [{ question: "Second?", options: ["C", "D"], is_multi_select: false }] },
+    });
+    promptCalls[1]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+
+    // Q2 is still pending -> queue remains paused!
+    expect(promptCalls).toHaveLength(2);
+    expect(internal.queuedPrompts).toHaveLength(1);
+    const q2Item = internal.items.find((i) => i.kind === "tool" && i.data.toolCallId === "q2");
+    expect(q2Item?.kind === "tool" && q2Item.data.status).toBe("pending");
+
+    // Answer Q2 -> turn 3 resolves -> queued image prompt finally drains
+    internal.editor.setText("C", 1);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    promptCalls[2]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+
+    expect(promptCalls).toHaveLength(4);
+    expect(promptCalls[3]!.blocks).toEqual([
+      { type: "image", mimeType: "image/png", data: "AQID" },
+      { type: "text", text: "queued img" },
+    ]);
+  });
+
+  test("idle Esc dismisses pending ask_question, restores queued image prompt to editor, and allows sending images afterwards", async () => {
+    const { internal, promptCalls, cancelledSessions } = createHarness({ queuedMessages: "queue" });
+    const img: AttachedImage = {
+      id: "img1",
+      name: "shot.png",
+      mimeType: "image/png",
+      data: "AQID",
+      size: 3,
+      blobId: "b1",
+    };
+
+    internal.editor.setText("ask", 3);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    internal.attachedImages.push(img);
+    internal.editor.setText("after question", 14);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    internal.handleSessionUpdate("sess-1", {
+      sessionUpdate: "tool_call",
+      toolCallId: "q1",
+      name: "ask_question",
+      title: "Run ask_question",
+      status: "pending",
+    });
+    promptCalls[0]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+    expect(internal.busy).toBe(false);
+    expect(internal.queuedPrompts).toHaveLength(1);
+
+    // Idle Esc cancels the pending question on the server and restores queued items
+    internal.handleKey(keyEvt("escape"));
+    expect(cancelledSessions).toEqual(["sess-1"]);
+    const q1Item = internal.items.find((i) => i.kind === "tool" && i.data.toolCallId === "q1");
+    expect(q1Item?.kind === "tool" && q1Item.data.status).toBe("cancelled");
+    expect(internal.queuedPrompts).toEqual([]);
+    expect(internal.editor.text).toBe("after question");
+    expect(internal.attachedImages.map((i) => i.id)).toEqual(["img1"]);
+    expect(internal.toast?.text).toContain("Dismissed pending question");
+
+    // Sending the restored image prompt directly now succeeds
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    expect(promptCalls).toHaveLength(2);
+    expect(promptCalls[1]!.blocks).toEqual([
+      { type: "image", mimeType: "image/png", data: "AQID" },
+      { type: "text", text: "after question" },
+    ]);
+  });
+
+  test("recovers cleanly from -32602 pending-question media rejection for both queued and direct prompts", async () => {
+    const mediaErr = () => new Error("Media attachments can't answer the agent's pending question; reply in text (-32602)");
+    const img: AttachedImage = {
+      id: "img1",
+      name: "shot.png",
+      mimeType: "image/png",
+      data: "AQID",
+      size: 3,
+      blobId: "b1",
+    };
+
+    // Case A: Queued image prompt hits -32602 without prior ask_question tool event
+    const hQueued = createHarness({ queuedMessages: "queue" });
+    hQueued.internal.editor.setText("turn 1", 6);
+    hQueued.internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    hQueued.internal.attachedImages.push(img);
+    hQueued.internal.editor.setText("queued shot", 11);
+    hQueued.internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    hQueued.promptCalls[0]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+    expect(hQueued.promptCalls).toHaveLength(2);
+
+    hQueued.promptCalls[1]!.reject(mediaErr());
+    await flushMicrotasks();
+
+    // No error turn card or duplicate optimistic prompt remains, and entry is back at queue head
+    expect(hQueued.internal.busy).toBe(false);
+    expect(hQueued.internal.items.filter((i) => i.kind === "prompt")).toHaveLength(1);
+    expect(hQueued.internal.items.some((i) => i.kind === "turn" && i.turn.reason === "error")).toBe(false);
+    expect(hQueued.internal.queuedPrompts).toHaveLength(1);
+    expect(hQueued.internal.queuedPrompts[0]!.images?.map((i) => i.id)).toEqual(["img1"]);
+    expect(hQueued.internal.toast?.text).toContain("paused");
+
+    // Answering in text clears serverPendingQuestion and drains the queued image prompt cleanly
+    hQueued.internal.editor.setText("Yes", 3);
+    hQueued.internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    expect(hQueued.promptCalls).toHaveLength(3);
+    expect(promptTextOf(hQueued.promptCalls[2]!)).toBe("Yes");
+    hQueued.promptCalls[2]!.resolve({ stopReason: "end_turn" });
+    await flushMicrotasks();
+    expect(hQueued.promptCalls).toHaveLength(4);
+    expect(hQueued.promptCalls[3]!.blocks).toEqual([
+      { type: "image", mimeType: "image/png", data: "AQID" },
+      { type: "text", text: "queued shot" },
+    ]);
+
+    // Case B: Direct image prompt hits -32602 without prior ask_question tool event
+    const hDirect = createHarness({ queuedMessages: "queue" });
+    hDirect.internal.attachedImages.push(img);
+    hDirect.internal.editor.setText("direct shot", 11);
+    hDirect.internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    hDirect.promptCalls[0]!.reject(mediaErr());
+    await flushMicrotasks();
+
+    expect(hDirect.internal.busy).toBe(false);
+    expect(hDirect.internal.items.filter((i) => i.kind === "prompt")).toHaveLength(0);
+    expect(hDirect.internal.items.some((i) => i.kind === "turn" && i.turn.reason === "error")).toBe(false);
+    expect(hDirect.internal.queuedPrompts).toEqual([]);
+    expect(hDirect.internal.editor.text).toBe("direct shot");
+    expect(hDirect.internal.attachedImages.map((i) => i.id)).toEqual(["img1"]);
+    expect(hDirect.internal.toast?.text).toContain("send text only");
+  });
+
+  test("does not blindly drain queued prompts after a non-end_turn error", async () => {
+    const { internal, promptCalls } = createHarness({ queuedMessages: "queue" });
+
+    internal.editor.setText("first", 5);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    internal.editor.setText("queued next", 11);
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+
+    promptCalls[0]!.reject(new Error("network failure"));
+    await flushMicrotasks();
+
+    expect(internal.busy).toBe(false);
+    expect(promptCalls).toHaveLength(1);
+    expect(internal.queuedPrompts.map((q) => q.text)).toEqual(["queued next"]);
+  });
 });
