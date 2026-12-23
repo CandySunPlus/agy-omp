@@ -4,7 +4,7 @@
 
 在 **Tern** 中使用 **Google Antigravity**。启动独立界面，在同一个窗格里折叠工具输出、逐行审阅改动、继续上次会话。也可以将 `agy-acp-omp` 配置为 Tern 自定义代理，在内置对话中切换规划和执行模型。
 
-[安装](#安装) · [两种使用方式](#两种使用方式) · [会话展示](#会话展示) · [官网](https://candysunplus.github.io/agy-omp/)（首次 Pages 部署后可用）
+[安装](#安装) · [两种使用方式](#两种使用方式) · [会话展示](#会话展示) · [官网](https://candysunplus.github.io/agy-omp/)
 
 ![Tern 中的 agy-omp 欢迎页](site/welcome.png)
 

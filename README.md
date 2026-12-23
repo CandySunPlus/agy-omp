@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 Use **Google Antigravity** inside **Tern**. Start a dedicated surface to fold tool output, review changes line by line and resume a session. Or add `agy-acp-omp` as a custom agent to switch planner and worker models in Tern’s built-in chat.
 
-[Install](#installation) · [Two ways to use](#two-ways-to-use) · [Conversation display](#conversation-display) · [Website](https://candysunplus.github.io/agy-omp/) (available after the first Pages deployment)
+[Install](#installation) · [Two ways to use](#two-ways-to-use) · [Conversation display](#conversation-display) · [Website](https://candysunplus.github.io/agy-omp/)
 
 ![agy-omp welcome surface in Tern](site/welcome.png)
 
