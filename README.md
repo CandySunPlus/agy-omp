@@ -2,15 +2,37 @@
 
 English | [简体中文](README.zh-CN.md)
 
-OMP-style **Tern Surface Protocol (TSP)** UI and transparent **ACP stdio proxy** for **Google Antigravity** (`agy acp --process-per-session`).
+Use **Google Antigravity** inside **Tern**. Start a dedicated surface to fold tool output, review changes line by line and resume a session. Or add `agy-acp-omp` as a custom agent to switch planner and worker models in Tern’s built-in chat.
 
-Uses Tern's native `omp.editor`, `omp.working`, `omp.welcome`, `omp.user`, `omp.assistant`, `omp.thinking`, `omp.run`, `omp.overlay.permission`, `omp.autocomplete`, and `omp.overlay.hotkeys` TSP roles (matching `tern acp` layout, Fold Work, Fold Thinking, `+A -R` diff review, composer-anchored pickers, OSC 7501/9;4 status, SVG logo blob upload, and native IME editing).
+[Install](#installation) · [Two ways to use](#two-ways-to-use) · [Conversation display](#conversation-display) · [Website](https://candysunplus.github.io/agy-omp/) (available after the first Pages deployment)
+
+![agy-omp --help showing session, model, mode and workspace options](site/launch.png)
+
+*CLI excerpt · v1.3.1 · Run `agy-omp --help` to see all options.*
 
 ## Prerequisites
 
 - [Bun](https://bun.sh/) on `PATH`
 - Google Antigravity CLI (`agy`) on `PATH`
 - [Tern](https://stencil.so/tern) terminal
+
+## Quick start
+
+After installation, open your project directory in Tern with Native Program Surfaces enabled.
+
+```sh
+agy-omp              # Start a session
+agy-omp --continue   # Or continue the latest session
+```
+
+Use `/review` to inspect changes or `/btw question` to ask a separate question. From the shell, run `agy-omp mcp list` to inspect MCP configuration.
+
+<details>
+<summary>Inspect MCP options (CLI capture, v1.3.1)</summary>
+
+![agy-omp mcp --help](site/mcp.png)
+
+</details>
 
 ## Installation
 
@@ -76,6 +98,10 @@ bun link
 This exposes both `agy-omp` (standalone TSP frontend) and `agy-acp-omp` (transparent ACP stdio proxy) on your `PATH`.
 
 ## Two Ways to Use
+
+OMP-style **Tern Surface Protocol (TSP)** UI and transparent **ACP stdio proxy** for **Google Antigravity** (`agy acp --process-per-session`).
+
+Uses Tern's native `omp.editor`, `omp.working`, `omp.welcome`, `omp.user`, `omp.assistant`, `omp.thinking`, `omp.run`, `omp.overlay.permission`, `omp.autocomplete`, and `omp.overlay.hotkeys` TSP roles (matching `tern acp` layout, Fold Work, Fold Thinking, `+A -R` diff review, composer-anchored pickers, OSC 7501/9;4 status, SVG logo blob upload, and native IME editing).
 
 ### 1. Transparent ACP Proxy (`agy-acp-omp`) for Tern's Built-in ACP Chat
 

@@ -2,15 +2,37 @@
 
 [English](README.md) | 简体中文
 
-面向 **Google Antigravity**（`agy acp --process-per-session`）的 OMP 风格 **Tern Surface Protocol (TSP)** 界面客户端与透明 **ACP stdio 代理**。
+在 **Tern** 中使用 **Google Antigravity**。启动独立界面，在同一个窗格里折叠工具输出、逐行审阅改动、继续上次会话。也可以将 `agy-acp-omp` 配置为 Tern 自定义代理，在内置对话中切换规划和执行模型。
 
-基于 Tern 原生 TSP 角色构建（`omp.editor`、`omp.working`、`omp.welcome`、`omp.user`、`omp.assistant`、`omp.thinking`、`omp.run`、`omp.overlay.permission`、`omp.autocomplete`、`omp.overlay.hotkeys`），与 `tern acp` 布局保持一致，支持折叠工具输出（Fold Work）、折叠思考过程（Fold Thinking）、`+A -R` 差异审阅、输入框锚定选择器、OSC 7501/9;4 状态上报、SVG 图标上传以及原生输入法（IME）编辑。
+[安装](#安装) · [两种使用方式](#两种使用方式) · [会话展示](#会话展示) · [官网](https://candysunplus.github.io/agy-omp/)（首次 Pages 部署后可用）
+
+![agy-omp --help 中的会话恢复、模型、模式和工作区选项](site/launch.png)
+
+*CLI 实拍节选 · v1.3.1 · 在终端运行 `agy-omp --help` 即可查看。*
 
 ## 环境要求
 
 - `PATH` 中已安装 [Bun](https://bun.sh/)
 - `PATH` 中已安装 Google Antigravity CLI（`agy`）
 - [Tern](https://stencil.so/tern) 终端
+
+## 快速开始
+
+按下方说明安装后，在启用了 Native Program Surfaces 的 Tern 中进入项目目录。
+
+```sh
+agy-omp              # 新建会话
+agy-omp --continue   # 或继续最近的会话
+```
+
+运行 `/review` 审阅改动，用 `/btw 问题` 单独提问。在 Shell 中运行 `agy-omp mcp list` 可检查 MCP 配置。
+
+<details>
+<summary>查看 MCP 命令参数（CLI 截图，v1.3.1）</summary>
+
+![agy-omp mcp --help](site/mcp.png)
+
+</details>
 
 ## 安装
 
@@ -76,6 +98,10 @@ bun link
 这会将 `agy-omp`（独立 TSP 前端）和 `agy-acp-omp`（透明 ACP stdio 代理）同时链接到你的 `PATH` 中。
 
 ## 两种使用方式
+
+面向 **Google Antigravity**（`agy acp --process-per-session`）的 OMP 风格 **Tern Surface Protocol (TSP)** 界面客户端与透明 **ACP stdio 代理**。
+
+基于 Tern 原生 TSP 角色构建（`omp.editor`、`omp.working`、`omp.welcome`、`omp.user`、`omp.assistant`、`omp.thinking`、`omp.run`、`omp.overlay.permission`、`omp.autocomplete`、`omp.overlay.hotkeys`），与 `tern acp` 布局保持一致，支持折叠工具输出（Fold Work）、折叠思考过程（Fold Thinking）、`+A -R` 差异审阅、输入框锚定选择器、OSC 7501/9;4 状态上报、SVG 图标上传以及原生输入法（IME）编辑。
 
 ### 1. 作为 Tern 内置 ACP 对话的透明代理（`agy-acp-omp`）
 

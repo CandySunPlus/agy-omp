@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>agy-omp — Antigravity inside Tern</title>
+  <meta name="description" content="Launch Google Antigravity in a standalone Tern surface or connect it to Tern ACP chat through agy-acp-omp.">
+  <link rel="icon" href="mark.svg">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="site.js"></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="./"><img src="mark.svg" width="32" height="32" alt="">agy-omp</a>
+  <nav><a href="#modes">Modes</a><a href="#install">Install</a><a href="https://github.com/CandySunPlus/agy-omp/blob/main/README.zh-CN.md">中文</a></nav>
+  <a class="repo" href="https://github.com/CandySunPlus/agy-omp">GitHub ↗</a>
+</header>
+<main>
+  <section class="hero">
+    <div>
+      <small><i></i> AGY-OMP / TERMINAL UI + ACP PROXY</small>
+      <h1>Antigravity<br>inside <em>Tern.</em></h1>
+      <p>Run Google Antigravity in a dedicated terminal surface or bring it into Tern’s built-in chat. Keep your tools, diffs and prompts together.</p>
+      <div class="actions"><a class="primary" href="#install">Get started ↓</a><a href="https://github.com/CandySunPlus/agy-omp#readme">Read docs ↗</a></div>
+    </div>
+    <div class="art" aria-hidden="true">
+      <svg viewBox="-300 -250 600 500" fill="none">
+        <defs><linearGradient id="ink" x2="1" y2=".45"><stop stop-color="#cbafff"/><stop offset=".48" stop-color="#79bdff"/><stop offset="1" stop-color="#66ffd0"/></linearGradient></defs>
+        <circle r="223" stroke="#324244" stroke-dasharray="2 7"/>
+        <g id="coil" stroke="url(#ink)" stroke-width="1.15"></g>
+        <path d="M-271 -182h16m-8 -8v16M250 182h16m-8 -8v16M230 -169h10m-5 -5v10M-220 184h10m-5 -5v10" stroke="#96c8bd"/>
+      </svg>
+    </div>
+  </section>
+  <section id="modes">
+    <small>01 / WORKFLOWS</small>
+    <h2>Choose your interface.</h2>
+    <div class="pair">
+      <article>
+        <code>❯ agy-omp</code>
+        <h3>Standalone surface</h3>
+        <p>Start in a Tern pane. Fold tool runs, inspect changes line by line and open a side thread with <b>/btw</b> while work continues.</p>
+        <a href="https://github.com/CandySunPlus/agy-omp#conversation-display">Explore the UI ↗</a>
+      </article>
+      <article>
+        <code>⇄ agy-acp-omp</code>
+        <h3>Built-in ACP chat</h3>
+        <p>Add the proxy as a custom agent. Pick a planner and worker in Tern, then check quota with <b>/usage</b> or inspect servers with <b>/mcp</b>.</p>
+        <a href="https://github.com/CandySunPlus/agy-omp#two-ways-to-use">Configure the proxy ↗</a>
+      </article>
+    </div>
+  </section>
+  <section id="install">
+    <small>02 / QUICK START</small>
+    <h2>Start in your shell.</h2>
+    <p>Install <a href="https://bun.sh/">Bun</a> and Google Antigravity CLI (<b>agy</b>) on your PATH. Open Tern with Native Program Surfaces enabled.</p>
+    <div class="bar">
+      <button aria-pressed="true" data-platform="sh">Linux / macOS</button>
+      <button aria-pressed="false" data-platform="ps">PowerShell</button>
+      <button id="copy" aria-live="polite">Copy</button>
+    </div>
+    <pre id="sh">curl -fsSL https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.sh | bash</pre>
+    <pre id="ps" hidden>irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1 | iex</pre>
+    <p>Run <b>agy-omp</b> in your project. Return with <b>agy-omp --continue</b> or choose a session with <b>agy-omp --resume &lt;id&gt;</b>.</p>
+  </section>
+  <section>
+    <small>03 / CLI CAPTURES</small>
+    <h2>At the prompt.</h2>
+    <div class="bar">
+      <button aria-pressed="true" data-shot="launch">Session options</button>
+      <button aria-pressed="false" data-shot="mcp">MCP options</button>
+    </div>
+    <a class="shot" id="launch" href="launch.png"><img src="launch.png" alt="agy-omp --help showing resume, model, mode and workspace options" width="2118" height="748"></a>
+    <a class="shot" id="mcp" href="mcp.png" hidden><img src="mcp.png" alt="agy-omp mcp --help showing config and JSON output options" width="2118" height="592"></a>
+    <p>CLI help excerpts from v1.3.1 · Select an image for full size.</p>
+  </section>
+</main>
+<footer><span>agy-omp</span><a href="https://github.com/CandySunPlus/agy-omp/blob/main/LICENSE">MIT License</a><a href="https://github.com/CandySunPlus/agy-omp/releases">Releases ↗</a></footer>
+</body>
+</html>
