@@ -122,7 +122,7 @@ import { captureMedia, mediaText, updateToolMedia } from "./ui/media.ts";
 import { type DetectedSecret, detectSecretsInText, redactSecretsInText } from "./editor/secrets.ts";
 import { AskServer } from "./acp/ask.ts";
 import { AskState } from "./ui/ask-state.ts";
-import { type FileEntry, fuzzyMatch, getFileIconName, scanWorkspaceFiles } from "./editor/files.ts";
+import { type FileEntry, fuzzyMatch, listDirectory, scanWorkspaceFiles } from "./editor/files.ts";
 import { EditorState } from "./editor/state.ts";
 import {
   type LanguagePreference,
@@ -631,6 +631,7 @@ export class AgyOmpApp {
   private gitAbortController: AbortController | null = null;
   private readonly forkLinks = new ForkLinks();
   private workspaceFiles: FileEntry[] = [];
+  private completionDir?: { prefix: string; entries: FileEntry[] };
 
   // Transcript & turn state (flat items directly inside `main`)
   private items: TranscriptItem[] = [];
@@ -934,7 +935,8 @@ export class AgyOmpApp {
     // 2. Scan workspace files & local/OMP skills in background
     scanWorkspaceFiles(this.opts.cwd)
       .then((files) => {
-        this.workspaceFiles = files;
+        this.workspaceFiles = files.filter((file) => file.dir);
+        this.scheduleRender();
       })
       .catch(() => {});
 
@@ -5898,6 +5900,7 @@ export class AgyOmpApp {
 
     const trigger = this.editor.getCompletionTrigger();
     if (!trigger) {
+      this.completionDir = undefined;
       this.lastCompletionKind = null;
       this.completionScope = "all";
       return null;
@@ -6002,6 +6005,14 @@ export class AgyOmpApp {
             ]
           : undefined;
 
+      if (items.length === 0 && trigger.query && !trigger.query.includes(":") && scope === "all") {
+        return this.getFileCompletion({
+          ...trigger,
+          kind: "file",
+          queryStart: trigger.triggerStart,
+          query: `/${trigger.query}`,
+        });
+      }
       if (items.length === 0 && !scopes) return null;
 
       const statusText = isSkillFilter
@@ -6068,60 +6079,65 @@ export class AgyOmpApp {
       };
     }
 
-    const showFullPath = trigger.query.includes("/");
-    const allFileItems: PickerItemData[] = this.workspaceFiles.map((f) => {
-      const scopeId = classifyFileScope(f.name);
-      return {
-        id: `file:${f.path}`,
-        label: showFullPath ? f.path : f.name,
-        detail: f.dir || undefined,
-        icon: getFileIconName(f.path),
-        scopeId,
-        insertText: `@${f.path} `,
-        value: scopeId === "images" ? this.t("overlay.complete.imageValue") : undefined,
-        mono: true,
-      };
-    });
+    return this.getFileCompletion(trigger);
+  }
 
-    const countFileScope = (s: string) =>
-      allFileItems.filter((it) => it.scopeId === s).length;
-    const fileScopes: PickerScope[] = [
-      { id: "all", label: this.t("overlay.complete.fileScopeAll"), icon: "files", count: allFileItems.length },
-      ...(countFileScope("code") > 0 || this.completionScope === "code"
-        ? [{ id: "code", label: this.t("overlay.complete.fileScopeCode"), icon: "file-code", count: countFileScope("code") }]
-        : []),
-      ...(countFileScope("docs") > 0 || this.completionScope === "docs"
-        ? [{ id: "docs", label: this.t("overlay.complete.fileScopeDocs"), icon: "doc", count: countFileScope("docs") }]
-        : []),
-      ...(countFileScope("images") > 0 || this.completionScope === "images"
-        ? [{ id: "images", label: this.t("overlay.complete.fileScopeImages"), icon: "file-image", count: countFileScope("images") }]
-        : []),
-    ];
+  private getFileCompletion(trigger: CompletionPopupState["trigger"]): CompletionPopupState | null {
+    const mention = trigger.queryStart !== trigger.triggerStart;
+    const prefix = trigger.query.slice(0, trigger.query.lastIndexOf("/") + 1);
+    const query = trigger.query.slice(prefix.length).replaceAll("\\ ", " ");
+    if (this.completionDir?.prefix !== prefix) {
+      const request: { prefix: string; entries: FileEntry[] } = { prefix, entries: [] };
+      this.completionDir = request;
+      void listDirectory(this.opts.cwd, prefix).then((entries) => {
+        if (this.completionDir !== request) return;
+        request.entries = entries;
+        this.scheduleRender();
+      });
+    }
+
+    const entries = this.completionDir.entries;
+    if (!mention) {
+      const lower = query.toLowerCase();
+      const items: PickerItemData[] = [];
+      for (const file of entries) {
+        if (!file.name.toLowerCase().startsWith(lower)) continue;
+        items.push(fileCompletionItem(file, false, query ? [[0, query.length]] : []));
+      }
+      if (!items.length) return null;
+      return { trigger, items, preFiltered: true, selectedId: this.completionSelectedId ?? items[0]!.id };
+    }
 
     const activeFileScope = this.completionScope;
-    const scopedFiles =
-      activeFileScope === "all"
-        ? allFileItems
-        : allFileItems.filter((it) => it.scopeId === activeFileScope);
+    const counts = { folders: 0, code: 0, docs: 0, images: 0 };
+    const scopedFiles: FileEntry[] = [];
+    const collect = (entries: FileEntry[]) => {
+      for (const file of entries) {
+        const scope = file.directory ? "folders" : classifyFileScope(file.name);
+        counts[scope]++;
+        if (activeFileScope === "all" || activeFileScope === scope) scopedFiles.push(file);
+      }
+    };
+    collect(entries);
+    if (!prefix && query) collect(this.workspaceFiles);
 
-    const matched = fuzzyMatch(
-      scopedFiles,
-      trigger.query,
-      (i) => i.insertText?.slice(1).trimEnd() ?? i.label,
-      40,
-    );
-    if (matched.length === 0 && fileScopes.length <= 1) return null;
-    const items = matched.map((m) => ({
-      ...m.item,
-      hits: showFullPath ? m.hits : [],
-    }));
+    const matched = fuzzyMatch(scopedFiles, query, (file) => file.name, 40);
+    if (!matched.length && activeFileScope === "all") return null;
+    const directoryLabel = this.t("overlay.complete.directoryValue");
+    const items = matched.map(({ item, hits }) => fileCompletionItem(item, true, hits, directoryLabel));
+    const fileScopes: PickerScope[] = [
+      { id: "all", label: this.t("overlay.complete.fileScopeAll"), icon: "file", count: counts.folders + counts.code + counts.docs + counts.images },
+      { id: "folders", label: this.t("overlay.complete.fileScopeFolders"), icon: "folder", count: counts.folders },
+      { id: "code", label: this.t("overlay.complete.fileScopeCode"), icon: "file-code", count: counts.code },
+      { id: "docs", label: this.t("overlay.complete.fileScopeDocs"), icon: "doc", count: counts.docs },
+      { id: "images", label: this.t("overlay.complete.fileScopeImages"), icon: "file-image", count: counts.images },
+    ].filter((scope) => scope.count || scope.id === "all" || scope.id === activeFileScope);
     return {
       trigger,
       items,
       preFiltered: true,
       noun: this.t("overlay.complete.nounFiles"),
       selectedId: this.completionSelectedId ?? items[0]?.id ?? null,
-      statusText: this.t("overlay.complete.statusFiles", { count: items.length }),
       ...(fileScopes.length > 1 ? { scopes: fileScopes, scope: activeFileScope } : {}),
     };
   }
@@ -6587,14 +6603,13 @@ export class AgyOmpApp {
           0,
           list.findIndex((it) => it.id === comp.selectedId),
         );
-        let nextIdx: number;
-        if (key.name === "pageup" || key.name === "pagedown") {
-          const step = key.name === "pagedown" ? 5 : -5;
-          nextIdx = Math.max(0, Math.min(list.length - 1, idx + step));
-        } else {
-          const delta = key.name === "down" || (key.ctrl && key.name === "n") ? 1 : -1;
-          nextIdx = (idx + delta + list.length) % list.length;
-        }
+        const up = comp.trigger.kind === "file" && comp.trigger.queryStart > comp.trigger.triggerStart
+          && this.settings.autocompleteStyle !== "list";
+        const down = key.name === "down" || key.name === "pagedown" || (key.ctrl && key.name === "n");
+        const delta = down === up ? -1 : 1;
+        const nextIdx = key.name === "pageup" || key.name === "pagedown"
+          ? Math.max(0, Math.min(list.length - 1, idx + delta * 5))
+          : (idx + delta + list.length) % list.length;
         const next = list[nextIdx];
         if (next) {
           this.completionSelectedId = next.id;
@@ -7447,7 +7462,9 @@ export class AgyOmpApp {
       const itemId = rawItem.startsWith(COMPLETE_ITEM_PREFIX)
         ? rawItem.slice(COMPLETE_ITEM_PREFIX.length)
         : rawItem;
-      if (ev.ev === "select" && itemId) {
+      if (comp.trigger.kind === "file" && (ev.ev === "select" || ev.ev === "activate") && itemId) {
+        if (comp.items.some((item) => item.id === itemId)) this.acceptCompletion(comp, itemId);
+      } else if (ev.ev === "select" && itemId) {
         this.completionSelectedId = itemId;
         this.scheduleRender();
       } else if (ev.ev === "activate" && itemId) {
@@ -9894,6 +9911,22 @@ function buildModelMark(nameOrId: string): { text: string; icon?: string } | und
     return { text: "Anthropic", icon: "provider:anthropic" };
   }
   return undefined;
+}
+
+function fileCompletionItem(
+  file: FileEntry, mention: boolean, hits: Array<[number, number]>, directoryLabel?: string,
+): PickerItemData {
+  return {
+    id: `file:${file.path}`,
+    label: file.name,
+    detail: file.dir || undefined,
+    icon: file.directory ? "folder" : "file",
+    insertText: (mention ? "@" : "") + file.path.replaceAll(" ", "\\ ") + (file.directory ? "" : " "),
+    keepOpen: file.directory,
+    value: file.directory ? directoryLabel : undefined,
+    mono: true,
+    hits,
+  };
 }
 
 function classifyFileScope(fileName: string): "code" | "docs" | "images" {

@@ -196,7 +196,8 @@ When the main turn ends, choose **Follow up** on a linked, idle child. Check the
 | `/config` → Display & Chat → Startup scene | Choose Particle Tide (default), Orbital Dawn, Warp Gate, or Neon Terrain for the next launch. Press `Enter`, Space, or `Esc` to skip |
 | `/update` | Check for updates (`/update` or `/update check`) or install the latest release + Tern plugin (`/update apply`) |
 | `/help` or `?` (empty prompt) | Show commands, skills & shortcuts modal (`Esc` twice clears draft; `Alt+Up` / `Shift+Up` or clicking a queued item edits it before dispatch) |
-| `/`, `--`, or `@` in composer | Caret-anchored inline autocomplete (`Tab` accepts ghost completion without sending, `/skill:` opens skills inline) |
+| `/`, `--`, or `@` in composer | Caret-anchored autocomplete for commands, flags, and workspace files (`/skill:` opens skills inline) |
+| `src/`, `./`, `../`, `/tmp/`, `~/` (also after `@`) | Plain paths open a compact list at the caret. `@` opens the upward file picker by default. Use ↑↓ and `Tab` to browse directories or insert a file without sending. `Esc` closes the popup. |
 | `Ctrl+V` / `Alt+V` (or drag-drop) | Paste clipboard images, copied/dropped image files (PNG/JPEG/GIF/WebP/BMP), or auto-collapse large pastes (`Ctrl+Shift+V` pastes raw text) |
 | `Enter` / `Alt+Enter` / `Ctrl+Enter` / `Ctrl+Q` / `Esc` | Send prompt (`Queue` or `Steer` while busy per `queuedMessages` in `/config`) / Alternate submit (`Steer ↔ Queue`) / Always queue (`Ctrl+Q`) / Close overlay, cancel turn (returning queued prompts to editor), or deny permission |
 

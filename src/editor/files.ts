@@ -1,111 +1,13 @@
-import { readdir } from "node:fs/promises";
-import { basename, join, relative } from "node:path";
+import { readdir, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, posix, relative, resolve } from "node:path";
 
-const EXACT_FILE_ICONS: Record<string, string> = {
-  dockerfile: "mi-docker",
-  "docker-compose.yml": "mi-docker",
-  "docker-compose.yaml": "mi-docker",
-  "compose.yml": "mi-docker",
-  "compose.yaml": "mi-docker",
-  "package.json": "mi-npm",
-  "package-lock.json": "mi-npm",
-  "bun.lock": "mi-bun",
-  "bun.lockb": "mi-bun",
-  "bunfig.toml": "mi-bun",
-  ".gitignore": "mi-git",
-  ".gitattributes": "mi-git",
-  ".gitmodules": "mi-git",
+const METADATA: Record<string, true> = {
+  ".git": true, ".ds_store": true, ".appledouble": true, ".lsoverride": true,
+  ".localized": true, ".spotlight-v100": true, ".trashes": true, ".fseventsd": true,
+  ".temporaryitems": true, ".documentrevisions-v100": true, "icon\r": true,
+  "thumbs.db": true, "ehthumbs.db": true, "desktop.ini": true, "$recycle.bin": true,
 };
-
-const EXT_FILE_ICONS: Record<string, string> = {
-  ts: "mi-typescript",
-  mts: "mi-typescript",
-  cts: "mi-typescript",
-  tsx: "mi-react",
-  jsx: "mi-react",
-  js: "mi-javascript",
-  mjs: "mi-javascript",
-  cjs: "mi-javascript",
-  json: "mi-json",
-  jsonc: "mi-json",
-  md: "mi-markdown",
-  mdx: "mi-markdown",
-  py: "mi-python",
-  pyi: "mi-python",
-  rs: "mi-rust",
-  go: "mi-go",
-  css: "mi-css",
-  scss: "mi-css",
-  html: "mi-html",
-  htm: "mi-html",
-  yml: "mi-yaml",
-  yaml: "mi-yaml",
-  toml: "mi-toml",
-  sh: "mi-console",
-  bash: "mi-console",
-  zsh: "mi-console",
-  cmd: "mi-console",
-  bat: "mi-console",
-  ps1: "mi-powershell",
-  psm1: "mi-powershell",
-  lua: "mi-lua",
-  luau: "mi-lua",
-  sql: "mi-database",
-  sqlite: "mi-database",
-  db: "mi-database",
-  svg: "mi-svg",
-  png: "mi-image",
-  jpg: "mi-image",
-  jpeg: "mi-image",
-  gif: "mi-image",
-  webp: "mi-image",
-  bmp: "mi-image",
-  ico: "mi-image",
-};
-
-const CODE_EXTS = new Set([
-  "c",
-  "cc",
-  "cpp",
-  "h",
-  "hpp",
-  "java",
-  "kt",
-  "kts",
-  "rb",
-  "php",
-  "swift",
-  "cs",
-  "fs",
-  "ex",
-  "exs",
-  "zig",
-  "svelte",
-  "vue",
-  "astro",
-  "xml",
-  "ini",
-  "conf",
-]);
-
-/**
- * Maps a workspace file path to a verified Tern Material Icon Theme ID (`mi-*`)
- * or built-in Tern file icon (`file-image`, `file-code`, `file-pdf`, `file`).
- */
-export function getFileIconName(filePath: string): string {
-  const name = basename(filePath).toLowerCase();
-  if (EXACT_FILE_ICONS[name]) {
-    return EXACT_FILE_ICONS[name]!;
-  }
-  const dot = name.lastIndexOf(".");
-  if (dot !== -1 && dot < name.length - 1) {
-    const ext = name.slice(dot + 1);
-    if (EXT_FILE_ICONS[ext]) return EXT_FILE_ICONS[ext]!;
-    if (ext === "pdf") return "file-pdf";
-    if (CODE_EXTS.has(ext)) return "file-code";
-  }
-  return "file";
-}
 
 const IGNORED_DIRS = new Set([
   ".git",
@@ -126,6 +28,29 @@ export interface FileEntry {
   path: string;
   name: string;
   dir: string;
+  directory?: boolean;
+}
+
+/** List one level only, including locations outside the workspace index. */
+export async function listDirectory(cwd: string, prefix: string): Promise<FileEntry[]> {
+  const dir = prefix.replaceAll("\\ ", " ");
+  const base = dir.startsWith("~/") ? homedir() : cwd;
+  const path = resolve(base, dir.startsWith("~/") ? dir.slice(2) : dir);
+  const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
+  const files: FileEntry[] = [];
+  const parent = posix.dirname(dir + ".");
+  for (const entry of entries) {
+    if (entry.name.startsWith("._") || METADATA[entry.name.toLowerCase()] === true) continue;
+    const directory = entry.isSymbolicLink()
+      ? await stat(join(path, entry.name)).then((target) => target.isDirectory(), () => null)
+      : entry.isDirectory();
+    if (directory === null) continue;
+    const name = entry.name + (directory ? "/" : "");
+    files.push({ name, path: dir + name, dir: parent === "." ? "" : parent, directory });
+  }
+  return files.sort((a, b) =>
+    Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name),
+  );
 }
 
 /**
@@ -149,8 +74,7 @@ export async function scanWorkspaceFiles(
     }
     for (const ent of entries) {
       if (results.length >= maxFiles) break;
-      if (ent.name.startsWith(".") && IGNORED_DIRS.has(ent.name)) continue;
-      if (IGNORED_DIRS.has(ent.name)) continue;
+      if (ent.name.startsWith("._") || METADATA[ent.name.toLowerCase()] === true || IGNORED_DIRS.has(ent.name)) continue;
 
       const full = join(dir, ent.name);
       if (ent.isDirectory()) {

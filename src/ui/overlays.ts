@@ -372,6 +372,9 @@ export function computeGhostText(comp: CompletionPopupState | null): string | un
   const query = comp.trigger.query;
   if (!query) return undefined;
 
+  // Native mentions show their suffix in the picker bar, not in the draft.
+  if (comp.trigger.kind === "file") return undefined;
+
   if (chosen.keepOpen && chosen.insertText) {
     const raw =
       comp.trigger.kind === "slash" ? chosen.insertText.replace(/^\//, "") : chosen.insertText;
@@ -379,13 +382,6 @@ export function computeGhostText(comp: CompletionPopupState | null): string | un
       return raw.slice(query.length);
     }
     return undefined;
-  }
-
-  if (comp.trigger.kind === "file" && chosen.insertText?.startsWith("@")) {
-    const fullRel = chosen.insertText.slice(1).trimEnd();
-    if (fullRel.toLowerCase().startsWith(query.toLowerCase())) {
-      return `${fullRel.slice(query.length)} `;
-    }
   }
 
   const candidate =
@@ -699,6 +695,8 @@ function buildCompletionOverlay(
       }));
 
   const isSlash = comp.trigger.kind === "slash";
+  const file = comp.trigger.kind === "file";
+  const mention = file && comp.trigger.queryStart > comp.trigger.triggerStart;
   const defaultIcon =
     comp.trigger.kind === "file"
       ? "file"
@@ -713,10 +711,10 @@ function buildCompletionOverlay(
         ? t(locale, "overlay.complete.emptyFlags")
         : t(locale, "overlay.complete.emptyCommands");
 
-  if (style === "bar") {
+  if (style === "bar" && (!file || mention)) {
     const hitsById: Record<string, Array<[number, number]>> = {};
     const items = matched.map((m) => {
-      if (m.hits.length > 0) {
+      if (!mention && m.hits.length > 0) {
         hitsById[m.item.id] = m.hits;
       }
       const isRecommendedFlag = comp.trigger.kind === "flag" && m.item.value === "recommended";
@@ -731,7 +729,9 @@ function buildCompletionOverlay(
         ...(m.item.tone ? { tone: m.item.tone } : {}),
         ...(comp.trigger.kind !== "slash" || m.item.mono ? { mono: true } : {}),
         ...(badges && badges.length > 0 ? { badges } : {}),
-        ...(!isRecommendedFlag && m.item.value ? { facts: { value: m.item.value } } : {}),
+        ...(!isRecommendedFlag && m.item.value
+          ? { facts: mention ? { right: m.item.value } : { value: m.item.value } }
+          : {}),
       };
     });
 
@@ -761,6 +761,31 @@ function buildCompletionOverlay(
       comp.selectedId && selectableIds.includes(comp.selectedId)
         ? comp.selectedId
         : selectableIds[0];
+
+    if (mention) {
+      const selectedItem = comp.items.find((item) => item.id === selected);
+      const insert = selectedItem?.insertText?.slice(1).trimEnd();
+      const query = comp.trigger.query;
+      const completion = insert?.toLowerCase().startsWith(query.toLowerCase())
+        ? insert.slice(query.length) : undefined;
+      return {
+        id: "layer.complete",
+        k: "picker",
+        p: {
+          key: "complete", role: "omp.mention-picker", modal: false, size: "md", density: "snug",
+          layout: "rows", search: "bar", flow: "up", preview: "none",
+          anchor: { caret: DRAFT_EDITOR_ID },
+          query, ...(completion ? { completion } : {}),
+          placeholder: comp.scopes?.find((scope) => scope.id === comp.scope)?.label ?? t(locale, "overlay.complete.fileScopeAll"),
+          scopes: comp.scopes, scope: comp.scope,
+          columns: [
+            { id: "meta", format: "dim", priority: 1, min: 4 },
+            { id: "right", format: "text", priority: 2, min: 6 },
+          ],
+          items, order, selected: selected ?? null, empty: emptyText,
+        },
+      };
+    }
 
     const noun =
       comp.noun ??
@@ -832,7 +857,7 @@ function buildCompletionOverlay(
         key: idx,
         icon,
         ...(m.item.tone ? { tone: m.item.tone } : {}),
-        ...(detailText ? { detail: [{ t: detailText }] } : {}),
+        ...(detailText ? { detail: [{ t: detailText, ...(file ? { s: "muted" } : {}) }] } : {}),
         ...(m.item.value ? { value: [{ t: m.item.value, s: "muted" }] } : {}),
         ...(m.item.hint && m.item.hint.length > 0 ? { hint: m.item.hint } : {}),
       },
@@ -857,7 +882,7 @@ function buildCompletionOverlay(
       p: {
         key: "list",
         max: { lines: 10 },
-        ...(!hasExplicitHits && listFilter ? { filter: listFilter } : {}),
+        ...(!comp.preFiltered && !hasExplicitHits && listFilter ? { filter: listFilter } : {}),
         empty: emptyText,
         ...(selectedId ? { selected: selectedId } : {}),
       },

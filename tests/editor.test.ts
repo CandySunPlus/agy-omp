@@ -85,11 +85,26 @@ describe("EditorState", () => {
       { from: 0, to: 8, s: "accent" },
       { from: 9, to: 14, s: "accent" },
     ]);
+  });
 
-    // Normal paths with slashes must NOT trigger inline slash completion
-    ed.clear();
-    ed.insert("check src/app");
-    expect(ed.getCompletionTrigger()).toBeNull();
+  test("paths use file completion without turning into mentions or commands", () => {
+    const ed = new EditorState();
+    for (const query of ["src/app", "./src/", "../", "/tmp/a", "~/", "My\\ Files/"]) {
+      for (const prefix of ["", "查看 ", "查看 @"]) {
+        ed.setText(prefix + query, prefix.length + query.length);
+        expect(ed.getCompletionTrigger()).toEqual({
+          kind: "file",
+          triggerStart: prefix.replace(/@$/, "").length,
+          queryStart: prefix.length,
+          queryEnd: ed.cursor,
+          query,
+        });
+      }
+    }
+    for (const text of ["a@b.com", "https://example.com/path", "plain text"]) {
+      ed.setText(text, text.length);
+      expect(ed.getCompletionTrigger()).toBeNull();
+    }
   });
 
   test("supports redo, kill-line, and yank ring", () => {

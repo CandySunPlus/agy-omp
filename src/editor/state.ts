@@ -1,6 +1,6 @@
 export interface CompletionTrigger {
   kind: "slash" | "file" | "flag";
-  /** UTF-16 offset where `/`, `@`, or `-` begins */
+  /** UTF-16 offset of the token to replace, including any prefix */
   triggerStart: number;
   /** UTF-16 offset where the filter query begins */
   queryStart: number;
@@ -214,13 +214,13 @@ export class EditorState {
 
   /**
    * Detect active `/` slash command (leading or inline), `--flag` option after a slash
-   * command, or `@file` mention at the current caret.
+   * command, a path, or an `@file` mention at the current caret.
    */
   getCompletionTrigger(): CompletionTrigger | null {
     const before = this.text.slice(0, this.cursor);
 
     // 1. Slash command at the very start of the composer (no spaces yet)
-    if (before.startsWith("/") && !/\s/.test(before)) {
+    if (/^\/[A-Za-z0-9_:-]*$/.test(before)) {
       return {
         kind: "slash",
         triggerStart: 0,
@@ -263,21 +263,21 @@ export class EditorState {
       };
     }
 
-    // 4. `@file` mention preceded by start-of-string or whitespace
-    const atMatch = /(^|\s)@([^\s@]*)$/.exec(before);
-    if (atMatch) {
-      const leadingWs = atMatch[1]!.length;
-      const triggerStart = before.length - atMatch[0].length + leadingWs;
-      return {
-        kind: "file",
-        triggerStart,
-        queryStart: triggerStart + 1,
-        queryEnd: this.cursor,
-        query: atMatch[2]!,
-      };
+    // A directory completion may have inserted escaped spaces in the token.
+    const token = /(?:^|\s)((?:\\ |[^\s\\])*)$/.exec(before)?.[1];
+    if (!token) return null;
+    const mention = token.startsWith("@");
+    const query = mention ? token.slice(1) : token;
+    if (!mention && (!query.includes("/") || query.includes("://") || query.startsWith("//"))) {
+      return null;
     }
-
-    return null;
+    return {
+      kind: "file",
+      triggerStart: this.cursor - token.length,
+      queryStart: this.cursor - query.length,
+      queryEnd: this.cursor,
+      query,
+    };
   }
 
   /**
@@ -298,7 +298,7 @@ export class EditorState {
     const decors: EditorDecor[] = [];
 
     // Leading & inline slash commands / skills
-    const slashRegex = /(^|\s)(\/[A-Za-z0-9_:-]+)/g;
+    const slashRegex = /(^|\s)(\/[A-Za-z0-9_:-]+)(?=\s|$)/g;
     let m: RegExpExecArray | null;
     while ((m = slashRegex.exec(this.text)) !== null) {
       const from = m.index + m[1]!.length;
@@ -317,7 +317,7 @@ export class EditorState {
     }
 
     // @path tokens
-    const atRegex = /(^|\s)(@[^\s@]+)/g;
+    const atRegex = /(^|\s)(@(?:\\ |[^\s\\])+)/g;
     while ((m = atRegex.exec(this.text)) !== null) {
       const from = m.index + m[1]!.length;
       const to = from + m[2]!.length;
