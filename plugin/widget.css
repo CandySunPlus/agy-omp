@@ -1,16 +1,7 @@
+/* Match Tern's native usage:* widget bar layout without :not()/[data-style] selectors
+   so styles stay applied reliably after menu close / widget refresh. */
 #widgetbar .wg[data-widget='agy-omp/usage'] {
 	--wg-fill: var(--t2);
-}
-
-#widgetbar .wg[data-widget='agy-omp/usage'] .wg-v {
-	color: var(--t2);
-	white-space: pre;
-	line-height: 14px;
-	font-variant-numeric: tabular-nums;
-}
-
-/* Match Tern's native usage:* widget bar layout when style is bar (or default unset). */
-#widgetbar .wg[data-widget='agy-omp/usage']:not([data-style='ring']):not([data-style='graph']):not([data-style='text']) {
 	position: relative;
 	display: inline-flex;
 	align-items: baseline;
@@ -20,11 +11,18 @@
 	box-sizing: border-box;
 }
 
-#widgetbar .wg[data-widget='agy-omp/usage']:not([data-style='ring']):not([data-style='graph']):not([data-style='text']) .wg-ico {
+#widgetbar .wg[data-widget='agy-omp/usage'] .wg-ico {
 	display: none;
 }
 
-#widgetbar .wg[data-widget='agy-omp/usage']:not([data-style='ring']):not([data-style='graph']):not([data-style='text']) .wg-bar {
+#widgetbar .wg[data-widget='agy-omp/usage'] .wg-v {
+	color: var(--t2);
+	white-space: pre;
+	line-height: 14px;
+	font-variant-numeric: tabular-nums;
+}
+
+#widgetbar .wg[data-widget='agy-omp/usage'] .wg-bar {
 	position: absolute;
 	left: 0;
 	right: 0;
@@ -36,6 +34,6 @@
 	background: var(--l2);
 }
 
-#widgetbar .wg[data-widget='agy-omp/usage']:not([data-style='ring']):not([data-style='graph']):not([data-style='text']) .wg-fill {
+#widgetbar .wg[data-widget='agy-omp/usage'] .wg-fill {
 	background: var(--wg-fill);
 }
