@@ -15,7 +15,7 @@ or a custom domain. Only the static files and an empty `.nojekyll` belong there.
 
 ```bash
 git remote get-url origin
-git fetch origin dev gh-pages
+git fetch origin dev:refs/remotes/origin/dev gh-pages:refs/remotes/origin/gh-pages
 source_commit=$(git rev-parse 'origin/dev^{commit}')
 git ls-tree -r "$source_commit:site"
 git ls-tree -r origin/gh-pages
