@@ -42,6 +42,7 @@ export interface UsageCliBucket {
   usedPct: number;
   resetTime: string | null;
   resetsIn: string;
+  resetsInCompact: string;
 }
 
 export interface UsageCliGroup {
@@ -73,6 +74,32 @@ export interface BuildUsageReportInput {
   activeModel?: string;
   nowMs?: number;
   locale?: Locale;
+}
+
+export function formatCompactResetCountdown(
+  resetTime: string | null,
+  nowMs = Date.now(),
+): string {
+  if (!resetTime) return "";
+  const targetMs = Date.parse(resetTime);
+  if (!Number.isFinite(targetMs)) return "";
+  const diffMs = targetMs - nowMs;
+  if (diffMs <= 0) return "";
+
+  const totalMins = Math.floor(diffMs / 60_000);
+  if (totalMins < 1) return "<1m";
+
+  const totalHours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (totalHours >= 24) {
+    const days = Math.floor(totalHours / 24);
+    const hours = totalHours % 24;
+    return hours > 0 ? `${days}d${hours}h` : `${days}d`;
+  }
+  if (totalHours >= 1) {
+    return mins > 0 ? `${totalHours}h${mins}m` : `${totalHours}h`;
+  }
+  return `${totalMins}m`;
 }
 
 export function formatCompactTokens(value: number): string {
@@ -143,6 +170,7 @@ export function buildUsageReport(input: BuildUsageReportInput): UsageCliReport {
           usedPct: b.usedPct,
           resetTime: b.resetTime,
           resetsIn: formatResetCountdown(b.resetTime, nowMs, locale),
+          resetsInCompact: formatCompactResetCountdown(b.resetTime, nowMs),
         })),
       }))
     : [];

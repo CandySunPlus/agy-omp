@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import type { AgyQuotaSnapshot } from "../src/acp/agy-usage.ts";
 import {
   buildUsageReport,
+  formatCompactResetCountdown,
   formatCompactTokens,
   formatUsageCliText,
   parseUsageCliArgs,
@@ -122,6 +123,8 @@ describe("buildUsageReport", () => {
     expect(report.series).toEqual([0, 0, 0, 0, 1, 0, 0.5]);
     expect(report.groups[0]?.active).toBe(true);
     expect(report.groups[0]?.buckets[0]?.resetsIn).toBe("2h 30m");
+    expect(report.groups[0]?.buckets[0]?.resetsInCompact).toBe("2h30m");
+    expect(report.groups[0]?.buckets[1]?.resetsInCompact).toBe("2d");
     expect(report.groups[1]?.active).toBe(false);
   });
 
@@ -192,7 +195,14 @@ describe("buildUsageReport", () => {
     expect(text).toContain("今日：3 轮");
   });
 
-  test("formats compact tokens and parses CLI flags", () => {
+  test("formats compact countdowns, tokens, and parses CLI flags", () => {
+    expect(formatCompactResetCountdown("2026-12-27T20:00:00Z", NOW_MS)).toBe("3d8h");
+    expect(formatCompactResetCountdown("2026-12-24T14:30:00Z", NOW_MS)).toBe("2h30m");
+    expect(formatCompactResetCountdown("2026-12-24T12:45:00Z", NOW_MS)).toBe("45m");
+    expect(formatCompactResetCountdown("2026-12-24T12:00:30Z", NOW_MS)).toBe("<1m");
+    expect(formatCompactResetCountdown("2026-12-24T11:59:00Z", NOW_MS)).toBe("");
+    expect(formatCompactResetCountdown(null, NOW_MS)).toBe("");
+
     expect(formatCompactTokens(950)).toBe("950");
     expect(formatCompactTokens(1500)).toBe("1.5k");
     expect(formatCompactTokens(2_000_000)).toBe("2M");
@@ -305,10 +315,16 @@ describe("Tern usage widget plugin files", () => {
 
     expect(toml).toContain('styles = ["widget.css"]');
     expect(host).toContain('tern.chrome.widget("usage"');
-    expect(host).toContain('styles = { "ring", "bar", "graph", "text" }');
+    expect(host).toContain('tern.chrome.widget("usage-5h"');
+    expect(host).toContain('tern.chrome.widget("usage-weekly"');
+    expect(host).toContain('styles = { "bar", "ring", "graph", "text" }');
     expect(host).toContain('tern.on("widget_action"');
     expect(host).toContain("tern.chrome.refresh()");
     expect(host).toContain('"agy-omp", "usage", "--json"');
     expect(css).toContain("[data-widget='agy-omp/usage']");
+    expect(css).toContain("[data-widget='agy-omp/usage-5h']");
+    expect(css).toContain("[data-widget='agy-omp/usage-weekly']");
+    expect(css).toContain("color: var(--fg)");
+    expect(css).toContain("flex-direction: column-reverse");
   });
 });

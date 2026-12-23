@@ -442,35 +442,149 @@ local function build_card_rows(zh: boolean): { { [string]: any } }
 	return rows
 end
 
+local function active_group_buckets(snap: { [string]: any }): { { [string]: any } }
+	local groups = snap.groups
+	if type(groups) ~= "table" then
+		return {}
+	end
+	local fallback: { { [string]: any } }? = nil
+	for _, group in groups do
+		if type(group) == "table" and type(group.buckets) == "table" and #group.buckets > 0 then
+			if group.active == true then
+				return group.buckets
+			end
+			if fallback == nil then
+				fallback = group.buckets
+			end
+		end
+	end
+	return fallback or {}
+end
+
+local function find_bucket_by_window(snap: { [string]: any }, target_window: string): { [string]: any }?
+	for _, bucket in active_group_buckets(snap) do
+		if type(bucket) == "table" and bucket.window == target_window then
+			return bucket
+		end
+	end
+	return nil
+end
+
+local function bucket_short_window(bucket: { [string]: any }): string
+	if bucket.window == "5h" then
+		return "5h"
+	elseif bucket.window == "weekly" then
+		return "7d"
+	elseif type(bucket.window) == "string" and bucket.window ~= "" then
+		return bucket.window
+	elseif type(bucket.name) == "string" then
+		return bucket.name
+	end
+	return ""
+end
+
+local function format_bucket_inline(bucket: { [string]: any }): string?
+	local rem = bucket.remainingPct
+	if type(rem) ~= "number" or rem ~= rem then
+		return nil
+	end
+	local win = bucket_short_window(bucket)
+	local pct = tostring(math.floor(rem + 0.5)) .. "%"
+	local text = if win ~= "" then (win .. "  " .. pct) else pct
+	local reset = bucket.resetsInCompact
+	if type(reset) == "string" and reset ~= "" then
+		text = text .. "  " .. reset
+	end
+	return text
+end
+
+local function format_combined_inline(snap: { [string]: any }): string
+	local b5h = find_bucket_by_window(snap, "5h")
+	local bwk = find_bucket_by_window(snap, "weekly")
+	local parts: { string } = {}
+	if b5h ~= nil then
+		local s = format_bucket_inline(b5h)
+		if s ~= nil then
+			table.insert(parts, s)
+		end
+	end
+	if bwk ~= nil then
+		local s = format_bucket_inline(bwk)
+		if s ~= nil then
+			table.insert(parts, s)
+		end
+	end
+	if #parts == 0 then
+		for _, bucket in active_group_buckets(snap) do
+			if type(bucket) == "table" then
+				local s = format_bucket_inline(bucket)
+				if s ~= nil then
+					table.insert(parts, s)
+					if #parts >= 2 then
+						break
+					end
+				end
+			end
+		end
+	end
+	if #parts > 0 then
+		return table.concat(parts, "  |  ")
+	end
+	if type(snap.summaryText) == "string" and snap.summaryText ~= "" then
+		return snap.summaryText
+	end
+	return "—"
+end
+
 local function render_usage_widget(): { [string]: any }
 	local zh = is_zh_ui()
 	local snap = usage_snapshot
 	if snap == nil then
 		return {
 			text = "—",
-			tone = if usage_error ~= nil then "error" else "muted",
 			card = build_card_rows(zh),
 		}
 	end
 
-	local summary = if type(snap.summaryText) == "string" and snap.summaryText ~= "" then snap.summaryText else "—"
-	local value = clamp01(snap.primaryRemainingFraction)
-	local raw_tone = snap.tone
-	local tone = if raw_tone == "accent" or raw_tone == "warn" or raw_tone == "error" or raw_tone == "muted" or raw_tone == "ok"
-		then raw_tone
-		else "muted"
-
 	local view: { [string]: any } = {
-		text = summary,
-		tone = tone,
+		text = format_combined_inline(snap),
 		card = build_card_rows(zh),
 	}
+	local value = clamp01(snap.primaryRemainingFraction)
 	if value ~= nil then
 		view.value = value
 	end
 	local series = extract_series(snap.series)
 	if #series > 0 then
 		view.series = series
+	end
+	return view
+end
+
+local function render_window_widget(target_window: string): { [string]: any }?
+	local zh = is_zh_ui()
+	local snap = usage_snapshot
+	if snap == nil then
+		return {
+			text = "—",
+			card = build_card_rows(zh),
+		}
+	end
+	local bucket = find_bucket_by_window(snap, target_window)
+	if bucket == nil then
+		return nil
+	end
+	local text = format_bucket_inline(bucket)
+	if text == nil then
+		return nil
+	end
+	local view: { [string]: any } = {
+		text = text,
+		card = build_card_rows(zh),
+	}
+	local value = clamp01(bucket.remainingFraction)
+	if value ~= nil then
+		view.value = value
 	end
 	return view
 end
@@ -558,14 +672,34 @@ end
 
 tern.chrome.widget("usage", {
 	name = "Antigravity Usage",
-	description = "Antigravity quota and local usage summary",
+	description = "Antigravity 5h and 7d quota with local usage card",
 	icon = "sparkle",
-	styles = { "ring", "bar", "graph", "text" },
+	styles = { "bar", "ring", "graph", "text" },
 	render = render_usage_widget,
 })
 
+tern.chrome.widget("usage-5h", {
+	name = "Antigravity Usage (5h)",
+	description = "Antigravity 5-hour quota bar matching native style",
+	icon = "sparkle",
+	styles = { "bar", "ring", "text" },
+	render = function()
+		return render_window_widget("5h")
+	end,
+})
+
+tern.chrome.widget("usage-weekly", {
+	name = "Antigravity Usage (7d)",
+	description = "Antigravity weekly quota bar matching native style",
+	icon = "sparkle",
+	styles = { "bar", "ring", "text" },
+	render = function()
+		return render_window_widget("weekly")
+	end,
+})
+
 tern.on("widget_action", function(ev: any, _cx: any): boolean
-	if type(ev) == "table" and ev.widget == "usage" and ev.act == "refresh" then
+	if type(ev) == "table" and ev.act == "refresh" and (ev.widget == "usage" or ev.widget == "usage-5h" or ev.widget == "usage-weekly") then
 		poll_usage(true)
 		return true
 	end
