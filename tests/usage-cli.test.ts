@@ -231,21 +231,56 @@ describe("agy-omp usage CLI end-to-end", () => {
     const nowMs = Date.now();
     expect(history.record(nowMs, "Gemini 4 Neon", { totalTokens: 2500, inputTokens: 1800, outputTokens: 700 })).toBe(true);
 
-    const fakeAgy = join(dir, "fake-agy");
+    const fixturePath = join(dir, "usage.json");
     writeFileSync(
-      fakeAgy,
-      `#!/usr/bin/env bash
-if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
-  cat <<'EOF'
-{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","description":"Gemini 4 Neon","buckets":[{"id":"g-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.8,"reset_time":"2026-12-25T00:00:00Z"},{"id":"g-wk","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.5,"reset_time":"2026-12-30T00:00:00Z"}]}]}}}
-EOF
-  exit 0
-fi
-exit 1
-`,
+      fixturePath,
+      JSON.stringify({
+        status: "SUCCESS",
+        command: {
+          name: "usage",
+          data: {
+            groups: [
+              {
+                name: "Gemini Models",
+                description: "Gemini 4 Neon",
+                buckets: [
+                  {
+                    id: "g-5h",
+                    name: "Five Hour Limit Remaining",
+                    window: "5h",
+                    remaining_fraction: 0.8,
+                    reset_time: "2026-12-25T00:00:00Z",
+                  },
+                  {
+                    id: "g-wk",
+                    name: "Weekly Limit Remaining",
+                    window: "weekly",
+                    remaining_fraction: 0.5,
+                    reset_time: "2026-12-30T00:00:00Z",
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      }),
       "utf8",
     );
-    chmodSync(fakeAgy, 0o755);
+    const fakeAgy = join(dir, process.platform === "win32" ? "fake-agy.cmd" : "fake-agy");
+    if (process.platform === "win32") {
+      writeFileSync(
+        fakeAgy,
+        `@echo off\r\nif "%~1"=="usage" if "%~2"=="--json" (\r\n  type "%~dp0usage.json"\r\n  exit /b 0\r\n)\r\nexit /b 1\r\n`,
+        "utf8",
+      );
+    } else {
+      writeFileSync(
+        fakeAgy,
+        `#!/usr/bin/env bash\nif [ "$1" = "usage" ] && [ "$2" = "--json" ]; then\n  cat "$(dirname "$0")/usage.json"\n  exit 0\nfi\nexit 1\n`,
+        "utf8",
+      );
+      chmodSync(fakeAgy, 0o755);
+    }
 
     const proc = Bun.spawnSync(
       [process.execPath, "run", join(REPO_ROOT, "src/index.ts"), "usage", "--json", "--agy-bin", fakeAgy, "--lang", "en"],
