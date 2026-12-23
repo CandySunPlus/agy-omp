@@ -546,6 +546,28 @@ export const AGY_OMP_SURFACE_CSS = `
   margin: 0;
   align-items: center;
 }
+/* Cap the clickable row, then let only its preview yield space to the controls. */
+[data-role='omp.queue'] {
+  min-width: 0;
+}
+.sf-row[data-role='omp.queue.item'] {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+.sf-row[data-role='omp.queue.item'] > .sf-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+[data-role='omp.queue.edit'],
+[data-role='omp.queue.count'] {
+  flex-shrink: 0;
+}
 [data-id='dock.composer.bar.extras.orch'] {
   color: var(--omp-statusLineModel, var(--accent-ink));
 }

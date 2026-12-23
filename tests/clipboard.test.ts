@@ -194,6 +194,10 @@ describe("clipboard, image decoding & large paste helpers", () => {
     // file:// URI
     const fileUri = pathToFileURL(pngPath).href;
     expect(extractImageFilePaths(fileUri)).toEqual([pngPath]);
+    if (process.platform !== "win32") {
+      // Some drag sources prepend file:/// to an already absolute POSIX path.
+      expect(extractImageFilePaths(fileUri.replace("file:///", "file:////"))).toEqual([pngPath]);
+    }
 
     // Mixed image + non-image text must NOT hijack paste
     expect(extractImageFilePaths(`look at "${pngPath}" please`)).toEqual([]);

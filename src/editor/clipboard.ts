@@ -507,6 +507,8 @@ function normalizeFileToken(tok: string): string | null {
       }
       if (process.platform === "win32") {
         p = p.replace(/\//g, "\\");
+      } else if (p.startsWith("//")) {
+        p = p.replace(/^\/+/, "/");
       }
       return p;
     } catch {
