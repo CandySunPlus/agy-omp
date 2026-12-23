@@ -239,7 +239,8 @@ bun test
 ### 分支与发布流程
 
 - 所有日常开发均在 `dev` 分支进行。
-- `main` 为发布分支。推送至 `main` 会自动运行测试、构建发布归档包（`agy-omp-v<version>.tar.gz`、`agy-omp-v<version>.zip`、`install.sh`、`install.ps1`、`SHA256SUMS.txt`）、在 Linux/macOS/Windows 上验证安装脚本，并在对应 `v<version>` 标签尚不存在时自动发布 GitHub Release。
+- `main` 为发布分支。推送至 `main` 会自动运行测试、构建发布归档包（`agy-omp-v<version>.tar.gz`、`agy-omp-v<version>.zip`、`install.sh`、`install.ps1`、`SHA256SUMS.txt`）、在 Linux 和 Windows 上验证安装脚本，并在对应 `v<version>` 标签尚不存在时自动发布 GitHub Release。
+- **Verify macOS release** 在发布后独立验证同一份产物，不阻塞发版。也可在 Actions 中手动运行，输入已发布的标签（如 `v1.3.0`）重新验证。
 - 将 `dev` 合并至 `main` 准备发布新版本前，请先同步递增 `package.json` 与 `plugin/plugin.toml` 中的版本号：
 
 ```sh

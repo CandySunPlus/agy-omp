@@ -239,7 +239,8 @@ bun test
 ### Branching & Releases
 
 - All active development happens on `dev`.
-- `main` is the release branch. Pushing to `main` automatically runs tests, builds release archives (`agy-omp-v<version>.tar.gz`, `agy-omp-v<version>.zip`, `install.sh`, `install.ps1`, `SHA256SUMS.txt`), verifies installers across Linux/macOS/Windows, and publishes a GitHub Release when `v<version>` does not yet exist.
+- `main` is the release branch. Pushing to `main` automatically runs tests, builds release archives (`agy-omp-v<version>.tar.gz`, `agy-omp-v<version>.zip`, `install.sh`, `install.ps1`, `SHA256SUMS.txt`), verifies Linux and Windows installers, and publishes a GitHub Release when `v<version>` does not yet exist.
+- **Verify macOS release** checks the same artifacts after publication without blocking releases. To recheck a published version, run it manually in Actions with the tag (e.g. `v1.3.0`).
 - Before merging `dev` into `main` for a new release, bump the synced version in `package.json` and `plugin/plugin.toml`:
 
 ```sh

@@ -1,0 +1,52 @@
+name: Verify macOS release
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag (e.g. v1.3.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # A duplicate version skips publishing and has no release-assets artifact.
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'workflow_run'
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          pattern: release-assets
+          merge-multiple: true
+          path: dist/release
+      - name: Download published assets for manual verification
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || exit 1
+          gh release download "$TAG" --dir dist/release
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+      - uses: oven-sh/setup-bun@v2
+        if: hashFiles('dist/release/**') != ''
+      - name: Verify checksums, install, versions and uninstall
+        if: hashFiles('dist/release/**') != ''
+        run: bash scripts/verify-release.sh
