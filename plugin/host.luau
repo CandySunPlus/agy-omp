@@ -490,12 +490,7 @@ local function format_bucket_inline(bucket: { [string]: any }): string?
 	end
 	local win = bucket_short_window(bucket)
 	local pct = tostring(math.floor(rem + 0.5)) .. "%"
-	local text = if win ~= "" then (win .. "  " .. pct) else pct
-	local reset = bucket.resetsInCompact
-	if type(reset) == "string" and reset ~= "" then
-		text = text .. "  " .. reset
-	end
-	return text
+	return if win ~= "" then (win .. " " .. pct) else pct
 end
 
 local function format_combined_inline(snap: { [string]: any }): string
@@ -528,7 +523,7 @@ local function format_combined_inline(snap: { [string]: any }): string
 		end
 	end
 	if #parts > 0 then
-		return table.concat(parts, "  |  ")
+		return table.concat(parts, "  ")
 	end
 	if type(snap.summaryText) == "string" and snap.summaryText ~= "" then
 		return snap.summaryText

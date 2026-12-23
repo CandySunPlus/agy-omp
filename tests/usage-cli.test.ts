@@ -321,6 +321,9 @@ describe("Tern usage widget plugin files", () => {
     expect(host).toContain('tern.on("widget_action"');
     expect(host).toContain("tern.chrome.refresh()");
     expect(host).toContain('"agy-omp", "usage", "--json"');
+    expect(host).toContain('table.concat(parts, "  ")');
+    expect(host).not.toContain('table.concat(parts, "  |  ")');
+    expect(host).not.toContain("bucket.resetsInCompact");
     expect(css).toContain("[data-widget='agy-omp/usage']");
     expect(css).not.toContain("data-style=");
     expect(css).not.toContain("usage-5h");
