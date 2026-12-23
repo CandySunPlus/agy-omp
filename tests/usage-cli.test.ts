@@ -324,7 +324,10 @@ describe("Tern usage widget plugin files", () => {
     expect(css).toContain("[data-widget='agy-omp/usage']");
     expect(css).not.toContain("usage-5h");
     expect(css).not.toContain("usage-weekly");
-    expect(css).toContain("color: var(--fg)");
-    expect(css).toContain("flex-direction: column-reverse");
+    expect(css).toContain("color: var(--t2)");
+    expect(css).toContain("--wg-fill: var(--t2)");
+    expect(css).toContain("background: var(--l2)");
+    expect(css).toContain(".wg-ico");
+    expect(css).toContain("display: none");
   });
 });

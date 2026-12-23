@@ -1,37 +1,41 @@
+#widgetbar .wg[data-widget='agy-omp/usage'] {
+	--wg-fill: var(--t2);
+}
+
 #widgetbar .wg[data-widget='agy-omp/usage'] .wg-v {
-	color: var(--fg);
+	color: var(--t2);
 	white-space: pre;
-	text-align: right;
+	line-height: 14px;
 	font-variant-numeric: tabular-nums;
 }
 
-#widgetbar .wg[data-widget='agy-omp/usage'][data-style='bar'] {
+/* Match Tern's native usage:* widget bar layout when style is bar (or default unset). */
+#widgetbar .wg[data-widget='agy-omp/usage']:not([data-style='ring']):not([data-style='graph']):not([data-style='text']) {
+	position: relative;
 	display: inline-flex;
-	flex-direction: column-reverse;
-	align-items: stretch;
-	justify-content: center;
-	gap: 3px;
-	min-width: 0;
+	align-items: baseline;
+	height: 18px;
+	padding-bottom: 3px;
+	gap: 0;
+	box-sizing: border-box;
 }
 
-#widgetbar .wg[data-widget='agy-omp/usage'][data-style='bar'] > .wg-ico {
+#widgetbar .wg[data-widget='agy-omp/usage']:not([data-style='ring']):not([data-style='graph']):not([data-style='text']) .wg-ico {
 	display: none;
 }
 
-#widgetbar .wg[data-widget='agy-omp/usage'][data-style='bar'] > .wg-v {
-	line-height: 1.1;
-	color: var(--fg);
-}
-
-#widgetbar .wg[data-widget='agy-omp/usage'][data-style='bar'] > .wg-bar {
-	width: 100%;
+#widgetbar .wg[data-widget='agy-omp/usage']:not([data-style='ring']):not([data-style='graph']):not([data-style='text']) .wg-bar {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	width: auto;
 	height: 2px;
+	overflow: hidden;
 	border-radius: 999px;
-	background-color: rgb(from var(--fg) r g b / 18%);
+	background: var(--l2);
 }
 
-#widgetbar .wg[data-widget='agy-omp/usage'][data-style='bar'] > .wg-bar > .wg-fill {
-	height: 100%;
-	border-radius: 999px;
-	background-color: rgb(from var(--fg) r g b / 82%);
+#widgetbar .wg[data-widget='agy-omp/usage']:not([data-style='ring']):not([data-style='graph']):not([data-style='text']) .wg-fill {
+	background: var(--wg-fill);
 }
