@@ -1,7 +1,7 @@
 schema = 1
 id = "agy-omp"
 name = "Antigravity OMP"
-version = "1.3.1"
+version = "1.4.0"
 description = "Launch Google Antigravity with OMP-style Tern Surface Protocol UI, host locale sync, and usage widget."
 icon = "sparkle"
 host = "host.luau"
