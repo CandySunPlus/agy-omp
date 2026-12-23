@@ -22,6 +22,11 @@ import {
   performUpdate,
   type UpdateCliOptions,
 } from "./updater.ts";
+import {
+  collectUsageCliResult,
+  formatUsageCliText,
+  parseUsageCliArgs,
+} from "./usage-cli.ts";
 import { AGY_OMP_VERSION } from "./version.ts";
 
 function parseArgs(argv: string[]): { opts: AppLaunchOptions; showHelp: boolean; showVersion: boolean } {
@@ -115,6 +120,7 @@ function printHelp(locale: Locale): void {
       "",
       t(locale, "cli.help.commands"),
       `  mcp [list] [options]            ${t(locale, "cli.help.mcpCmd")}`,
+      `  usage [options]                 ${t(locale, "cli.help.usageCmd")}`,
       `  update [check] [options]        ${t(locale, "cli.help.updateCmd")}`,
       "",
     ].join("\n"),
@@ -364,9 +370,57 @@ async function runMcpCommand(argv: string[]): Promise<number> {
   return 0;
 }
 
+async function runUsageCommand(argv: string[]): Promise<number> {
+  const usageArgs = parseUsageCliArgs(argv, normalizeLanguagePreference);
+  const locale = resolveLocale(usageArgs.language ?? readSavedLanguage(), {
+    hostLocale: readTernHostLocale(),
+  });
+
+  if (usageArgs.showHelp) {
+    process.stdout.write(
+      [
+        t(locale, "cli.usage.tagline"),
+        "",
+        t(locale, "cli.usage.usage"),
+        "",
+        t(locale, "cli.help.options"),
+        `  --model <id>                    ${t(locale, "cli.help.model")}`,
+        `  --lang <lang>                   ${t(locale, "cli.help.lang")}`,
+        `  --agy-bin <path>                ${t(locale, "cli.usage.optAgyBin")}`,
+        `  --json                          ${t(locale, "cli.update.optJson")}`,
+        `  -h, --help                      ${t(locale, "cli.help.help")}`,
+        "",
+      ].join("\n"),
+    );
+    return 0;
+  }
+
+  const nowMs = Date.now();
+  const { report, snapshot, ok } = await collectUsageCliResult({
+    activeModel: usageArgs.activeModel,
+    agyBinary: usageArgs.agyBinary,
+    locale,
+    nowMs,
+  });
+
+  if (usageArgs.json) {
+    process.stdout.write(`${JSON.stringify(report)}\n`);
+    return ok ? 0 : 1;
+  }
+
+  process.stdout.write(
+    `${formatUsageCliText(report, snapshot, usageArgs.activeModel, nowMs, locale)}\n`,
+  );
+  return ok ? 0 : 1;
+}
+
 const rawArgv = process.argv.slice(2);
 if (rawArgv[0] === "mcp") {
   const exitCode = await runMcpCommand(rawArgv.slice(1));
+  process.exit(exitCode);
+}
+if (rawArgv[0] === "usage") {
+  const exitCode = await runUsageCommand(rawArgv.slice(1));
   process.exit(exitCode);
 }
 if (rawArgv[0] === "update") {

@@ -27,7 +27,7 @@ args=(--bin-dir "$bin" --install-dir "$install" --tern-plugin-dir "$plugins")
 bash install.sh --archive "$PWD/${archives[0]}" "${args[@]}"
 test "$("$bin/agy-omp" --version)" = "agy-omp $version"
 test "$("$bin/agy-acp-omp" --version)" = "agy-acp-omp $version"
-for file in plugin.toml host.luau window.luau; do
+for file in plugin.toml host.luau window.luau widget.css; do
   test -f "$plugins/agy-omp/$file"
 done
 

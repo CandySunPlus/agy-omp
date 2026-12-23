@@ -205,6 +205,7 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<BuildR
     "plugin/plugin.toml",
     "plugin/host.luau",
     "plugin/window.luau",
+    "plugin/widget.css",
     "install.sh",
     "install.ps1",
     "LICENSE",
@@ -291,7 +292,7 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<BuildR
       );
     }
 
-    for (const file of ["plugin.toml", "host.luau", "window.luau"]) {
+    for (const file of ["plugin.toml", "host.luau", "window.luau", "widget.css"]) {
       copyFileSync(join(rootDir, "plugin", file), join(stagePlugin, file));
     }
     copyFileSync(join(rootDir, "LICENSE"), join(stageRoot, "LICENSE"));
@@ -305,7 +306,7 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<BuildR
       builtAt: new Date().toISOString(),
       runtime: "bun",
       bins: ["bin/agy-omp.js", "bin/agy-acp-omp.js"],
-      plugin: ["plugin/plugin.toml", "plugin/host.luau", "plugin/window.luau"],
+      plugin: ["plugin/plugin.toml", "plugin/host.luau", "plugin/window.luau", "plugin/widget.css"],
     };
     writeFileSync(join(stageRoot, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
 

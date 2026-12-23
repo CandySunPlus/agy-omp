@@ -1,0 +1,4 @@
+#widgetbar .wg[data-widget='agy-omp/usage'] .wg-v {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}

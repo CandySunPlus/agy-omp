@@ -178,7 +178,7 @@ function Invoke-AgyOmpInstaller {
             Remove-Item -LiteralPath $DestDir -Recurse -Force
         }
         New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
-        foreach ($file in @("plugin.toml", "host.luau", "window.luau")) {
+        foreach ($file in @("plugin.toml", "host.luau", "window.luau", "widget.css")) {
             Copy-Item -LiteralPath (Join-Path $SourceDir $file) -Destination (Join-Path $DestDir $file) -Force
         }
     }

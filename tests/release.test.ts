@@ -183,7 +183,12 @@ describe("release build & install.sh end-to-end", () => {
     expect(manifest.tag).toBe(builtTag);
     expect(manifest.runtime).toBe("bun");
     expect(manifest.bins).toEqual(["bin/agy-omp.js", "bin/agy-acp-omp.js"]);
-    expect(manifest.plugin).toEqual(["plugin/plugin.toml", "plugin/host.luau", "plugin/window.luau"]);
+    expect(manifest.plugin).toEqual([
+      "plugin/plugin.toml",
+      "plugin/host.luau",
+      "plugin/window.luau",
+      "plugin/widget.css",
+    ]);
 
     for (const rel of [
       "bin/agy-omp.js",
@@ -191,6 +196,7 @@ describe("release build & install.sh end-to-end", () => {
       "plugin/plugin.toml",
       "plugin/host.luau",
       "plugin/window.luau",
+      "plugin/widget.css",
       "LICENSE",
       "README.md",
     ]) {
@@ -442,6 +448,7 @@ describe("release build & install.sh end-to-end", () => {
       expect(existsSync(join(customPluginDir, "agy-omp", "plugin.toml"))).toBe(true);
       expect(existsSync(join(customPluginDir, "agy-omp", "host.luau"))).toBe(true);
       expect(existsSync(join(customPluginDir, "agy-omp", "window.luau"))).toBe(true);
+      expect(existsSync(join(customPluginDir, "agy-omp", "widget.css"))).toBe(true);
 
       // Clean and test --no-plugin with fake tern
       const noPluginSandbox = makeTempDir("agy-omp-sh-noplugin-");

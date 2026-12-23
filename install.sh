@@ -364,6 +364,7 @@ copy_plugin_files() {
   cp "$src_dir/plugin.toml" "$dest_dir/plugin.toml"
   cp "$src_dir/host.luau" "$dest_dir/host.luau"
   cp "$src_dir/window.luau" "$dest_dir/window.luau"
+  cp "$src_dir/widget.css" "$dest_dir/widget.css"
 }
 
 install_tern_plugin() {

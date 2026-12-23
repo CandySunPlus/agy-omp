@@ -451,6 +451,7 @@ describe("performUpdate", () => {
       expect(existsSync(join(ternPluginDir, "agy-omp", "plugin.toml"))).toBe(true);
       expect(existsSync(join(ternPluginDir, "agy-omp", "host.luau"))).toBe(true);
       expect(existsSync(join(ternPluginDir, "agy-omp", "window.luau"))).toBe(true);
+      expect(existsSync(join(ternPluginDir, "agy-omp", "widget.css"))).toBe(true);
 
       const meta = JSON.parse(readFileSync(join(installDir, "install-meta.json"), "utf8")) as {
         installDir: string;

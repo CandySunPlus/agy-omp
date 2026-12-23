@@ -217,6 +217,7 @@ jobs:
           if (-not (Test-Path (Join-Path $pluginDir "agy-omp\plugin.toml"))) { throw "Missing plugin.toml" }
           if (-not (Test-Path (Join-Path $pluginDir "agy-omp\host.luau"))) { throw "Missing host.luau" }
           if (-not (Test-Path (Join-Path $pluginDir "agy-omp\window.luau"))) { throw "Missing window.luau" }
+          if (-not (Test-Path (Join-Path $pluginDir "agy-omp\widget.css"))) { throw "Missing widget.css" }
 
           & .\dist\release\install.ps1 `
             -Uninstall `
