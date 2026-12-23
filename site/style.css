@@ -74,3 +74,7 @@ pre { padding: 28px; font: 16px/1.65 var(--mono); white-space: pre-wrap; overflo
   .primary { padding: 14px }
 }
 @media (max-width: 420px) { nav a[href="#install"] { display: none } }
+figure { margin: 32px 0 0; scroll-margin-top: 20px }
+figure img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 0 0 12px 12px }
+figcaption { margin-top: 14px; font: 13px/1.6 var(--mono); color: #b5c2cb }
+@media (max-width: 480px) { nav a[href="#preview"] { display: none } }

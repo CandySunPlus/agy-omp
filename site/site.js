@@ -11,7 +11,7 @@ for (let i = 0; i < 90; i++) {
 
 const copy = document.querySelector('#copy')
 let timer
-for (const key of ['platform', 'shot']) {
+for (const key of ['platform', 'shot', 'view']) {
   const buttons = document.querySelectorAll(`[data-${key}]`)
   for (const button of buttons) {
     button.onclick = () => {

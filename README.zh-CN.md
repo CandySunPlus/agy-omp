@@ -6,9 +6,9 @@
 
 [安装](#安装) · [两种使用方式](#两种使用方式) · [会话展示](#会话展示) · [官网](https://candysunplus.github.io/agy-omp/)（首次 Pages 部署后可用）
 
-![agy-omp --help 中的会话恢复、模型、模式和工作区选项](site/launch.png)
+![Tern 中的 agy-omp 欢迎页](site/welcome.png)
 
-*CLI 实拍节选 · v1.3.1 · 在终端运行 `agy-omp --help` 即可查看。*
+*Tern 1.0.2 原生渲染 · agy-omp 1.3.1 · 本地 ACP 测试程序提供空会话和 “Local fixture” 模型名称，未连接在线模型。*
 
 ## 环境要求
 
@@ -28,7 +28,20 @@ agy-omp --continue   # 或继续最近的会话
 运行 `/review` 审阅改动，用 `/btw 问题` 单独提问。在 Shell 中运行 `agy-omp mcp list` 可检查 MCP 配置。
 
 <details>
-<summary>查看 MCP 命令参数（CLI 截图，v1.3.1）</summary>
+<summary>查看启动界面和斜杠命令菜单（Tern 原生截图，使用同一本地测试程序）</summary>
+
+![启动界面](site/startup.png)
+
+![输入 / 后的命令列表](site/commands.png)
+
+</details>
+
+<details>
+<summary>查看会话和 MCP 命令参数（CLI 截图，v1.3.1）</summary>
+
+![agy-omp --help 中的会话恢复、模型、模式和工作区选项](site/launch.png)
+
+*CLI 实拍节选 · v1.3.1 · 在终端运行 `agy-omp --help` 即可查看。*
 
 ![agy-omp mcp --help](site/mcp.png)
 
