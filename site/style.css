@@ -1,0 +1,80 @@
+:root {
+  color-scheme: dark;
+  --mint: #74ffd0;
+  --line: #283235;
+  --mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  background: #080c0f;
+  color: #f2f6f8;
+  font: 16px Arial, sans-serif;
+}
+* { box-sizing: border-box }
+body { margin: auto; width: min(1120px, 89%) }
+header, nav, footer, .brand, .actions, .bar { display: flex; align-items: center; gap: 28px }
+header, footer { padding: 24px 0; font: 14px var(--mono) }
+.brand { gap: 10px; font-size: 21px; font-weight: bold; letter-spacing: -1px; margin-right: auto }
+a { color: inherit; text-decoration: none }
+a:hover, button:hover, em, small, code, article a, p a, #copy { color: var(--mint); font-style: normal }
+p a { text-decoration: underline }
+.repo, .primary { border-radius: 7px; border: 1px solid #405052; padding: 10px 15px }
+section, footer { border-top: 1px solid var(--line) }
+section { padding: 72px 0 }
+.hero { position: relative; display: flex; align-items: center; min-height: 595px; isolation: isolate }
+.art {
+  position: absolute; right: -4%; width: 56%; z-index: -1;
+  background: radial-gradient(ellipse, #13687144, transparent 67%), radial-gradient(#263839 1px, transparent 1px) center / 20px 20px;
+  mask-image: radial-gradient(ellipse, black 58%, transparent 77%);
+}
+.art svg { display: block; width: 100% }
+#coil { animation: drift 9s ease-in-out infinite alternate }
+@keyframes drift { to { transform: rotate(-11deg) scale(.95) } }
+@media (prefers-reduced-motion: reduce) { #coil { animation: none } }
+small { font: 12px var(--mono); letter-spacing: 1.5px }
+i { display: inline-block; background: var(--mint); width: 8px; height: 8px; box-shadow: 0 0 12px #67ffbbaa; margin-right: 5px }
+h1, h2, h3 { letter-spacing: -.06em; margin: 0 }
+h1 { font-size: clamp(60px, 7.5vw, 100px); line-height: .99; margin: 26px 0 }
+p { font-size: 17px; line-height: 1.6; color: #b5c2cb; max-width: 760px }
+.hero p { max-width: min(450px,42vw); font-size: 19px }
+.actions { margin-top: 34px; font: bold 15px var(--mono) }
+.primary { background: var(--mint); color: #061811; padding: 16px 22px; border: 0 }
+.primary:hover { background: white; color: black }
+h2 { font-size: clamp(34px,4vw,54px); margin: 14px 0 30px }
+.pair { display: grid; grid-template-columns: repeat(2,1fr); gap: 16px }
+article { display: flex; flex-direction: column;  background: linear-gradient(120deg,#10211f,#0d1318 70%); padding: 34px; border: 1px solid var(--line); border-radius: 14px }
+article + article { background: linear-gradient(120deg,#191931,#0d1318 70%) }
+article + article :is(code,a) { color: #beb0ff }
+h3 { font-size: 29px; letter-spacing: -.04em; margin-top: 28px }
+article a { margin-top: auto; padding-top: 6px }
+article a, b, code { font: 15px var(--mono) }
+b { color: white }
+.bar { border: 1px solid var(--line); border-radius: 10px 10px 0 0; gap: 0; background: #11181e; padding: 0 10px; margin-top: 28px }
+button { color: #b6c1ce; font: 14px var(--mono); background: transparent; cursor: pointer; padding: 16px; border: none; border-bottom: 2px solid transparent }
+[aria-pressed=true] { color: white; border-color: var(--mint) }
+#copy { margin-left: auto }
+footer span { margin: 0 auto 0 0 }
+pre:not([hidden]), .shot:not([hidden]) { display: block; border: 1px solid var(--line); border-top: none; background: #0c1019; border-radius: 0 0 10px 10px; margin: 0; overflow: auto }
+pre { padding: 28px; font: 16px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere }
+.shot img { display: block; width: 100%; min-width: 780px; height: auto }
+.shot + p { font: 13px/1.6 var(--mono) }
+@media (max-width: 800px) {
+  .hero { display: block; padding: 46px 0 8px }
+  .hero p { max-width: 530px; font-size: 17px }
+  .art { position: relative; right: auto; width: min(100%,450px); margin: 12px auto }
+  .pair { grid-template-columns: 1fr }
+  section { padding: 44px 0 }
+  article { padding: 24px }
+  header, nav, footer, .actions { gap: 16px; font-size: 13px }
+  nav a:first-child { display: none }
+  button { font-size: 12px; padding: 14px 6px }
+  .bar { padding: 0 4px }
+  pre { font-size: 14px; padding: 16px }
+  h1 { font-size: clamp(46px,15vw,82px) }
+  small { font-size: 10px; letter-spacing: 1px }
+  .repo { padding: 8px }
+  .brand { font-size: 17px; gap: 5px }
+  .primary { padding: 14px }
+}
+@media (max-width: 420px) { nav a[href="#install"] { display: none } }
+figure { margin: 32px 0 0; scroll-margin-top: 20px }
+figure img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 0 0 12px 12px }
+figcaption { margin-top: 14px; font: 13px/1.6 var(--mono); color: #b5c2cb }
+@media (max-width: 480px) { nav a[href="#preview"] { display: none } }
