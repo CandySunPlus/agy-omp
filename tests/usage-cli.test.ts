@@ -315,15 +315,15 @@ describe("Tern usage widget plugin files", () => {
 
     expect(toml).toContain('styles = ["widget.css"]');
     expect(host).toContain('tern.chrome.widget("usage"');
-    expect(host).toContain('tern.chrome.widget("usage-5h"');
-    expect(host).toContain('tern.chrome.widget("usage-weekly"');
+    expect(host).not.toContain('tern.chrome.widget("usage-5h"');
+    expect(host).not.toContain('tern.chrome.widget("usage-weekly"');
     expect(host).toContain('styles = { "bar", "ring", "graph", "text" }');
     expect(host).toContain('tern.on("widget_action"');
     expect(host).toContain("tern.chrome.refresh()");
     expect(host).toContain('"agy-omp", "usage", "--json"');
     expect(css).toContain("[data-widget='agy-omp/usage']");
-    expect(css).toContain("[data-widget='agy-omp/usage-5h']");
-    expect(css).toContain("[data-widget='agy-omp/usage-weekly']");
+    expect(css).not.toContain("usage-5h");
+    expect(css).not.toContain("usage-weekly");
     expect(css).toContain("color: var(--fg)");
     expect(css).toContain("flex-direction: column-reverse");
   });

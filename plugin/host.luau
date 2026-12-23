@@ -561,34 +561,6 @@ local function render_usage_widget(): { [string]: any }
 	return view
 end
 
-local function render_window_widget(target_window: string): { [string]: any }?
-	local zh = is_zh_ui()
-	local snap = usage_snapshot
-	if snap == nil then
-		return {
-			text = "—",
-			card = build_card_rows(zh),
-		}
-	end
-	local bucket = find_bucket_by_window(snap, target_window)
-	if bucket == nil then
-		return nil
-	end
-	local text = format_bucket_inline(bucket)
-	if text == nil then
-		return nil
-	end
-	local view: { [string]: any } = {
-		text = text,
-		card = build_card_rows(zh),
-	}
-	local value = clamp01(bucket.remainingFraction)
-	if value ~= nil then
-		view.value = value
-	end
-	return view
-end
-
 local function cancel_next_poll(): ()
 	local existing = next_poll_timer
 	if existing ~= nil then
@@ -678,28 +650,8 @@ tern.chrome.widget("usage", {
 	render = render_usage_widget,
 })
 
-tern.chrome.widget("usage-5h", {
-	name = "Antigravity Usage (5h)",
-	description = "Antigravity 5-hour quota bar matching native style",
-	icon = "sparkle",
-	styles = { "bar", "ring", "text" },
-	render = function()
-		return render_window_widget("5h")
-	end,
-})
-
-tern.chrome.widget("usage-weekly", {
-	name = "Antigravity Usage (7d)",
-	description = "Antigravity weekly quota bar matching native style",
-	icon = "sparkle",
-	styles = { "bar", "ring", "text" },
-	render = function()
-		return render_window_widget("weekly")
-	end,
-})
-
 tern.on("widget_action", function(ev: any, _cx: any): boolean
-	if type(ev) == "table" and ev.act == "refresh" and (ev.widget == "usage" or ev.widget == "usage-5h" or ev.widget == "usage-weekly") then
+	if type(ev) == "table" and ev.act == "refresh" and ev.widget == "usage" then
 		poll_usage(true)
 		return true
 	end
