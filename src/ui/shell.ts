@@ -2,9 +2,64 @@ import { homedir } from "node:os";
 import { isAbsolute, relative, resolve } from "node:path";
 import { type Locale, t } from "../i18n/index.ts";
 import { escapeLength } from "../omp/utils/ansi-escape.ts";
+import type { BashSnapshot } from "../tools/bash.ts";
 import type { TspNode } from "../tsp/types.ts";
 import { record } from "./tool-input.ts";
 import type { ToolBlock } from "./transcript.ts";
+
+// ACP may omit the name on replay and substitute the kind. An explicit
+// foreign call always wins over a lookalike title or payload.
+export function isOmpBash(tool: { name?: string | null; title?: string | null; rawInput?: unknown }): boolean {
+  const name = "mcp_omp_omp_bash";
+  if (tool.name !== name && !((tool.title === `Run ${name}` || tool.title === name) &&
+    (!tool.name || tool.name === "tool" || tool.name === "other" || tool.name === "execute" || tool.name === "mcp"))) return false;
+  const input = record(tool.rawInput);
+  const server = input?.ServerName ?? input?.serverName ?? input?.server_name ?? input?.server;
+  const method = input?.ToolName ?? input?.toolName ?? input?.tool_name ?? input?.mcpToolName;
+  return (server == null || server === "omp") && (method == null || method === "omp_bash");
+}
+
+export function isBashSnapshot(value: unknown): value is BashSnapshot {
+  const data = record(value);
+  return data?.tool === "omp_bash" && typeof data.output === "string" &&
+    (data.status === "running" || data.status === "completed" || data.status === "failed" || data.status === "cancelled") &&
+    typeof data.elapsedMs === "number" && Number.isFinite(data.elapsedMs) && data.elapsedMs >= 0 &&
+    (data.exitCode === undefined || Number.isSafeInteger(data.exitCode)) &&
+    (data.pid === undefined || Number.isSafeInteger(data.pid)) &&
+    (data.truncated === undefined || typeof data.truncated === "boolean") &&
+    (data.jobId === undefined || (typeof data.jobId === "string" && !!data.jobId && !/[\s\x00-\x1f]/.test(data.jobId)));
+}
+
+// Re-rendering history on every clock tick must not reparse the same MCP text.
+const savedBash = new WeakMap<ToolBlock, { source: string; result: ShellResult }>();
+
+function bashResult(tool: ToolBlock): ShellResult {
+  let bash = isBashSnapshot(tool.rawOutput) ? tool.rawOutput : undefined;
+  let text = "";
+  if (!bash) {
+    const raw = record(tool.rawOutput);
+    const envelope = record(raw?.result) ?? raw;
+    const content = tool.content.length ? tool.content : envelope?.content ?? envelope?.contents;
+    const part = Array.isArray(content) && content.length === 1 ? record(content[0]) : undefined;
+    const block = part?.type === "content" ? record(part.content) : part;
+    text = block?.type === "text" && typeof block.text === "string" ? block.text
+      : typeof tool.rawOutput === "string" ? tool.rawOutput : "";
+    if (!text || tool.status === "pending" || tool.status === "in_progress") {
+      return { text, exitCode: undefined, exited: false };
+    }
+    const saved = savedBash.get(tool);
+    if (saved?.source === text) return saved.result;
+    // Only a complete JSON value, never a fenced excerpt or a line of stdout.
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (isBashSnapshot(parsed)) bash = parsed;
+    } catch { /* Show non-JSON diagnostics as plain text. */ }
+  }
+  const result = bash ? { text: bash.output, exitCode: bash.exitCode, exited: bash.status !== "running", bash }
+    : { text, exitCode: undefined, exited: false };
+  if (text) savedBash.set(tool, { source: text, result });
+  return result;
+}
 
 const defaults = {
   view: "pseudo", layers: { color: true, inline: true, idioms: true, effects: true, unwrap: true },
@@ -176,9 +231,10 @@ const frames = new WeakMap<ToolBlock, {
   command: string; preferences: typeof defaults; rows: Row[]; original: Row[];
 }>();
 
-export function shellInput(id: string, tool: ToolBlock, command: string, cwd: string | undefined, native: boolean): TspNode {
-  const shared = { key: "input", role: "omp.tool.bash.command", lang: "bash", preview: { lines: 6 } };
-  if (!native || command.length > 24000) {
+export function shellInput(id: string, tool: ToolBlock, command: string, cwd: string | undefined, native: boolean, executing: boolean): TspNode {
+  const approval = tool.pendingApproval && isOmpBash(tool);
+  const shared = { key: "input", role: "omp.tool.bash.command", lang: "bash", ...(!approval ? { preview: { lines: 6 } } : {}) };
+  if (approval || !native || command.length > 24000) {
     return { id, k: "code", p: { ...shared, wrap: true, text: command } };
   }
   const prefs = preferences.get(tool) ?? defaults;
@@ -198,7 +254,7 @@ export function shellInput(id: string, tool: ToolBlock, command: string, cwd: st
       presentation: {
         preferences: prefs, rows: frame.rows, original: frame.original,
         // Output belongs to the run box. There are no per-command records on ACP.
-        output: "", watches: [], executing: tool.status === "in_progress" && !tool.pendingApproval,
+        output: "", watches: [], executing: executing && !tool.pendingApproval,
         timeline: { length: 0, cursor: 0, elapsedNs: 0, durationNs: 0 },
       },
     },
@@ -249,6 +305,7 @@ export function structuredExitCode(tool: ToolBlock | undefined, raw: Record<stri
 const exitHeader = /^(?:Duration: [^\r\n]+\r?\n)?Command exited with code (-?\d+)\.\r?\n\r?\nCommand output:(?:\r?\n|$)/;
 
 export interface ShellResult {
+  bash?: BashSnapshot;
   text: string;
   exitCode: number | undefined;
   /** A receipt finishes a job; a structured code alone can acknowledge dispatch. */
@@ -256,6 +313,7 @@ export interface ShellResult {
 }
 
 export function shellResult(tool: ToolBlock | undefined, raw = record(tool?.rawOutput)): ShellResult {
+  if (tool && isOmpBash(tool)) return bashResult(tool);
   // A bare code can be an HTTP or application code outside a shell result.
   const explicit = structuredExitCode(tool, raw) ?? exitNumber(raw?.code);
   let text = "";
@@ -282,6 +340,7 @@ export function shellResult(tool: ToolBlock | undefined, raw = record(tool?.rawO
 }
 
 export interface ShellOutput {
+  bash?: BashSnapshot;
   text: string;
   exitCode: number | undefined;
   truncated: boolean;
@@ -291,10 +350,12 @@ export function shellOutput(tool: ToolBlock, locale: Locale): ShellOutput {
   const raw = record(tool.rawOutput);
   const result = shellResult(tool, raw);
   let text = result.text.trimEnd();
-  const error = record(raw?.error)?.message ?? raw?.error;
-  for (const tail of [raw?.stderr, error, !text ? raw?.message : undefined]) {
-    if (typeof tail !== "string" || !tail.trim() || text.endsWith(tail.trimEnd())) continue;
-    text = text ? `${text}\n${tail.trimEnd()}` : tail.trimEnd();
+  if (!result.bash) {
+    const error = record(raw?.error)?.message ?? raw?.error;
+    for (const tail of [raw?.stderr, error, !text ? raw?.message : undefined]) {
+      if (typeof tail !== "string" || !tail.trim() || text.endsWith(tail.trimEnd())) continue;
+      text = text ? `${text}\n${tail.trimEnd()}` : tail.trimEnd();
+    }
   }
   text = shellText(text, true);
   const truncated = text.length > 24000;
@@ -308,5 +369,5 @@ export function shellOutput(tool: ToolBlock, locale: Locale): ShellOutput {
     if (/\x1b(?:\[[\d;:]*)?$/.test(before)) split = text.indexOf("m", split) + 1;
     text = head + reset + marker + text.slice(split).replace(/^[\udc00-\udfff]/, "");
   }
-  return { text, exitCode: result.exitCode, truncated: truncated || raw?.truncated === true };
+  return { text, exitCode: result.exitCode, bash: result.bash, truncated: truncated || (result.bash ?? raw)?.truncated === true };
 }

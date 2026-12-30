@@ -268,3 +268,76 @@ test("the selected job survives recent-history eviction until selection moves", 
   expect(find(draw(), "omp.jobs.output")?.p?.text).toBe("log 31");
   expect(JSON.stringify(draw())).not.toContain("cmd-first");
 });
+
+function local(id: string, snapshot: Record<string, unknown> = {}): ToolBlock {
+  return tool(id, {
+    name: "mcp_omp_omp_bash", title: "Run mcp_omp_omp_bash", kind: "other",
+    rawInput: { command: `build ${id}`, background: true },
+    rawOutput: { tool: "omp_bash", status: "running", output: "initial", elapsedMs: 10, ...snapshot },
+  });
+}
+
+test("only live local background snapshots create controllable jobs, independent of native poll handles", () => {
+  const stops: string[] = [];
+  const jobs = new ShellJobs(() => {}, id => stops.push(id));
+  const prior = local("replay", { jobId: "past" });
+  jobs.observe(prior, 110, false);
+  jobs.observe({ ...prior, rawOutput: undefined,
+    content: [{ type: "content", content: { type: "text", text: JSON.stringify(prior.rawOutput) } }] }, 110, true);
+  jobs.observe({ ...local("foreground"), rawInput: { command: "build" } }, 110, true);
+  jobs.observe({ ...local("foreign"), name: "mcp_foreign_omp_bash" }, 110, true);
+  jobs.observe(local("broken", { status: "unknown" }), 110, true);
+  expect(jobs.list()).toEqual([]);
+
+  jobs.observe(tool("native"), 110, true);
+  jobs.observe(local("local", { jobId: "cmd-native", pid: 19 }), 120, true);
+  jobs.observe(poll("cmd-native", { status: "RUNNING", output: "native" }), 130, true);
+  expect(jobs.get("local")).toMatchObject({ command: "build local", status: "running", pid: 19, output: "initial" });
+  const state = sheet(jobs);
+  const draw = () => buildJobsSheet(state, "en", 200, true, true);
+  expect(JSON.stringify(draw())).not.toContain("jobs.stop");
+  jobsKey(state, "x");
+  expect(stops).toEqual([]);
+  jobsKey(state, "right");
+  jobs.observe(local("local", { output: "one\ntwo", elapsedMs: 40 }), 150, true);
+  expect(find(draw(), "omp.jobs.output")?.p).toMatchObject({ follow: true, text: "one\ntwo" });
+  expect(jobsKey(state, "x")).toBe("select");
+  jobsKey(state, "x");
+  expect(stops).toEqual(["local"]);
+  expect(jobs.get("local")?.status).toBe("running");
+  expect(JSON.stringify(draw())).toContain("Stopping");
+  jobs.observe(local("local", { status: "cancelled", elapsedMs: 80, output: "final" }), 190, false);
+  jobs.observe(local("local"), 200, true);
+  expect(jobs.live.map(job => job.id)).toEqual(["native"]);
+  expect(jobs.get("local")).toMatchObject({ status: "cancelled", endedAt: 190, tail: "final" });
+  expect(find(draw(), "omp.jobs.output")?.p).toMatchObject({ follow: false, text: "final" });
+  expect(JSON.stringify(draw())).not.toContain("jobs.stop");
+});
+
+test("a stale Stop button cannot target a different selection, a reused id or a finished job", () => {
+  const stops: string[] = [];
+  const jobs = new ShellJobs(() => {}, id => stops.push(id));
+  jobs.observe(local("a"), 110, true);
+  jobs.observe(local("b"), 120, true);
+  const state = sheet(jobs);
+  const button = (buttons: boolean) => find(buildJobsSheet(state, "en", 150, false, buttons), "omp.jobs.source")!
+    .c!.find(node => node.p?.key === "stop")!;
+  const old = button(true);
+  expect(old).toMatchObject({ k: "button", p: { actions: { click: "jobs.stop" }, keys: ["x"] } });
+  const click = (id: string) => jobsEvent(state, { ev: "action", id, act: "jobs.stop" });
+  jobsKey(state, "right");
+  click(old.id);
+  jobsKey(state, "left");
+  jobs.reset();
+  jobs.observe(local("a"), 140, true);
+  const fresh = button(false);
+  expect(fresh).toMatchObject({ k: "row", p: { actions: { click: "jobs.stop" } } });
+  click(old.id);
+  expect(stops).toEqual([]);
+  expect(click(fresh.id)).toBe("select");
+  jobs.observe(local("a", { status: "failed", output: "timed out", elapsedMs: 30 }), 160, true);
+  click(fresh.id);
+  jobsKey(state, "x");
+  expect(stops).toEqual(["a"]);
+  expect(jobs.list()).toMatchObject([{ status: "failed", output: "timed out" }]);
+});

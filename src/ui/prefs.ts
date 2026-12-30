@@ -394,6 +394,16 @@ function ompSections({ settings, omp }: PrefsBuildContext, locale: Locale): Pref
           ...changedMeta(!!settings.ompTools, off),
           control: { k: "switch", on: !!settings.ompTools },
         },
+        {
+          id: "ui:ompBash",
+          label: t(locale, "prefs.omp.bash"),
+          hint: t(locale, "prefs.omp.bashHint"),
+          ...(!settings.ompBash && process.platform === "win32"
+            ? { disabled: t(locale, "prefs.omp.bashUnsupported") }
+            : {}),
+          ...changedMeta(!!settings.ompBash, off),
+          control: { k: "switch", on: !!settings.ompBash },
+        },
       ],
     },
   ];

@@ -1,5 +1,5 @@
 import type { AcpInitializeResult } from "./types.ts";
-import type { ToolName } from "../tools/results.ts";
+import type { RegisteredTool } from "./omp-tools.ts";
 
 const guidance = [
   "Follow the user's requested format and language. Keep simple answers direct; no boilerplate.",
@@ -18,10 +18,11 @@ interface SessionMeta extends Record<string, unknown> {
   antigravity?: { systemPrompt?: { append?: string } };
 }
 
-function workspaceGuidance(tools: readonly ToolName[]): string {
-  const routes = [
-    "Workspace lookup: use these read-only MCP tools (server omp) instead of native lookups or shell (cat, rg, find) when available.",
-  ];
+function workspaceGuidance(tools: readonly RegisteredTool[]): string {
+  const routes: string[] = [];
+  if (tools.some(name => name !== "omp_bash")) {
+    routes.push("Workspace lookup: use these read-only MCP tools (server omp) instead of native lookups or shell (cat, rg, find) when available.");
+  }
   if (tools.includes("omp_find")) {
     const grep = tools.includes("omp_grep") ? "omp_grep" : "native text search";
     const glob = tools.includes("omp_glob") ? "omp_glob" : "native file search";
@@ -35,9 +36,11 @@ function workspaceGuidance(tools: readonly ToolName[]): string {
   if (tools.includes("omp_read")) routes.push("Known files: omp_read on targeted line ranges.");
   if (tools.includes("omp_lsp")) routes.push("TS/JS definitions, references or hover at a known position: omp_lsp.");
   if (tools.includes("omp_ast_grep")) routes.push("Structural code patterns: omp_ast_grep.");
-  routes.push(
-    "Merge next into the original arguments to continue. Never bypass a denial, cancellation or workspace restriction. Use native edits/writes and shell for Git, builds and tests.",
-  );
+  if (routes.length) routes.push("Merge next into the original arguments to continue.");
+  if (tools.includes("omp_bash")) {
+    routes.push("Use omp_bash (server omp) instead of run_command for non-interactive Git commands, builds and tests. Host Bash runs outside the agy sandbox. Use background=true only for requested background jobs; do not append &.");
+  }
+  routes.push("Use native edits/writes. Never bypass a denial, cancellation or workspace restriction with another tool.");
   return "\n- " + routes.join("\n- ");
 }
 
@@ -46,7 +49,7 @@ export function newSessionGuidance(
   capabilities: AcpInitializeResult["agentCapabilities"],
   meta?: SessionMeta,
   interactiveForms = false,
-  tools?: readonly ToolName[],
+  tools?: readonly RegisteredTool[],
 ): { _meta?: SessionMeta } {
   if (
     capabilities?._meta?.antigravity?.systemPrompt?.append !== true ||

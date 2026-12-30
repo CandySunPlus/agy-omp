@@ -7,6 +7,7 @@ import { calendarStart, counters, type DailyUsage, daysAgo, localDay, modelName,
 import { type ToolOutcome, toolOutcome } from "./activity.ts";
 import { buildActionButton, formatCompact, formatDuration, wrapButtonsGroup } from "./composer.ts";
 import { ompToolUsage } from "./omp-tools.ts";
+import { isOmpBash } from "./shell.ts";
 import type { ContextPanelData, FileTreeNode, UsagePanelData } from "./overlays.ts";
 import { record } from "./tool-input.ts";
 import { outputValue } from "./tool-results.ts";
@@ -95,7 +96,7 @@ function measureTool(tool: ToolBlock): ToolMeasurement {
   const omp = ompToolUsage(tool);
   const result: ToolMeasurement = {
     snapshot: measurementFields.map(field => tool[field]),
-    label: omp?.method ?? nativeName(tool.name),
+    label: omp?.method ?? (isOmpBash(tool) ? "omp_bash" : nativeName(tool.name)),
     outcome: toolOutcome(tool),
     bytes: omp?.bytes ?? resultBytes(tool), elapsedMs: omp?.elapsedMs,
     inputTokens: omp?.inputTokens, outputTokens: omp?.outputTokens,

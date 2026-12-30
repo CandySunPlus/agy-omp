@@ -1,10 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
 import { AgyOmpApp } from "../src/app.ts";
 import { loadMcpInventory } from "../src/acp/project-mcp.ts";
-import type { AcpMcpServer } from "../src/acp/types.ts";
+import type { AcpMcpServer, AcpToolCallData } from "../src/acp/types.ts";
 import * as runtime from "../src/omp/runtime.ts";
 import { readTool } from "../src/tools/read.ts";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OmpTools, registeredTools } from "../src/acp/omp-tools.ts";
@@ -33,11 +33,11 @@ function endpoint(servers: AcpMcpServer[] = []) {
   return server.url;
 }
 
-async function withWorkspace(run: (app: AgyOmpApp, cwd: string) => Promise<void>) {
+async function withWorkspace(run: (app: AgyOmpApp, cwd: string) => Promise<void>, sandbox?: boolean) {
   const cwd = await mkdtemp(join(tmpdir(), "agy-mcp-session-"));
   const env = { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME };
   process.env.XDG_CONFIG_HOME = process.env.XDG_STATE_HOME = cwd;
-  const app = new AgyOmpApp({ cwd, splash: false });
+  const app = new AgyOmpApp({ cwd, splash: false, sandbox });
   try {
     await writeFile(join(cwd, "sample.ts"), "// local\nconst price = 321;\n");
     app["scheduleRender"] = () => {};
@@ -62,6 +62,96 @@ async function withWorkspace(run: (app: AgyOmpApp, cwd: string) => Promise<void>
     await rm(cwd, { recursive: true, force: true });
   }
 }
+
+async function bashWorkspace(app: AgyOmpApp) {
+  app["settings"].ompTools = false;
+  app["settings"].ompBash = true;
+  await app["startNewSession"]();
+  const server = app["ompServer"]!;
+  const { url } = server.start();
+  app["inFlightPrompts"].add(1);
+  server.beginTurn();
+  const start = (id: string, input: Record<string, unknown>) => {
+    const toolCall = { toolCallId: id, name: "mcp_omp_omp_bash", rawInput: input };
+    app["handleSessionUpdate"]("original", { sessionUpdate: "tool_call", ...toolCall, status: "in_progress" });
+    return toolCall;
+  };
+  const allow = async (toolCall: AcpToolCallData) => {
+    const decision = app["handlePermissionRequest"]({
+      sessionId: "original", toolCall, options: [
+        { optionId: "once", name: "Allow", kind: "allow_once" },
+        { optionId: "always", name: "Always", kind: "allow_always" },
+      ],
+    });
+    expect(app["pendingPermission"]?.options.map(o => o.kind)).toEqual(["allow_once"]);
+    app["resolvePermission"]("option", "once");
+    expect(await decision).toMatchObject({ outcome: "selected", optionId: "once" });
+  };
+  return { server, url, start, allow };
+}
+
+const bashTest = test.skipIf(process.platform === "win32");
+bashTest("host commands require a matching live call and one grant per command, even under YOLO", async () => {
+  await withWorkspace(async (app, cwd) => {
+    expect(registeredTools([app["ompServer"]!.start()])).not.toContain("omp_bash");
+    const { server, url, start, allow } = await bashWorkspace(app);
+    expect(registeredTools([server.start()])).toEqual(["omp_bash"]);
+    const input = { command: "printf X >> approved; printf result" };
+    app["yoloMode"] = true;
+    expect((await call(url, 1, "omp_bash", input)).isError).toBeTrue();
+    const tool = start("grant", input);
+    await allow(tool);
+    for (const change of [{ command: "printf tampered >> approved" }, { background: true }, { timeout: 999 }]) {
+      expect((await call(url, 1, "omp_bash", { ...input, ...change })).isError).toBeTrue();
+    }
+    expect(page(await call(url, 1, "omp_bash", input))).toMatchObject({ output: "result", exitCode: 0 });
+    expect((await call(url, 2, "omp_bash", input)).isError).toBeTrue();
+    start("fallback", input);
+    const ready = Promise.withResolvers<void>();
+    app["scheduleRender"] = () => { if (app["pendingPermission"]) ready.resolve(); };
+    const waiting = call(url, 3, "omp_bash", input);
+    await ready.promise;
+    expect(app["pendingPermission"]?.overlay.detailCode?.text).toBe(input.command);
+    app["resolvePermission"]("deny");
+    expect((await waiting).isError).toBeTrue();
+    expect(await readFile(join(cwd, "approved"), "utf8")).toBe("X");
+    await allow(start("stale", input));
+    server.beginTurn();
+    expect((await call(url, 4, "omp_bash", input)).isError).toBeTrue();
+  });
+});
+
+bashTest("host Bash does not register in an explicitly sandboxed session", async () => {
+  await withWorkspace(async app => {
+    app["settings"].ompBash = true;
+    await app["startNewSession"]();
+    const tools = registeredTools([app["ompServer"]!.start()]);
+    expect(tools).toContain("omp_read");
+    expect(tools).not.toContain("omp_bash");
+  }, true);
+});
+
+bashTest("a local background task survives its turn, ignores late launch receipts and stops on opt-out", async () => {
+  await withWorkspace(async app => {
+    const { server, url, start, allow } = await bashWorkspace(app);
+    const input = { command: "printf 'ready\\n'; sleep 30", background: true };
+    const ready = Promise.withResolvers<void>();
+    app["scheduleRender"] = () => { if (app["jobs"].get("local")?.output.includes("ready")) ready.resolve(); };
+    await allow(start("local", input));
+    const receipt = page(await call(url, 1, "omp_bash", input));
+    expect(receipt).toMatchObject({ status: "running", jobId: "local" });
+    await ready.promise;
+    app["handleSessionUpdate"]("original", { sessionUpdate: "tool_call_update", toolCallId: "local",
+      status: "completed", rawOutput: JSON.stringify(receipt) });
+    server.cancelTurn();
+    expect(app["jobs"].get("local")).toMatchObject({ status: "running", tail: "ready" });
+    expect(app["toolsByCallId"].get("local")?.rawOutput).toMatchObject({ output: expect.stringContaining("ready") });
+    app["updateOmpPrefs"]({ ompBash: false });
+    await server.bash!.drain();
+    expect(app["jobs"].get("local")?.status).toBe("cancelled");
+    expect(app["jobs"].live).toEqual([]);
+  });
+});
 
 test("only a successful session switch retires the previous capability, including switches without HTTP", async () => {
   await withWorkspace(async app => {

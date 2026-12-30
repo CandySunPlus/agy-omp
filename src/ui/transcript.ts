@@ -32,7 +32,7 @@ import { buildJobWait } from "./jobs.ts";
 import { buildTaskBatch, taskBatchEnd, taskState } from "./task-batch.ts";
 import { agentTool, taskBrief, taskModel } from "./task-brief.ts";
 import { replyFigures, writtenFigure } from "./reply-figures.ts";
-import { shellCwd, shellInput, type ShellOutput, shellOutput, shellText } from "./shell.ts";
+import { isOmpBash, shellCwd, shellInput, type ShellOutput, shellOutput, shellText } from "./shell.ts";
 import type { FleetState } from "./fleet.ts";
 import { appendThread, buildFleetReceipt, buildFleetSent, type FleetIndex, fleetIndex, markFleetReferences } from "./fleet-thread.ts";
 import type { SplashStyle } from "./splash/art.ts";
@@ -155,6 +155,7 @@ export interface UiSettings {
   ompPredictionTimeoutMs?: number;
   ompFind?: boolean;
   ompTools?: boolean;
+  ompBash?: boolean;
 }
 
 export interface ToastData {
@@ -1305,9 +1306,14 @@ function buildBashToolNode(
 ): TspNode {
   const input = record(tool.rawInput) ?? {};
   const raw = record(tool.rawOutput) ?? {};
-  const command = mapped.command ?? strField(input, ["commandLine", "command_line", "script"]) ??
+  const local = isOmpBash(tool);
+  const command = local && typeof input.command === "string" ? input.command :
+    mapped.command ?? strField(input, ["commandLine", "command_line", "script"]) ??
     (typeof tool.rawInput === "string" ? tool.rawInput : undefined);
-  const commandText = shellText(command || tool.title || t(locale, "transcript.bash.commandFallback"));
+  // Do not trim, unwrap or silently strip part of the source being approved.
+  const commandText = local && command
+    ? command.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ch => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`)
+    : shellText(command || tool.title || t(locale, "transcript.bash.commandFallback"));
   const summary = shellText(tool.intent ?? strField(input, ["toolSummary", "description", "intent"]) ?? "");
   const cwd = shellCwd(ctx.cwd, strField(raw, ["cwd"]) ?? strField(input, ["Cwd", "cwd", "WorkingDirectory", "workingDirectory", "working_directory"]));
   let exitCode = output.exitCode;
@@ -1315,8 +1321,16 @@ function buildBashToolNode(
   const note = tool.note ?? (timedOut ? t(locale, "transcript.bash.timedOut") : undefined);
   // A completed launch can still have a running process. Only the session's
   // job registry can resolve links (by ACP call id, not by command handle).
-  const job = tool.name === "run_command" && !tool.pendingApproval ? ctx.jobs?.get(tool.toolCallId) : undefined;
-  if (job && (tspStatus === "done" || tspStatus === "running")) {
+  const job = (local || tool.name === "run_command") && !tool.pendingApproval ? ctx.jobs?.get(tool.toolCallId) : undefined;
+  const bash = output.bash;
+  // Saved background acknowledgements have no attached process to follow.
+  const dispatched = bash?.status === "running" && !job && tool.status === "completed" && bash !== tool.rawOutput;
+  if (bash && !tool.pendingApproval && tool.approved !== "denied") {
+    tspStatus = dispatched ? "done" : bash.status === "running" ? "running" : bash.status === "cancelled" ? "cancelled"
+      : bash.status === "failed" || exitCode ? "error" : "done";
+    took = tspStatus === "running" ? undefined : bash.elapsedMs;
+    age = took === undefined ? Math.max(bash.elapsedMs, ctx.now - (job?.startedAt ?? tool.startedAt)) : undefined;
+  } else if (job && (tspStatus === "done" || tspStatus === "running")) {
     tspStatus = job.status === "failed" ? "error" : job.status === "completed" ? "done"
       : job.status === "cancelled" ? "cancelled" : "running";
     exitCode = job.exitCode;
@@ -1324,7 +1338,7 @@ function buildBashToolNode(
     age = took === undefined ? Math.max(0, ctx.now - job.startedAt) : undefined;
   }
   const text = output.text;
-  const source = shellInput(`${baseId}.run.input`, tool, commandText, cwd, !!ctx.supportsShellKind && !!command);
+  const source = shellInput(`${baseId}.run.input`, tool, commandText, cwd, !!ctx.supportsShellKind && !!command, tspStatus === "running");
   const runChildren: TspNode[] = [source];
   if (text) {
     runChildren.push({
@@ -1341,6 +1355,7 @@ function buildBashToolNode(
     const word = failed
       ? timedOut ? t(locale, "transcript.bash.timedOut")
         : exitCode ? t(locale, "transcript.tool.exit", { code: exitCode }) : t(locale, "transcript.bash.failed")
+      : dispatched ? t(locale, "jobs.dispatched")
       : tspStatus === "done" ? t(locale, "transcript.bash.done")
       : tspStatus === "cancelled" ? t(locale, "transcript.bash.cancelled")
       : job?.status === "queued" ? t(locale, "jobs.queued") : t(locale, "transcript.bash.running");
@@ -1359,8 +1374,9 @@ function buildBashToolNode(
     }
     const facts: string[] = [];
     if (cwd && source.k !== "shell") facts.push(shellText(cwd));
-    if (typeof raw.pid === "number") facts.push(`PID ${raw.pid}`);
-    const handle = job?.commandId ?? job?.id ?? strField(raw, ["command_id", "commandId", "CommandId", "task_id", "taskId", "TaskId"]);
+    const pid = bash?.pid ?? raw.pid;
+    if (typeof pid === "number") facts.push(`PID ${pid}`);
+    const handle = job?.commandId ?? bash?.jobId ?? job?.id ?? strField(raw, ["command_id", "commandId", "CommandId", "task_id", "taskId", "TaskId"]);
     if (handle) {
       const label = t(locale, "transcript.bash.job", { id: shellText(handle) });
       if (job) foot.push({

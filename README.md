@@ -215,7 +215,9 @@ Open `/settings omp`. Each feature is off by default. Start a new session to reg
 - **Semantic Find**: new sessions ask agy to start with `omp_find` for unfamiliar behavior and cross-file flows, not for known files or exact lookups. If ranking fails, times out or gives no useful hits, agy is directed to `omp_grep` for identifiers or `omp_glob` for filenames, or native search if unavailable. Partial results and unranked matches come first; only gaps need more searches. A denied request is not a fallback. Find uses the separately installed OMP CLI and its own search configuration. Queries and code snippets may be sent to its provider.
 - **Read-only workspace tools**: `omp_read` takes 1-based inclusive line ranges. `rg` enables `omp_grep` and `omp_glob`, and `ast-grep` enables `omp_ast_grep`. `omp_lsp` requires `rg` and a `tsserver` installation with the classic TypeScript language service. It supports TS/JS definitions, references and hover without project plugins or `tsconfig`. Tools are limited to the current workspace and omitted when dependencies are absent.
 
-agy chooses whether to call MCP. Editing, writing and commands still use agy's execution and approval flow. `Ctrl+O` expands tool results. Large results show where to continue: apply `next` to the original arguments to read the next range or page. For broad Find results, narrow the directory or read the indicated lines.
+- **Host Bash**: `omp_bash` runs non-interactive commands with `/bin/bash` from the workspace root on macOS/Linux. **This is not a sandbox**: commands have your account's access, including outside the workspace. Each command needs one explicit approval, even in YOLO. Not registered when the terminal sandbox is explicitly enabled at launch. Output streams to the command card; only a bounded snapshot goes back to agy. Use `Esc` to interrupt a foreground turn. Ask for a background job to keep it running after the reply; use `/jobs` to stop it. The timeout is 120 seconds by default (one hour for background jobs), at most one hour. Turning off Host Bash, clearing the session, switching sessions or exiting stops local jobs.
+
+agy chooses whether to call MCP. Edits, file writes and native commands still use agy's execution and approval flow. `Ctrl+O` expands tool results. For paginated results apply `next` to the original arguments to read the next range or page. For broad Find results, narrow the directory or read the indicated lines.
 
 In `/usage` → Details, compare tool calls and returned text sizes. Find's reported model tokens are separate from the main conversation. A tool's result size is not a token count.
 
@@ -235,7 +237,7 @@ In `/usage` → Details, compare tool calls and returned text sizes. Find's repo
 | `/usage` (`/quota`) or `Alt+U` | Account quota, session usage and a rolling year of activity. `Tab` opens details. With usage display enabled, new completed turns contribute daily per-model counts locally, not message text. |
 | `/sessions` (`/resume`) / `/fork` | Page through sessions, search local transcripts, resume or fork. `Alt+E` shows known branches. |
 | `/btw question` · `/tan task` | Start an independent side question or tangent without inheriting main history or granting tool permissions. Omit arguments for history. Focus to follow up; `Esc` returns. |
-| `/jobs` | Inspect background command status, elapsed time and reported output. No independent process control. |
+| `/jobs` | Inspect background commands and output. Stop a selected local `omp_bash` job with `x`. Native jobs are read-only. |
 | `/review` · `/git` | Comment on lines or files, press `P` to draft selected feedback, or compare media revisions. |
 | `/plan-review [file]` | Review a plan, `S` to save as, arrows to choose a model. Confirmation prepares a draft without sending it. |
 | `/mcp add [name]` | Add a project-local server. Saved disabled; review before trusting and enabling. |
@@ -258,7 +260,7 @@ Visual overviews of the runtime boundaries, module dependency layers, and reques
 
 ### System Architecture & Runtime Boundaries
 
-Dual-runtime architecture for Google Antigravity (`agy acp --process-per-session`): the transparent ACP proxy (`agy-acp-omp`) and standalone TSP client (`agy-omp`) share `src/acp/*`, `src/commands/*`, and `src/tsp/resume.ts` (signed OSC 7577 native recovery). Standalone mode hosts the shared loopback `LocalMcp` HTTP server (`agy_ask` forms and opt-in read-only `omp` tools backed by local `omp`, `rg`, `ast-grep`, and `tsserver`), pairs with the Luau plugin (`host.luau` / `window.luau` / `widget.css` polling `agy-omp usage --json` and syncing `tern-locale.json`), and persists `settings.json`, `forks.sqlite`, and `usage.sqlite`.
+Dual-runtime architecture for Google Antigravity (`agy acp --process-per-session`): the transparent ACP proxy (`agy-acp-omp`) and standalone TSP client (`agy-omp`) share `src/acp/*`, `src/commands/*`, and `src/tsp/resume.ts` (signed OSC 7577 native recovery). Standalone mode hosts the shared loopback `LocalMcp` HTTP server (`agy_ask` forms and opt-in `omp` tools backed by local `omp`, `rg`, `ast-grep`, `tsserver` and separately approved Bash), pairs with the Luau plugin (`host.luau` / `window.luau` / `widget.css` polling `agy-omp usage --json` and syncing `tern-locale.json`), and persists `settings.json`, `forks.sqlite`, and `usage.sqlite`.
 
 ![agy-omp System Architecture](docs/diagrams/architecture.svg)
 
@@ -266,7 +268,7 @@ Source HTML: [docs/diagrams/architecture.html](docs/diagrams/architecture.html)
 
 ### Core Module Layers & Dependencies
 
-Four dependency ranks (`7` nodes, `14` edges) showing the collapsed shared leaf layer (`editor/*`, `tsp/*`, `commands/*`, `5 IN`), `src/acp/*` (`3 IN`) connecting to the new read-only `src/tools/*` layer (`2 IN`), and the cross-layer cycle where `src/git/client.ts` imports four `src/ui/*` helpers (`diff-util.ts`, `media.ts`, `review-path.ts`, `transcript.ts`).
+Four dependency ranks (`7` nodes, `14` edges) showing the collapsed shared leaf layer (`editor/*`, `tsp/*`, `commands/*`, `5 IN`), `src/acp/*` (`3 IN`) connecting to the `src/tools/*` layer (`2 IN`), and the cross-layer cycle where `src/git/client.ts` imports four `src/ui/*` helpers (`diff-util.ts`, `media.ts`, `review-path.ts`, `transcript.ts`).
 
 ![agy-omp Core Module Dependency Graph](docs/diagrams/modules.svg)
 
@@ -274,7 +276,7 @@ Source HTML: [docs/diagrams/modules.html](docs/diagrams/modules.html)
 
 ### User Request to TSP Render Flow
 
-End-to-end decision flow from composer submission (`submitComposer()` / `submitPromptText()`): local overlays and isolated `/btw` / `/tan` side turns, `Queue` vs `Steer` handling while busy (paused while `pendingQuestion` is active), `session/request_permission` and loopback `LocalMcp` callbacks (`agy_ask` and paginated read-only `omp` tools), incremental `tsp/differ` rendering, per-tool `/usage` accounting, and optional `omp/prediction` follow-up previews.
+End-to-end decision flow from composer submission (`submitComposer()` / `submitPromptText()`): local overlays and isolated `/btw` / `/tan` side turns, `Queue` vs `Steer` handling while busy (paused while `pendingQuestion` is active), `session/request_permission` and loopback `LocalMcp` callbacks (`agy_ask`, paginated read-only `omp` tools and host Bash), incremental `tsp/differ` rendering, per-tool `/usage` accounting, and optional `omp/prediction` follow-up previews.
 
 ![agy-omp Core Interaction Flow](docs/diagrams/flow.svg)
 

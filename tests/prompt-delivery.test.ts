@@ -236,6 +236,10 @@ test("only new, capable ACP sessions receive guidance; user turns and replay sta
     expect(both).toMatch(/definitions.*omp_lsp/);
     expect(both).toMatch(/Structural.*omp_ast_grep/);
     expect(both).toMatch(/Never bypass a denial/);
+    const bash = routes(["omp_bash"]);
+    expect(bash).toMatch(/omp_bash.*run_command/);
+    expect(bash).not.toMatch(/read-only MCP|omp_find|omp_read/);
+    expect(both).not.toContain("omp_bash");
     const prompt: AcpContentBlock[] = [{ type: "text", text: "/review changes" }];
     await client.prompt("s", prompt);
     expect(calls[2]).toEqual({ sessionId: "s", prompt: [{ type: "text", text: "/review changes" }] });

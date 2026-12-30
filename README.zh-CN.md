@@ -215,7 +215,9 @@ agy 委派任务时，点开托盘卡片或代理状态条即可查看详情。`
 - **语义查找**：新会话会引导 agy 在定位未知实现、分析跨文件流程时先用 `omp_find`，已知文件或精确查找则直接使用对应工具。遇到排序不可用、超时或无有效命中时，按标识符用 `omp_grep`，按文件名用 `omp_glob`，相应工具不可用时才使用原生搜索。先利用已有命中和未排序的字面匹配，只补查缺失部分。权限拒绝不触发回退。Find 使用单独安装的 OMP CLI 和它自己的查找配置，可能向其模型提供商发送查询和代码片段。
 - **只读工作区工具**：`omp_read` 支持从 1 开始、含首尾的行区间；安装 `rg` 可用 `omp_grep`、`omp_glob`，安装 `ast-grep` 可用 `omp_ast_grep`。`omp_lsp` 需要 `rg` 及带经典语言服务的 `tsserver`，提供 TS/JS 定义、引用和悬停信息，不加载项目插件或 `tsconfig`。工具限当前工作区；缺少依赖时不注册对应工具。
 
-agy 自行选择是否调用 MCP。编辑、写入和命令执行仍由 agy 处理并沿用原有审批。`Ctrl+O` 可展开工具结果。大结果会提示从哪里继续：用 `next` 更新原参数即可读取下一段或下一页。Find 命中过多时，可缩小搜索目录或直接读取命中行。
+- **本机 Bash**：`omp_bash` 在 macOS/Linux 上从工作区根目录用 `/bin/bash` 运行非交互命令。**它不受 agy 沙盒限制**，可用当前用户权限访问工作区外的资源。每条命令都需单次审批，YOLO 模式也不例外。启动时显式开启终端沙盒则不注册。命令卡片实时显示输出，只向 agy 返回限长结果。`Esc` 可中断前台回合；要求后台运行时，任务在回复后继续，可在 `/jobs` 中停止。默认超时 120 秒，后台默认 1 小时，上限均为 1 小时。关闭开关、清空或切换会话、退出客户端都会停止本机任务。
+
+agy 自行选择是否调用 MCP。编辑、写入和原生命令仍由 agy 处理并沿用原有审批。`Ctrl+O` 可展开工具结果。分页结果可用 `next` 更新原参数读取下一段或下一页。Find 命中过多时，可缩小搜索目录或直接读取命中行。
 
 在 `/usage` → 详情中可比较各工具的调用次数与返回文本大小。Find 报告的模型 Token 与主会话分开统计；返回文本大小不是 Token 数。
 
@@ -235,7 +237,7 @@ agy 自行选择是否调用 MCP。编辑、写入和命令执行仍由 agy 处�
 | `/usage`（`/quota`）或 `Alt+U` | 查看账号配额、会话用量和近一年活动热力图。`Tab` 切换详情。启用用量显示时，仅在本机按日期和模型累计新完成轮次的计数，不保存消息正文。 |
 | `/sessions`（`/resume`） / `/fork` | 分页浏览、搜索本地会话正文、恢复或分叉会话。`Alt+E` 查看可用的分支关系。 |
 | `/btw 问题` · `/tan 任务` | 独立旁问或支线任务，不自动带入主会话记录，不授予工具权限。省略参数可查看历史，聚焦后可追问，`Esc` 返回。 |
-| `/jobs` | 查看后台命令的状态、用时和已返回的输出；不提供单独停止进程的操作。 |
+| `/jobs` | 查看后台命令的状态、用时和输出。选中本机 `omp_bash` 任务后按 `x` 可停止；原生任务只读。 |
 | `/review` · `/git` | 逐行或按文件批注，按 `P` 把选中的反馈放入草稿；支持媒体前后对比。 |
 | `/plan-review [文件]` | 审阅计划，按 `S` 另存、左右键选模型。确认后先生成草稿，不自动发送。 |
 | `/mcp add [名称]` | 逐步添加项目本地服务器。保存后默认禁用，检查配置后再授权、启用。 |
@@ -258,7 +260,7 @@ agy 自行选择是否调用 MCP。编辑、写入和命令执行仍由 agy 处�
 
 ### 系统架构与运行边界
 
-面向 Google Antigravity（`agy acp --process-per-session`）的双形态运行时架构：透明 ACP 代理（`agy-acp-omp`）与独立 TSP 富终端客户端（`agy-omp`）共用 `src/acp/*`、`src/commands/*` 与 `src/tsp/resume.ts`（带签名的 OSC 7577 原生恢复协议）。独立客户端通过共享 `LocalMcp` 本机回环服务提供 `agy_ask` 表单与可选只读 `omp` 工具（依赖本机 `omp`、`rg`、`ast-grep`、`tsserver`），配合 Luau 插件（`host.luau` / `window.luau` / `widget.css` 轮询 `agy-omp usage --json` 并经 `tern-locale.json` 同步语言）以及本地 `settings.json`、`forks.sqlite` 与 `usage.sqlite` 存储。
+面向 Google Antigravity（`agy acp --process-per-session`）的双形态运行时架构：透明 ACP 代理（`agy-acp-omp`）与独立 TSP 富终端客户端（`agy-omp`）共用 `src/acp/*`、`src/commands/*` 与 `src/tsp/resume.ts`（带签名的 OSC 7577 原生恢复协议）。独立客户端通过共享 `LocalMcp` 本机回环服务提供 `agy_ask` 表单与可选 `omp` 工具（本机 `omp`、`rg`、`ast-grep`、`tsserver` 及单独审批的 Bash），配合 Luau 插件（`host.luau` / `window.luau` / `widget.css` 轮询 `agy-omp usage --json` 并经 `tern-locale.json` 同步语言）以及本地 `settings.json`、`forks.sqlite` 与 `usage.sqlite` 存储。
 
 ![agy-omp 系统架构图](docs/diagrams/architecture.svg)
 
@@ -266,7 +268,7 @@ HTML 源文件：[docs/diagrams/architecture.html](docs/diagrams/architecture.ht
 
 ### 核心模块分层与依赖关系
 
-按运行时依赖深度划分为四层（`7` 节点 / `14` 边）：合并后的共享叶层（`editor/*`、`tsp/*`、`commands/*`）以 `5 IN` 成为最高扇入汇聚点，`src/acp/*`（`3 IN`）衔接新增只读工具层 `src/tools/*`（`2 IN`），同时 `src/git/client.ts` 反向导入 4 个 `src/ui/*` 文件构成跨层依赖环。
+按运行时依赖深度划分为四层（`7` 节点 / `14` 边）：合并后的共享叶层（`editor/*`、`tsp/*`、`commands/*`）以 `5 IN` 成为最高扇入汇聚点，`src/acp/*`（`3 IN`）衔接工具层 `src/tools/*`（`2 IN`），同时 `src/git/client.ts` 反向导入 4 个 `src/ui/*` 文件构成跨层依赖环。
 
 ![agy-omp 核心模块依赖图](docs/diagrams/modules.svg)
 
@@ -274,7 +276,7 @@ HTML 源文件：[docs/diagrams/modules.html](docs/diagrams/modules.html)
 
 ### 用户请求提交到 TSP 上屏主流程
 
-描述输入经 `submitComposer()` 与 `submitPromptText()` 后的完整决策链：本地面板与独立支线分流、忙碌态队列/引导（`pendingQuestion` 期间暂停自动出队）、权限审批与本机 `LocalMcp` 回调（`agy_ask` 与受限分页的只读 `omp` 工具）、`tsp/differ` 增量渲染、`/usage` 工具统计与可选 `omp/prediction` 下一轮提示预测闭环。
+描述输入经 `submitComposer()` 与 `submitPromptText()` 后的完整决策链：本地面板与独立支线分流、忙碌态队列/引导（`pendingQuestion` 期间暂停自动出队）、权限审批与本机 `LocalMcp` 回调（`agy_ask`、受限分页的只读 `omp` 工具和本机 Bash）、`tsp/differ` 增量渲染、`/usage` 工具统计与可选 `omp/prediction` 下一轮提示预测闭环。
 
 ![agy-omp 核心交互流程图](docs/diagrams/flow.svg)
 

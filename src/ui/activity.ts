@@ -1,11 +1,12 @@
 import { type Locale, t } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
-import { shellResult, structuredExitCode } from "./shell.ts";
+import { isOmpBash, shellResult, structuredExitCode } from "./shell.ts";
 import { isWebTool, mcpCall, readLocation, record } from "./tool-input.ts";
 import type { ToolBlock, TranscriptItem } from "./transcript.ts";
 
 // Dispatch and outcome detection must agree about which result fields are native.
 export function toolAction(tool: ToolBlock) {
+  if (isOmpBash(tool)) return "bash";
   const mcp = mcpCall(tool);
   if (mcp) return mcp;
   if (isWebTool(tool)) return "web";
@@ -59,6 +60,10 @@ export type ToolOutcome = "stopped" | "failed" | "completed";
 // Denials and cancellations can carry failure metadata too. Callers counting
 // live work still distinguish pending calls from successful completion.
 export function toolOutcome(tool: ToolBlock): ToolOutcome {
+  if (isOmpBash(tool) && !toolDenied(tool)) {
+    const bash = shellResult(tool).bash;
+    if (bash) return bash.status === "cancelled" ? "stopped" : bash.status === "failed" || bash.exitCode ? "failed" : "completed";
+  }
   if (toolDenied(tool) || toolCancelled(tool)) return "stopped";
   return toolFailed(tool) ? "failed" : "completed";
 }
