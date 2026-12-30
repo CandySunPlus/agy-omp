@@ -20,7 +20,7 @@ interface SessionMeta extends Record<string, unknown> {
 
 function workspaceGuidance(tools: readonly RegisteredTool[]): string {
   const routes: string[] = [];
-  if (tools.some(name => name !== "omp_bash")) {
+  if (tools.some(name => name !== "omp_bash" && name !== "omp_todo")) {
     routes.push("Workspace lookup: use these read-only MCP tools (server omp) instead of native lookups or shell (cat, rg, find) when available.");
   }
   if (tools.includes("omp_find")) {
@@ -37,6 +37,9 @@ function workspaceGuidance(tools: readonly RegisteredTool[]): string {
   if (tools.includes("omp_lsp")) routes.push("TS/JS definitions, references or hover at a known position: omp_lsp.");
   if (tools.includes("omp_ast_grep")) routes.push("Structural code patterns: omp_ast_grep.");
   if (routes.length) routes.push("Merge next into the original arguments to continue.");
+  if (tools.includes("omp_todo")) {
+    routes.push("For 3+ steps or multiple requested tasks, use omp_todo (server omp) instead of update_steps. Initialize before work, list each requested item separately, and mark each done immediately before moving on. Verify completion before finishing. Skip trivial requests.");
+  }
   if (tools.includes("omp_bash")) {
     routes.push("Use omp_bash (server omp) instead of run_command for non-interactive Git commands, builds and tests. Host Bash runs outside the agy sandbox. Use background=true only for requested background jobs; do not append &.");
   }

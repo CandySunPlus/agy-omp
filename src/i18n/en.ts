@@ -405,6 +405,8 @@ export const en = {
   "prefs.omp.findHint": "In new sessions (/new), sends queries, keywords, paths and file contents to OMP providers. Uses quota and may incur charges.",
   "prefs.omp.local": "Read and search files",
   "prefs.omp.localHint": "Enable read, grep, glob and available AST and LSP tools for new sessions (/new).",
+  "prefs.omp.todo": "Track tasks (omp_todo)",
+  "prefs.omp.todoHint": "In new sessions (/new), let agy group tasks by phase and update the live checklist.",
   "prefs.omp.bash": "Run host commands (omp_bash)",
   "prefs.omp.bashHint": "Trusted workspaces only. In new sessions (/new), Bash runs outside the agy sandbox with your privileges, starting in the workspace directory. YOLO approves each command automatically.",
   "prefs.omp.bashUnsupported": "Requires Bash on a POSIX system. Not available on Windows.",

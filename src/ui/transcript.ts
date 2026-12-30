@@ -5,9 +5,9 @@ import type { ShellJobs } from "../acp/jobs.ts";
 import type { ProjectMcpMode } from "../acp/omp-settings.ts";
 import { ompToolNode } from "./omp-tools.ts";
 import type { SubagentView } from "../acp/subagents.ts";
+import type { TodoEntry } from "../acp/todo.ts";
 import type {
   AcpPermissionOption,
-  AcpPlanEntry,
   AcpToolCallContent,
   AcpToolCallLocation,
   AcpToolKind,
@@ -29,6 +29,7 @@ import { formatDiffStat, getToolDiff } from "./diff-util.ts";
 import { type McpCall, type ReadLocation, readLocation, record } from "./tool-input.ts";
 import { argumentSummary, jsonResult, outputValue, readExcerpt, searchResults, toolErrorText, webResults } from "./tool-results.ts";
 import { buildJobWait } from "./jobs.ts";
+import { checklistPhases } from "./todo.ts";
 import { buildTaskBatch, taskBatchEnd, taskState } from "./task-batch.ts";
 import { agentTool, taskBrief, taskModel } from "./task-brief.ts";
 import { replyFigures, writtenFigure } from "./reply-figures.ts";
@@ -91,7 +92,7 @@ export type TranscriptItem =
       marks?: PromptMark[];
     }
   | { id: string; kind: "thought"; at: number; data: ThoughtBlock }
-  | { id: string; kind: "plan"; at: number; entries: AcpPlanEntry[]; status: "running" | "done" | "unfinished" }
+  | { id: string; kind: "plan"; at: number; entries: TodoEntry[]; status: "running" | "done" | "unfinished" }
   | { id: string; kind: "turn"; at: number; durationMs: number; turn: TurnSummary }
   | { id: string; kind: "tool"; at: number; data: ToolBlock }
   | { id: string; kind: "receipt"; at: number; agent: SubagentView }
@@ -155,6 +156,7 @@ export interface UiSettings {
   ompPredictionTimeoutMs?: number;
   ompFind?: boolean;
   ompTools?: boolean;
+  ompTodo?: boolean;
   ompBash?: boolean;
 }
 
@@ -793,36 +795,7 @@ function buildPlanToolNode(
         p: {
           key: "list",
           mode: "full",
-          phases: [
-            {
-              id: "plan",
-              items: item.entries.map((entry, idx) => ({
-                id: `i${idx}`,
-                text: entry.content,
-                status:
-                  entry.status === "completed"
-                    ? "done"
-                    : entry.status === "in_progress" && item.status === "running"
-                      ? "active"
-                      : "pending",
-                ...(entry.priority === "high" || entry.priority === "medium"
-                  ? {
-                      note: [
-                        {
-                          t: t(
-                            locale,
-                            entry.priority === "high"
-                              ? "transcript.plan.priorityHigh"
-                              : "transcript.plan.priorityMedium",
-                          ),
-                          s: entry.priority === "high" ? "warning" : "muted",
-                        },
-                      ],
-                    }
-                  : {}),
-              })),
-            },
-          ],
+          phases: checklistPhases(item.entries, { locale, running: item.status === "running" }),
         },
       },
       ...(next ? [{ id: `${baseId}.remaining`, k: "text", p: {

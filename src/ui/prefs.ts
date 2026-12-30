@@ -395,6 +395,13 @@ function ompSections({ settings, omp }: PrefsBuildContext, locale: Locale): Pref
           control: { k: "switch", on: !!settings.ompTools },
         },
         {
+          id: "ui:ompTodo",
+          label: t(locale, "prefs.omp.todo"),
+          hint: t(locale, "prefs.omp.todoHint"),
+          ...changedMeta(!!settings.ompTodo, off),
+          control: { k: "switch", on: !!settings.ompTodo },
+        },
+        {
           id: "ui:ompBash",
           label: t(locale, "prefs.omp.bash"),
           hint: t(locale, "prefs.omp.bashHint"),

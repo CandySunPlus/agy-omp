@@ -181,7 +181,7 @@ describe("Native OMP Prefs Builder", () => {
       expect(row("omp:model").disabled).toBeUndefined();
       expect(row("ui:ompPrediction").disabled).toBeTruthy();
       expect(row("ui:ompPredictionTimeoutMs").control).toMatchObject({ k: "number", value: 5000 });
-      for (const id of ["ompPrediction", "ompAlternatives", "ompFind", "ompTools", "ompBash"]) {
+      for (const id of ["ompPrediction", "ompAlternatives", "ompFind", "ompTools", "ompTodo", "ompBash"]) {
         expect(row(`ui:${id}`).control).toEqual({ k: "switch", on: false });
       }
       for (const id of ["ompPrediction", "ompFind"]) {
@@ -211,6 +211,7 @@ describe("Native OMP Prefs Builder", () => {
       expect(row("omp:model").disabled).toMatch(/No chat models|Could not load|unavailable/);
       expect(row("omp:refresh").disabled).toBeUndefined();
       expect(row("ui:ompTools").disabled).toBeUndefined();
+      expect(row("ui:ompTodo").disabled).toBeUndefined();
       if (process.platform !== "win32") expect(row("ui:ompBash").disabled).toBeUndefined();
       expect(row("ui:ompPrediction").disabled).toBeTruthy();
       if (omp.state === "unavailable") expect(row("ui:ompFind").disabled).toBeTruthy();
@@ -667,10 +668,11 @@ describe("AgyOmpApp Prefs Search & Focus Parity", () => {
     change("ui:ompAlternatives", true);
     change("ui:ompPredictionTimeoutMs", 8000);
     change("ui:ompTools", true);
+    change("ui:ompTodo", true);
     const launch = { cwd: process.env.XDG_CONFIG_HOME!, splash: false };
     expect(new AgyOmpApp(launch)["settings"]).toMatchObject({
       ompPredictionModel: model, ompPrediction: true, ompAlternatives: true,
-      ompPredictionTimeoutMs: 8000, ompTools: true, ompFind: false, syncAgySettings: false,
+      ompPredictionTimeoutMs: 8000, ompTools: true, ompTodo: true, ompFind: false, syncAgySettings: false,
     });
     change("ui:ompPredictionTimeoutMs", null);
     internal.handleTspEvent(chooseModel);
@@ -737,7 +739,7 @@ if [ "$1" = --version ]; then echo ${version}; else echo '{"models":[{"selector"
   test("without OMP, bad saved opt-ins stay off and local preferences still work", async () => {
     const h = createPrefsAppHarness({
       ompPredictionModel: "unqualified", ompPrediction: true, ompFind: "false",
-      ompTools: 1, ompAlternatives: "true", ompPredictionTimeoutMs: "oops",
+      ompTools: 1, ompTodo: "false", ompAlternatives: "true", ompPredictionTimeoutMs: "oops",
     });
     const path = process.env.PATH;
     try {
@@ -747,12 +749,14 @@ if [ "$1" = --version ]; then echo ${version}; else echo '{"models":[{"selector"
       await h.flush();
       expect(h.app["ompCatalog"]?.state).toBe("unavailable");
       expect(h.app["settings"]).toMatchObject({
-        ompPrediction: false, ompFind: false, ompTools: false, ompAlternatives: false, ompPredictionTimeoutMs: 5000,
+        ompPrediction: false, ompFind: false, ompTools: false, ompTodo: false, ompAlternatives: false, ompPredictionTimeoutMs: 5000,
       });
-      for (const item of ["ui:ompPrediction", "ui:ompFind", "ui:ompTools"]) {
+      for (const item of ["ui:ompPrediction", "ui:ompFind", "ui:ompTodo"]) {
         h.internal.handleTspEvent({ ev: "change", sf: "acp", id: PREFS_NODE_ID, item, value: true });
       }
-      expect(h.app["settings"]).toMatchObject({ ompPrediction: false, ompFind: false, ompTools: true });
+      expect(h.app["settings"]).toMatchObject({ ompPrediction: false, ompFind: false, ompTodo: true, ompTools: false });
+      h.internal.handleTspEvent({ ev: "change", sf: "acp", id: PREFS_NODE_ID, item: "ui:ompTools", value: true });
+      expect(h.app["settings"].ompTools).toBe(true);
     } finally {
       if (path === undefined) delete process.env.PATH;
       else process.env.PATH = path;

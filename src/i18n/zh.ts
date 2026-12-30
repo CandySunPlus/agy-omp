@@ -409,6 +409,8 @@ export const zh: Record<EnMessageKey, string> = {
   "prefs.omp.findHint": "在新会话（/new）中向 OMP 服务商发送查询、关键词、路径和文件内容，消耗额度且可能产生费用。",
   "prefs.omp.local": "读取和搜索文件",
   "prefs.omp.localHint": "在新会话（/new）中启用 read、grep、glob 及可用的 AST 和 LSP 工具。",
+  "prefs.omp.todo": "跟踪待办任务（omp_todo）",
+  "prefs.omp.todoHint": "在新会话（/new）中，允许 agy 按阶段组织任务并实时更新待办清单。",
   "prefs.omp.bash": "在主机上执行命令（omp_bash）",
   "prefs.omp.bashHint": "仅在可信工作区启用。新会话（/new）中，Bash 在 agy 沙箱外以你的用户权限执行命令，初始目录为工作区目录。YOLO 模式会自动放行每条命令。",
   "prefs.omp.bashUnsupported": "需要 POSIX 系统上的 Bash，不支持 Windows。",

@@ -1,4 +1,6 @@
 import { resolve } from "node:path";
+import type { AcpToolCallData } from "../acp/types.ts";
+import { decodeTodo } from "../acp/todo.ts";
 import { pathToFileURL } from "node:url";
 import { detectSecretsInText, redactSecretsInText } from "../editor/secrets.ts";
 import { type Locale, t } from "../i18n/index.ts";
@@ -40,6 +42,10 @@ function presentable(tool: ToolBlock) {
 // dig into arbitrary nested objects or pair it with a nearby call by time.
 function payload(tool: ToolBlock, method: ToolName): { d: Fields; source?: string } | undefined {
   if (!presentable(tool)) return;
+  return mcpPayload(tool, method);
+}
+
+function mcpPayload(tool: Pick<AcpToolCallData, "rawOutput" | "content">, method: ToolName | "omp_todo"): { d: Fields; source?: string } | undefined {
   for (let value of [tool.rawOutput, tool.content]) {
     // A saved ACP text block may itself contain the MCP envelope or block array.
     for (let depth = 0; depth <= 2; depth++) {
@@ -65,6 +71,21 @@ function payload(tool: ToolBlock, method: ToolName): { d: Fields; source?: strin
       value = next;
     }
   }
+}
+
+export function isTodoCall(call: AcpToolCallData): boolean {
+  const input = record(call.rawInput);
+  const server = input?.ServerName ?? input?.serverName ?? input?.server;
+  const method = input?.ToolName ?? input?.toolName;
+  if ((server != null && server !== "omp") || (method != null && method !== "omp_todo")) return false;
+  if (call.name === "mcp_omp_omp_todo") return true;
+  if (call.name && call.name !== call.kind && !/^(?:tool|other|mcp|call_mcp_tool)$/.test(call.name)) return false;
+  return call.title === "Run mcp_omp_omp_todo" || call.title === "mcp_omp_omp_todo" ||
+    call.title === "MCP Tool omp_todo" || (server === "omp" && method === "omp_todo");
+}
+
+export function todoSnapshot(call: AcpToolCallData) {
+  return decodeTodo(mcpPayload(call, "omp_todo")?.d);
 }
 
 function ompIdentity(tool: ToolBlock) {

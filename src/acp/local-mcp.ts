@@ -20,7 +20,8 @@ export abstract class LocalMcp {
 
   constructor(private readonly name: string, private readonly tools: Definition[]) {}
 
-  protected abstract call(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown> | null>;
+  protected abstract call(name: string, args: Record<string, unknown>, signal: AbortSignal,
+    meta?: Record<string, unknown>): Promise<Record<string, unknown> | null>;
 
   start(): AcpMcpServerHttp {
     if (this.descriptor) return this.descriptor;
@@ -73,7 +74,7 @@ export abstract class LocalMcp {
         const signal = AbortSignal.any([controller.signal, request.signal]);
         this.running.set(id, { name: params.name, controller });
         try {
-          const answer = await this.call(params.name, params.arguments, signal);
+          const answer = await this.call(params.name, params.arguments, signal, record(params._meta) ? params._meta : undefined);
           if (signal.aborted || turn !== this.turn) return failure("Call cancelled");
           return answer ? result(answer) : error(-32602, "Invalid arguments");
         } catch (e) {

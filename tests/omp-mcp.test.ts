@@ -8,13 +8,14 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OmpTools, registeredTools } from "../src/acp/omp-tools.ts";
+import { newSessionGuidance } from "../src/acp/conversation.ts";
 import { ompCopyText, ompToolNode } from "../src/ui/omp-tools.ts";
 import type { ToolBlock } from "../src/ui/transcript.ts";
 
-async function call(url: string, id: number, name: string, args: Record<string, unknown>) {
+async function call(url: string, id: number, name: string, args: Record<string, unknown>, _meta?: Record<string, string>) {
   const res = await fetch(url, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+    body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args, _meta } }),
   });
   return JSON.parse(await res.text()).result;
 }
@@ -62,6 +63,72 @@ async function withWorkspace(run: (app: AgyOmpApp, cwd: string) => Promise<void>
     await rm(cwd, { recursive: true, force: true });
   }
 }
+
+test("Todo alone is eager, renders live phases, and resumes from the last acknowledged snapshot", async () => {
+  await withWorkspace(async app => {
+    app["settings"].ompTools = false;
+    app["settings"].ompTodo = true;
+    await app["startNewSession"]();
+    const server = app["ompServer"]!;
+    const descriptor = server.start();
+    const tools = registeredTools([descriptor]);
+    const caps = { _meta: { antigravity: { systemPrompt: { append: true } } } };
+    const meta = newSessionGuidance(caps, undefined, false, tools)._meta?.antigravity;
+    expect(meta).toMatchObject({ eagerMcpServers: ["omp"] });
+    expect(meta?.systemPrompt?.append).toMatch(/omp_todo.*instead of update_steps/);
+    expect(meta?.systemPrompt?.append).not.toContain("read-only MCP");
+    server.beginTurn();
+    const result = await call(descriptor.url, 1, "omp_todo", { op: "init", list: [
+      { phase: "Build", items: ["Compile"] }, { phase: "Check", items: ["Verify"] },
+    ] });
+    const send = (id: string, rawOutput: unknown) => {
+      app["handleSessionUpdate"]("original", {
+        sessionUpdate: "tool_call", toolCallId: id, title: "Run mcp_omp_omp_todo", status: "in_progress",
+      });
+      app["handleSessionUpdate"]("original", {
+        sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", rawOutput,
+      });
+    };
+    send("init", result);
+    const child = await call(descriptor.url, 2, "omp_todo", { op: "drop" }, {
+      "antigravity.google/conversation_id": "child", "antigravity.google/root_conversation_id": "original",
+    });
+    expect(child.isError).toBeTrue();
+    const done = await call(descriptor.url, 3, "omp_todo", { op: "done", task: "Compile" });
+    send("done", done);
+    app["handleSessionUpdate"]("original", { sessionUpdate: "plan", entries: [] });
+    app["handleSessionUpdate"]("original", {
+      sessionUpdate: "tool_call", toolCallId: "fallback", name: "update_steps",
+      status: "completed", rawInput: { steps: [{ title: "Wrong", status: "done" }] },
+    });
+    const { main, dock } = app["buildRegions"]();
+    const cards = main.c?.filter(n => n.p?.role === "omp.tool.todo");
+    expect(cards).toHaveLength(1);
+    expect(cards?.[0]?.p?.target).toBe("1/2");
+    const phases = [
+      { title: "Build", items: [{ text: "Compile", status: "done" }] },
+      { title: "Check", items: [{ text: "Verify", status: "active" }] },
+    ];
+    expect(cards?.[0]?.c?.[0]?.p?.phases).toMatchObject(phases);
+    expect(dock.c?.find(n => n.id === "dock.activity")?.c?.find(n => n.k === "checklist")?.p?.phases).toMatchObject(phases);
+    await app["startNewSession"]();
+    const fresh = app["ompServer"]!;
+    fresh.beginTurn(app["todoEntries"]);
+    expect(page(await call(fresh.start().url, 4, "omp_todo", { op: "view" })).entries).toEqual([]);
+    app["handleSessionUpdate"]("original", {
+      sessionUpdate: "tool_call", toolCallId: "replay", title: "MCP Tool omp_todo", status: "completed",
+      content: [{ type: "content", content: done.content[0] }],
+    });
+    app["finishPlan"]();
+    fresh.beginTurn(app["todoEntries"]);
+    const continued = await call(fresh.start().url, 5, "omp_todo", { op: "done", task: "Verify" });
+    expect(page(continued).entries).toMatchObject([{ status: "completed" }, { status: "completed" }]);
+    app["handleSessionUpdate"]("original", { sessionUpdate: "plan", entries: [{ content: "Native", priority: "low", status: "pending" }] });
+    expect(app["latestPlanEntries"][0]?.content).toBe("Native");
+    app["updateOmpPrefs"]({ ompTodo: false });
+    expect((await call(fresh.start().url, 6, "omp_todo", { op: "view" })).isError).toBeTrue();
+  });
+});
 
 async function bashWorkspace(app: AgyOmpApp) {
   app["settings"].ompTools = false;

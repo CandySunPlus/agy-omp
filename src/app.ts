@@ -72,7 +72,6 @@ import type {
   AcpMcpServer,
   AcpNewSessionResult,
   AcpPermissionOption,
-  AcpPlanEntry,
   AcpRequestPermissionParams,
   AcpSessionModeState,
   AcpSessionUpdate,
@@ -123,6 +122,7 @@ import { captureMedia, mediaText, updateToolMedia } from "./ui/media.ts";
 import { type DetectedSecret, detectSecretsInText, redactSecretsInText } from "./editor/secrets.ts";
 import { AskServer } from "./acp/ask.ts";
 import { OmpTools } from "./acp/omp-tools.ts";
+import type { TodoEntry } from "./acp/todo.ts";
 import type { BashRequest } from "./acp/bash.ts";
 import { Prediction } from "./omp/prediction.ts";
 import { AskState } from "./ui/ask-state.ts";
@@ -271,7 +271,7 @@ import {
 } from "./ui/transcript.ts";
 import { applyShellAction, isOmpBash, shellApprovalNotes, shellOutput } from "./ui/shell.ts";
 import { safeToolOutput } from "./ui/tool-results.ts";
-import { ompCopyText } from "./ui/omp-tools.ts";
+import { isTodoCall, ompCopyText, todoSnapshot } from "./ui/omp-tools.ts";
 import { isPendingQuestionTool, QUIET_MS, requestReport, type TurnSummary, TurnTrace } from "./ui/turn.ts";
 import { performUpdate } from "./updater.ts";
 import { AGY_OMP_VERSION } from "./version.ts";
@@ -682,7 +682,9 @@ export class AgyOmpApp {
   private childTurn?: ChildTurn;
   private loadingSessionId?: string;
   private pendingSteps = new Map<string, AcpToolCallData>();
-  private latestPlanEntries: AcpPlanEntry[] = [];
+  private latestPlanEntries: TodoEntry[] = [];
+  private todoEntries: TodoEntry[] = [];
+  private todoOwnsPlan = false;
   private toolsExpandedAll = false;
   private planCollapsed = false;
   private toast: ToastData | null = null;
@@ -1942,6 +1944,7 @@ export class AgyOmpApp {
       }
       this.ompServer?.dispose();
       this.ompServer = candidate;
+      if (target === "new") this.todoEntries = [];
       this.activeMcpServers = servers;
       candidate = undefined;
       this.applySessionState(res);
@@ -2090,6 +2093,7 @@ export class AgyOmpApp {
     if (expected && expected !== sessionId && (this.busy || this.loadingSessionId || history ||
       this.subagents?.all.some(agent => agent.conversationId === sessionId))) return;
     this.request?.observe(update, now);
+    if (update.sessionUpdate === "plan" && this.todoOwnsPlan) return;
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
       const id = update.toolCallId;
       const pending = this.pendingSteps.get(id);
@@ -2099,12 +2103,18 @@ export class AgyOmpApp {
       const isSteps =
         (call.name === "update_steps" || call.title === "Run update_steps" || call.title === "update_steps") &&
         !this.toolsByCallId.has(id);
-      if (isSteps && call.status !== "failed" && call.status !== "completed") {
+      const isTodo = !isSteps && !this.toolsByCallId.has(id) && isTodoCall(call);
+      if ((isSteps || isTodo) && call.status !== "failed" && call.status !== "completed") {
         this.pendingSteps.set(id, call);
         return;
       }
-      const entries = isSteps && call.status === "completed" ? readAgySteps(call.rawInput) : undefined;
+      const entries = call.status !== "completed" ? undefined :
+        isSteps ? readAgySteps(call.rawInput) : isTodo ? todoSnapshot(call) : undefined;
       if (entries) {
+        if (isTodo) {
+          this.todoEntries = entries;
+          this.todoOwnsPlan = true;
+        } else if (this.todoOwnsPlan) return;
         this.finishOpenThoughts();
         this.finishOpenText();
         update = { sessionUpdate: "plan", entries };
@@ -3374,6 +3384,8 @@ export class AgyOmpApp {
         this.activeTextItem = null;
         this.activePlanItem = null;
         this.latestPlanEntries = [];
+        this.todoEntries = [];
+        this.todoOwnsPlan = false;
         this.toolsByCallId.clear();
         this.resetSessionWork();
         this.stopSubagents();
@@ -3549,6 +3561,7 @@ export class AgyOmpApp {
   }
 
   private finishPlan(): void {
+    this.todoOwnsPlan = false;
     if (this.activePlanItem?.status === "running") {
       this.activePlanItem.status = "unfinished";
       this.latestPlanEntries = this.activePlanItem.entries.map(entry =>
@@ -3675,7 +3688,7 @@ export class AgyOmpApp {
       this.workingState = { kind: "key", key: "common.working" };
       this.request = new TurnTrace(this.getModelLabel(), Date.now(), promptItemId, () => this.scheduleRender());
       this.askServer.beginTurn();
-      this.ompServer?.beginTurn();
+      this.ompServer?.beginTurn(this.todoEntries);
       this.streamChars = 0;
       this.streamStartedAt = null;
       this.tokensPerSec = 0;
@@ -4058,6 +4071,8 @@ export class AgyOmpApp {
     this.activeTextItem = null;
     this.activePlanItem = null;
     this.latestPlanEntries = [];
+    this.todoEntries = [];
+    this.todoOwnsPlan = false;
     this.toolsByCallId.clear();
     this.resetSessionWork();
     this.stopSubagents();
@@ -5159,7 +5174,10 @@ export class AgyOmpApp {
       }
       if (!markdown && this.latestPlanEntries.length > 0) {
         const lines = ["# Execution Plan", ""];
+        let phase: string | undefined;
         for (const entry of this.latestPlanEntries) {
+          if (entry.phase && entry.phase !== phase) lines.push(`## ${entry.phase}`, "");
+          phase = entry.phase;
           const box = entry.status === "completed" ? "x" : entry.status === "in_progress" ? "~" : " ";
           lines.push(`- [${box}] ${entry.content}`);
         }
@@ -5793,7 +5811,9 @@ export class AgyOmpApp {
     this.prediction?.cancel();
     Object.assign(this.settings, patch);
     if (patch.ompBash === false && this.pendingPermission?.hostBash) this.resolvePermission("deny");
-    if (patch.ompFind === false || patch.ompTools === false || patch.ompBash === false) this.ompServer?.revokeDisabled();
+    if (patch.ompFind === false || patch.ompTools === false || patch.ompBash === false || patch.ompTodo === false) {
+      this.ompServer?.revokeDisabled();
+    }
     const result = updateOmpSettings(patch);
     if (!result.ok) this.showToast("error", this.t("notice.optionUpdateFailed"), result.error);
     this.scheduleRender();
@@ -5869,6 +5889,7 @@ export class AgyOmpApp {
       return this.updateOmpPrefs({ ompFind: value === true });
     }
     if (itemId === "ui:ompTools") return this.updateOmpPrefs({ ompTools: value === true });
+    if (itemId === "ui:ompTodo") return this.updateOmpPrefs({ ompTodo: value === true });
     if (itemId === "ui:ompBash") return this.updateOmpPrefs({ ompBash: value === true && process.platform !== "win32" });
 
     if (itemId === "ui:language") {
@@ -10216,6 +10237,7 @@ function loadSettings(): UiSettings {
   merged.ompPredictionTimeoutMs = normalizePredictionTimeout(parsed.ompPredictionTimeoutMs);
   merged.ompFind = parsed.ompFind === true;
   merged.ompTools = parsed.ompTools === true;
+  merged.ompTodo = parsed.ompTodo === true;
   merged.ompBash = parsed.ompBash === true;
   merged.gitViewMode =
     parsed.gitViewMode === "file" ||
