@@ -539,13 +539,13 @@ local function render_usage_widget(): { [string]: any }
 	local used7d = if bwk and type(bwk.usedPct) == "number" then bwk.usedPct else 0
 	local view: { [string]: any } = {
 		text = if snap then format_combined_inline(snap, b5h, bwk) else "—",
-		tone = `h{used5h}-w{used7d}`,
+		tone = string.format("h%02d-w%02d", used5h, used7d),
 		card = build_card_rows(zh),
 	}
 	if snap == nil then
 		return view
 	end
-	-- The bar and native single-ring fallback show the most used window.
+	-- The bar shows the most used window.
 	local remaining = clamp01(snap.primaryRemainingFraction)
 	if remaining ~= nil then
 		view.value = 1 - remaining

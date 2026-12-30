@@ -23,17 +23,57 @@
 	background: var(--t2);
 }
 
-/* Keep the native ring's slot and fall back to it without a window sheet. */
-#widgetbar .wg[data-widget='agy-omp/usage'][data-style='ring'] {
+/* Tern can keep data-style="text" after the actual meter changes.
+   Only manifest CSS travels with host widgets. Decode hNN-wNN by digit. */
+#widgetbar .wg[data-widget='agy-omp/usage']:has(> .wg-ring) {
+	&[data-tone^='h1'] { --h-tens: 10%; }
+	&[data-tone^='h2'] { --h-tens: 20%; }
+	&[data-tone^='h3'] { --h-tens: 30%; }
+	&[data-tone^='h4'] { --h-tens: 40%; }
+	&[data-tone^='h5'] { --h-tens: 50%; }
+	&[data-tone^='h6'] { --h-tens: 60%; }
+	&[data-tone^='h7'] { --h-tens: 70%; }
+	&[data-tone^='h8'] { --h-tens: 80%; }
+	&[data-tone^='h9'] { --h-tens: 90%; }
+	&[data-tone^='h100'] { --h-tens: 100%; }
+	&[data-tone*='1-w'] { --h-ones: 1%; }
+	&[data-tone*='2-w'] { --h-ones: 2%; }
+	&[data-tone*='3-w'] { --h-ones: 3%; }
+	&[data-tone*='4-w'] { --h-ones: 4%; }
+	&[data-tone*='5-w'] { --h-ones: 5%; }
+	&[data-tone*='6-w'] { --h-ones: 6%; }
+	&[data-tone*='7-w'] { --h-ones: 7%; }
+	&[data-tone*='8-w'] { --h-ones: 8%; }
+	&[data-tone*='9-w'] { --h-ones: 9%; }
+
+	&[data-tone*='-w1'] { --w-tens: 10%; }
+	&[data-tone*='-w2'] { --w-tens: 20%; }
+	&[data-tone*='-w3'] { --w-tens: 30%; }
+	&[data-tone*='-w4'] { --w-tens: 40%; }
+	&[data-tone*='-w5'] { --w-tens: 50%; }
+	&[data-tone*='-w6'] { --w-tens: 60%; }
+	&[data-tone*='-w7'] { --w-tens: 70%; }
+	&[data-tone*='-w8'] { --w-tens: 80%; }
+	&[data-tone*='-w9'] { --w-tens: 90%; }
+	&[data-tone$='-w100'] { --w-tens: 100%; }
+	&[data-tone$='1'] { --w-ones: 1%; }
+	&[data-tone$='2'] { --w-ones: 2%; }
+	&[data-tone$='3'] { --w-ones: 3%; }
+	&[data-tone$='4'] { --w-ones: 4%; }
+	&[data-tone$='5'] { --w-ones: 5%; }
+	&[data-tone$='6'] { --w-ones: 6%; }
+	&[data-tone$='7'] { --w-ones: 7%; }
+	&[data-tone$='8'] { --w-ones: 8%; }
+	&[data-tone$='9'] { --w-ones: 9%; }
 	& .wg-ring {
 		width: 15px;
 		height: 15px;
-		visibility: var(--agy-native, visible);
+		visibility: hidden;
 	}
 
 	&::before, &::after {
 		content: "";
-		display: var(--agy-rings, none);
+		display: block;
 		position: absolute;
 		left: 18px;
 		top: 50%;
@@ -44,12 +84,12 @@
 	}
 
 	&::before {
-		background: conic-gradient(var(--t2) var(--agy-5h), var(--l2) 0%);
+		background: conic-gradient(var(--t2) calc(var(--h-tens, 0%) + var(--h-ones, 0%)), var(--l2) 0%);
 		mask-image: radial-gradient(circle, transparent 5.5px, black 6px 7px, transparent 7.5px);
 	}
 
 	&::after {
-		background: conic-gradient(var(--t2) var(--agy-7d), var(--l2) 0%);
+		background: conic-gradient(var(--t2) calc(var(--w-tens, 0%) + var(--w-ones, 0%)), var(--l2) 0%);
 		mask-image: radial-gradient(circle, transparent 2.5px, black 3px 4px, transparent 4.5px);
 	}
 }
