@@ -484,12 +484,12 @@ local function bucket_short_window(bucket: { [string]: any }): string
 end
 
 local function format_bucket_inline(bucket: { [string]: any }): string?
-	local rem = bucket.remainingPct
-	if type(rem) ~= "number" or rem ~= rem then
+	local used = bucket.usedPct
+	if type(used) ~= "number" or used ~= used then
 		return nil
 	end
 	local win = bucket_short_window(bucket)
-	local pct = tostring(math.floor(rem + 0.5)) .. "%"
+	local pct = tostring(math.floor(used + 0.5)) .. "%"
 	return if win ~= "" then (win .. " " .. pct) else pct
 end
 
@@ -545,9 +545,10 @@ local function render_usage_widget(): { [string]: any }
 		text = format_combined_inline(snap),
 		card = build_card_rows(zh),
 	}
-	local value = clamp01(snap.primaryRemainingFraction)
-	if value ~= nil then
-		view.value = value
+	-- Tern draws one meter, so show the most used window.
+	local remaining = clamp01(snap.primaryRemainingFraction)
+	if remaining ~= nil then
+		view.value = 1 - remaining
 	end
 	local series = extract_series(snap.series)
 	if #series > 0 then

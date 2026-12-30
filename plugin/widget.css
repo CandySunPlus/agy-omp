@@ -1,5 +1,24 @@
-/* Preserve the gap between quota windows; Tern lays out each style. */
+#widgetbar .wg[data-widget='agy-omp/usage'] {
+	position: relative;
+}
 #widgetbar .wg[data-widget='agy-omp/usage'] .wg-v {
 	white-space: pre;
 	font-variant-numeric: tabular-nums;
+}
+
+/* Only bar mode has a track. Leave room for the native leading icon. */
+#widgetbar .wg[data-widget='agy-omp/usage'] .wg-bar {
+	position: absolute;
+	left: 18px;
+	right: 0;
+	bottom: 0;
+	width: auto;
+	height: 2px;
+	overflow: hidden;
+	border-radius: 999px;
+	background: var(--l2);
+}
+
+#widgetbar .wg[data-widget='agy-omp/usage'] .wg-fill {
+	background: var(--t2);
 }
