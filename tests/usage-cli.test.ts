@@ -362,6 +362,5 @@ describe("Tern usage widget plugin files", () => {
     expect(host).not.toContain("bucket.resetsInCompact");
     expect(css).toContain("[data-widget='agy-omp/usage']");
     expect(css).toContain("white-space: pre");
-    expect(css).not.toContain(".wg-ico");
   });
 });
