@@ -32,3 +32,41 @@ Google 说明 [`agy acp` 使用 stdio 上的 ACP v1](https://antigravity.google/
 - [共享服务器](https://antigravity.google/docs/cli/agent-view#shared-local-cli-server)、[Hub](https://antigravity.google/docs/cli/hub) 和 [SDK 流式接口](https://antigravity.google/docs/sdk/streaming)：公开说明中未找到可订阅既有 ACP 会话工具参数增量的接口。这是文档范围内的结论，不代表内部没有此类数据。
 
 对当前版本，客户端可以在首条调用到达时立即展示真实参数或后续 diff，不能把之前的静默解释成已知的写入进度。若上游愿意支持，最小改动是先发 `pending`，随后以同一 `toolCallId` 更新 `rawInput` 快照，并明确哪次输入已定稿；预览不得直接触发写入或授权。
+
+## Gemini 的参数流与 agy 的边界
+
+- [Gemini API 迁移示例](https://ai.google.dev/gemini-api/docs/migrate-to-interactions#streaming_tools_and_function_calls)中，`gemini-2.5-flash-lite` 的流式 `generateContent` 在一个块里返回完整 `functionCall.args`。[Interactions API](https://ai.google.dev/gemini-api/docs/interactions/streaming) 设 `stream: true` 后，客户端函数调用先以 `step.start` 给出名称和 ID，再按步骤索引拼接 `step.delta` 中的 `arguments_delta.arguments` JSON 字符串，收齐后才执行。
+- [Google Cloud 的 `streamGenerateContent`](https://docs.cloud.google.com/gemini/platform/models/tools/function-calling#streaming-fc)（v1、v1beta1）对 Gemini 3 及以后模型（不含 Gemini 3.1 Flash-Lite）可设 `toolConfig.functionCallingConfig.streamFunctionCallArguments: true`。按 `functionCall.partialArgs[].jsonPath` 组装参数；片段的 `willContinue` 表示同一字符串还有后文，调用级 `willContinue` 为 `false` 或省略才表示本次调用结束。末块可能是空的 `functionCall`，不一定重发全文。
+
+[托管 Antigravity Agent](https://ai.google.dev/gemini-api/docs/antigravity-agent#supported-tools) 区分沙箱文件工具和客户端自定义函数；[本地 SDK](https://antigravity.google/docs/sdk/reference) 的 `response.tool_calls` 报告去重后的工具调用，`args` 是字典。两者都不能证明 `agy acp` 在上述 `gemini-4-neon` 会话中使用了哪种模型接口、是否请求或收到了参数分片。
+
+## 等待发生在哪一层
+
+[上游 #2983](https://github.com/google-antigravity/antigravity-cli/issues/2983) 包含最小复现及脱敏时间线。这里讨论一次调用**首次出现之前**的静默，不是[多工具一起等待执行](https://github.com/google-antigravity/antigravity-cli/issues/2166)或[工具已经启动后缺少进度](https://github.com/google-antigravity/antigravity-cli/issues/1961)。
+
+在 macOS arm64 上只读检查 `agy 1.6.6` 的 Go 函数表和直接调用点，发现三个不同的阶段：
+
+1. **模型请求与解码。** `CodeAssistClient.GenerateStream` 的请求构造路径调用 `ccpa.buildRequest → buildToolConfig`。在这个构造函数里没有看到显式设置 `StreamFunctionCallArguments`。接收端却有 `convertResponse → convertPart → convertFunctionCall → convertPartialArgs`，后者会构造 `ArgumentsDelta`。能解析分片，不代表此次请求开启了分片。
+2. **生成与建步。** `Machine.applyModelChunk` 调用 `modelStreamConsumer.applyChunk` 做聚合；`flushToolCall` 只整理暂存数据。找到的 `createToolStep` 直接调用点位于 `modelStreamConsumer.finish`，由 `completeModelAttempt` 等完成路径调用。即使底层有分片，把它转成可执行工具步骤也不是逐片进行的。
+3. **ACP 通知。** `sendStepUpdatesForGen` 分别处理文本、思考和工具。工具路径 `sendToolAndInteractionUpdates` 从步骤取出 `effectiveToolCall`，记录调用并发送 JSON-RPC 通知。未发现 ACP 直接订阅上述 `ArgumentsDelta` 的证据。
+
+这是发布二进制中的静态调用关系，不是某次请求的完整运行栈，也不能排除其他模型路径或后续配置覆盖。仅改客户端的 JSON 解析或刷新频率无法补出未发送的数据。
+
+### 去掉前端和 worker 的对照
+
+直接启动 `agy acp`，空客户端能力、无 MCP，同样请求 100 行。仅在回环 CONNECT 转发器记录加密字节数及时间，不终止 TLS。下表是单次样例，时间从发送 `session/prompt` 起算。
+
+| 实验 | 观察 |
+| --- | --- |
+| 原生写入 | Cloud Code 活跃连接在 3.638–8.751 秒无入站字节。9.145 秒收到尾部数据，9.148 秒首次看到完整输入，9.152 秒工具完成。 |
+| 仅返回同样文本 | 2.813–6.297 秒收到 26 个 `agent_message_chunk`，拼接与预期一致。 |
+| 写入前先发简短预告 | 4.709 秒收到预告，8.774 秒才看到完整参数。能交代意图，但没有持续进度。 |
+| 只延迟一小段尾部数据 | 8.583 秒收到的 27 字节密文暂不转发，9.985 秒放行，9.987 秒才出现完整工具调用。 |
+
+由此能确定：这次等待的大部分时间里，连接没有向本机送来新数据；另一次延迟末段也相应延迟了调用可见时点。**不能**把 27 字节认定为某种特定 SSE 事件，也不能仅凭密文区分模型生成、服务端聚合和网络缓冲。
+
+### 可行的绕行：文本草稿 + 一次提交
+
+独立实验让同一回合先输出正文，再调用只带一次性草稿编号的本地 MCP 工具。首段在 4.516 秒到达，10.193 秒收到工具调用时已收齐 26 段，10.194 秒收到单次审批，10.195 秒进入 MCP 写入，临时文件 100 行校验通过。没有把正文再作为工具参数生成一次。改善的是**首段可见时间**，没有证明总耗时下降。
+
+实验仅允许新建一个预先指定的临时文件，核对会话、工具调用、草稿编号和已知测试正文，拒绝不匹配的调用。它不是原生工具拦截，也不是产品开关。一般文件没有已知答案，不能把普通回复直接当作写入指令。实际使用需要明确的草稿边界、路径与版本校验、完整 diff 审批、取消即丢弃以及防止重放；多文件和精确保留空白尚未验证。
