@@ -12,6 +12,7 @@ import type { EditorState } from "../src/editor/state.ts";
 import type { KeyEvent, TspEvent, TspNode } from "../src/tsp/types.ts";
 import type { ToastData, TranscriptItem, UiSettings } from "../src/ui/transcript.ts";
 import type { TurnTrace } from "../src/ui/turn.ts";
+import { sessionUsage } from "../src/ui/usage-dashboard.ts";
 import { UsageHistory } from "../src/usage-history.ts";
 
 interface DeferredPrompt {
@@ -236,6 +237,39 @@ test("only new, capable ACP sessions receive guidance; user turns and replay sta
   }
 });
 
+test("session/load keeps Find's reported duration without timing replayed tool updates", async () => {
+  const { internal } = createHarness();
+  const send = (update: AcpSessionUpdate) => internal.handleSessionUpdate("saved", update);
+  internal.acp.loadSession = async sessionId => {
+    send({ sessionUpdate: "tool_call", toolCallId: "native", name: "read_file", status: "in_progress" });
+    send({ sessionUpdate: "tool_call_update", toolCallId: "native", status: "failed" });
+    send({ sessionUpdate: "tool_call", toolCallId: "find", title: "Run mcp_omp_omp_find", status: "in_progress" });
+    send({
+      sessionUpdate: "tool_call_update", toolCallId: "find", status: "completed",
+      content: [{ type: "content", content: {
+        type: "text", text: JSON.stringify({ tool: "omp_find", query: "load", hits: [], elapsedMs: 125 }),
+      } }],
+    });
+    return { sessionId, configOptions: [] };
+  };
+  await internal.resumeSession("saved");
+  const tools = sessionUsage(internal.items, true).tools;
+  expect(tools?.[0]).toMatchObject({ name: "read_file", failed: 1 });
+  expect(tools?.[0]).not.toHaveProperty("elapsedMs");
+  expect(tools?.[1]).toMatchObject({ name: "omp_find", completed: 1, elapsedMs: 125 });
+
+  try {
+    const now = Date.now();
+    setSystemTime(now);
+    send({ sessionUpdate: "tool_call", toolCallId: "live", name: "read_file", status: "in_progress" });
+    setSystemTime(now + 75);
+    send({ sessionUpdate: "tool_call_update", toolCallId: "live", status: "completed" });
+    expect(sessionUsage(internal.items, true).tools?.[0]).toMatchObject({ completed: 1, failed: 1, elapsedMs: 75 });
+  } finally {
+    setSystemTime();
+  }
+});
+
 test("copy on a replayed OMP read preserves indentation rather than copying the MCP envelope", () => {
   const { internal } = createHarness();
   const text = "  return price;\n";
@@ -348,6 +382,42 @@ describe("optional follow-up suggestions", () => {
       }
     });
   }
+
+  for (const [label, text, collapsed, remove] of [
+    ["10 lines", "line\n".repeat(9) + "end", false, false],
+    ["11 lines", "line\n".repeat(10) + "end", true, true],
+    ["1000 characters", "x".repeat(1000), false, false],
+    ["1001 characters", "x".repeat(1001), true, false],
+  ] as const) {
+    test(`pasting ${label} hides the selected alternative until ${remove ? "chip removal" : "undo"}`, async () => {
+      const { app, internal, publish } = await pendingPrediction();
+      await publish();
+      using request = spyOn(app["prediction"], "request");
+      internal.handleKey(keyEvt("down", { alt: true }));
+      internal.handlePaste(text);
+      expect(internal.editor.text).toBe(collapsed ? app["pastedTexts"][0].token : text);
+      expect(JSON.stringify(internal.buildRegions().dock)).not.toContain('"ghost":');
+      if (remove) {
+        internal.handleTspEvent({ ev: "action", act: `remove-paste=${app["pastedTexts"][0].n}` });
+      } else {
+        internal.handleTspEvent({ ev: "undo", id: "dock.composer.line.input" });
+      }
+      expect(internal.editor.text).toBe("");
+      expect(JSON.stringify(internal.buildRegions().dock)).toContain('"ghost":"Show me the changes"');
+      internal.handleKey(keyEvt("tab"));
+      expect(internal.editor.text).toBe("Show me the changes");
+      expect(request).not.toHaveBeenCalled();
+    });
+  }
+
+  test("pasting and undoing a text chip in one frame aborts a pending prediction", async () => {
+    const h = await pendingPrediction();
+    h.internal.handlePaste("x".repeat(1001));
+    h.internal.handleTspEvent({ ev: "undo", id: "dock.composer.line.input" });
+    expect(h.signal.aborted).toBe(true);
+    await h.publish();
+    h.checkDismissed();
+  });
 
   test("clearing a draft restores the selected alternative without another model request", async () => {
     const { app, internal, publish } = await pendingPrediction();

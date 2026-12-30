@@ -141,7 +141,7 @@ test("live and saved content-only Grep pages copy ordered context without envelo
 test("compact Find copies every scored range and separates unranked matches", () => {
   const stats = { requests: 3, inputTokens: 12 };
   const ranked = compact("omp_find", { query: "click", hits: [hit], stats, elapsedMs: 900 });
-  expect(ompToolUsage(ranked)).toMatchObject({ method: "omp_find", stats, elapsedMs: 900 });
+  expect(ompToolUsage(ranked)).toMatchObject({ method: "omp_find", inputTokens: 12, elapsedMs: 900 });
   const copied = ompCopyText(ranked);
   expect(copied).toContain("src/a #1.ts · score 0.72");
   expect(copied).toContain("src/a #1.ts:20-21 0.85 line 20\n  next");
@@ -150,6 +150,40 @@ test("compact Find copies every scored range and separates unranked matches", ()
   ] });
   expect(ompCopyText(literal)).toBe("Unranked literal matches:\na.ts:3 click()");
   expect(ompToolNode("t", literal, cwd, false, "en")?.c?.[1].c?.[1].p?.text).toBe("click()");
+});
+
+test("Find copy redacts assignments before adding location prefixes", () => {
+  const snippet = "password=Ab12Cd34Ef56Gh78; click()";
+  const block = compact("omp_find", {
+    query: "click", hits: [{ ...hit, ranges: [{ ...hit.ranges[0], snippet }] }],
+    lexicalFallback: [{ rel: "a.ts", line: 3, snippet }],
+  });
+  const copied = ompCopyText(block);
+  expect(copied).toContain("src/a #1.ts:5-6 0.85 password=[REDACTED:credential]; click()");
+  expect(copied).toContain("a.ts:3 password=[REDACTED:credential]; click()");
+});
+
+test("Find usage keeps measured bytes and only exposes individually validated counters", () => {
+  const details = {
+    query: "文", hits: [], elapsedMs: 1.5,
+    stats: { requests: 3, inputTokens: 0, outputTokens: 7, private: "ignored" },
+  };
+  const bytes = Buffer.byteLength(JSON.stringify({ tool: "omp_find", ...details }));
+  expect(ompToolUsage(compact("omp_find", details))).toStrictEqual({
+    method: "omp_find", bytes, elapsedMs: 1.5, inputTokens: 0, outputTokens: 7,
+  });
+  const partial = { ...details, elapsedMs: -1, stats: { inputTokens: 1.5, outputTokens: 0 } };
+  expect(ompToolUsage(compact("omp_find", partial))).toStrictEqual({
+    method: "omp_find", bytes: Buffer.byteLength(JSON.stringify({ tool: "omp_find", ...partial })), outputTokens: 0,
+  });
+  const legacy = { ...details, stats: { inputTokens: 10, outputTokens: -1 } };
+  expect(ompToolUsage(tool("omp_find", legacy))).toStrictEqual({ method: "omp_find", elapsedMs: 1.5, inputTokens: 10 });
+  const invalid = { ...details, elapsedMs: Infinity, stats: { inputTokens: -1, outputTokens: Number.MAX_SAFE_INTEGER + 1 } };
+  expect(ompToolUsage(tool("omp_find", invalid))).toStrictEqual({ method: "omp_find" });
+  const broken = { ...details, hits: [null] };
+  expect(ompToolUsage(compact("omp_find", broken))).toStrictEqual({
+    method: "omp_find", bytes: Buffer.byteLength(JSON.stringify({ tool: "omp_find", ...broken })),
+  });
 });
 
 test("compact Glob and multiline AST copy only the result, preserving repeated locations", () => {
@@ -178,6 +212,44 @@ test("Read and LSP keep the original text separate from their continuation argum
   }
 });
 
+test("cards ignore malformed and cross-tool cursors without losing truncation or legacy text", () => {
+  const read = { path: "a.ts", start: 1, end: 1, totalLines: 3 };
+  const glob = { pattern: "*", files: ["a.ts"] };
+  const search = { pattern: "f", matches: [] };
+  const lsp = { path: "a.ts", operation: "hover" };
+  const unsafe = Number.MAX_SAFE_INTEGER + 1;
+  for (const [method, details, next] of [
+    ["omp_read", read, { offset: 0 }],
+    ["omp_read", read, { start: 2, offset: 0 }],
+    ["omp_read", read, { start: 0 }],
+    ["omp_read", read, { start: 1.5 }],
+    ["omp_read", read, { start: unsafe }],
+    ["omp_read", read, { start: 2, column: 0 }],
+    ["omp_read", read, { start: 2, column: unsafe }],
+    ["omp_glob", glob, { start: 1 }],
+    ["omp_glob", glob, { offset: -1 }],
+    ["omp_grep", search, { offset: 1, column: 1 }],
+    ["omp_grep", search, { offset: unsafe }],
+    ["omp_ast_grep", search, { start: 1, column: 2 }],
+    ["omp_lsp", lsp, { start: 2 }],
+    ["omp_lsp", lsp, { offset: 1.5 }],
+    ["omp_find", { query: "q", hits: [] }, { offset: 1 }],
+    ["omp_find", { query: "q", hits: [] }, { start: 2 }],
+  ] as const) {
+    const block = tool(method, { ...details, truncated: true, next, text: "legacy" });
+    const meta = JSON.stringify(ompToolNode("t", block, cwd, false, "en")?.p?.meta);
+    expect(meta).not.toContain("Next page:");
+    expect(meta.toLowerCase()).toContain("truncated");
+    expect(ompCopyText(block)).toBe("legacy");
+  }
+  for (const [method, details] of [
+    ["omp_glob", glob], ["omp_grep", search], ["omp_ast_grep", search], ["omp_lsp", lsp],
+  ] as const) {
+    const card = render(method, { ...details, truncated: true, next: { offset: 0 } });
+    expect(JSON.stringify(card?.p?.meta)).toContain("Next page: offset=0");
+  }
+});
+
 test("untrusted compact rows, mixed methods and malformed paging data never supply clipboard or card fields", () => {
   for (const block of [
     compact("omp_glob", { pattern: "*", files: [".env"], truncated: false }),
@@ -185,10 +257,13 @@ test("untrusted compact rows, mixed methods and malformed paging data never supp
     compact("omp_find", { query: "q", hits: [], lexicalFallback: [{ rel: "../a", line: 1, snippet: "private" }], stats: { requests: 3 } }),
     compact("omp_read", { path: "../a", start: 1, end: 1, totalLines: 1, truncated: false, text: "private" }),
     compact("omp_lsp", { operation: "hover", path: "a", text: { value: "private" } }),
+    tool("omp_lsp", { path: "a", text: "private" }),
+    tool("omp_grep", { pattern: 3, matches: [], truncated: false, text: "private" }),
+    tool("omp_find", { query: "q", hits: [null], text: "private", stats: { inputTokens: 1 } }),
   ]) {
     expect(ompToolNode("t", block, cwd, false, "en")).toBeUndefined();
     expect(ompCopyText(block)).toBe("");
-    expect(ompToolUsage(block)?.stats).toBeUndefined();
+    expect(ompToolUsage(block)?.inputTokens).toBeUndefined();
   }
   const block = compact("omp_find", { query: "q", hits: [], stats: { requests: 3 }, next: { offset: "private" }, hint: ["private"] });
   expect(JSON.stringify(ompToolNode("t", block, cwd, false, "en"))).not.toContain("private");

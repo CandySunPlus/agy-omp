@@ -54,6 +54,15 @@ export function toolFailed(tool: ToolBlock, exitCode = extractToolExitCode(tool)
     (out?.result != null && !!mcpCall(tool) && failedOutput(record(out.result)));
 }
 
+export type ToolOutcome = "stopped" | "failed" | "completed";
+
+// Denials and cancellations can carry failure metadata too. Callers counting
+// live work still distinguish pending calls from successful completion.
+export function toolOutcome(tool: ToolBlock): ToolOutcome {
+  if (toolDenied(tool) || toolCancelled(tool)) return "stopped";
+  return toolFailed(tool) ? "failed" : "completed";
+}
+
 // ACP has no exploration kind. Only accept known read-only names for `other`;
 // a title, intent or shell command mentioning a read isn't evidence of one.
 const EXPLORATION_NAMES: Record<string, true> = {
@@ -80,7 +89,7 @@ function exploration(item: TranscriptItem | undefined): ToolBlock | undefined {
   if (tool.kind !== "read" && tool.kind !== "search") {
     if (tool.kind !== "other" || !Object.hasOwn(EXPLORATION_NAMES, tool.name.toLowerCase())) return;
   }
-  if (toolFailed(tool) || toolCancelled(tool) || tool.content.some((part) => part.type !== "content")) return;
+  if (toolOutcome(tool) !== "completed" || tool.content.some((part) => part.type !== "content")) return;
   return tool;
 }
 

@@ -2429,7 +2429,7 @@ export class AgyOmpApp {
       if (data.kind) tool.kind = data.kind;
       if (data.status) {
         tool.status = data.status;
-        if (data.status === "completed" || data.status === "failed") {
+        if (!this.loadingSessionId && (data.status === "completed" || data.status === "failed")) {
           tool.endedAt = now;
         }
       }
@@ -3526,7 +3526,7 @@ export class AgyOmpApp {
     }
     return Boolean(this.settings.ompPrediction && this.settings.ompPredictionModel && !this.disposed &&
       this.sessionId && !this.connectionError && !this.connecting && !this.busy && !this.loadingSessionId &&
-      !this.attachedImages.length && !this.pastedTexts.length && !this.queuedPrompts.length &&
+      !this.attachedImages.length && !this.queuedPrompts.length &&
       !this.pendingPermission && !this.pendingSecretPaste && !this.hasPendingQuestion() &&
       !this.sideTurns?.focused && !this.sideTurns?.history && !this.fleet.to && !this.fleet.peek &&
       !this.fleet.thread && !this.fleet.sending && this.overlay.type === "none");
@@ -9657,8 +9657,9 @@ export class AgyOmpApp {
 
   private scheduleRender(): void {
     // Draft edits hide published choices but still abort pending work, even within one frame.
-    if (this.prediction.active && (!this.hasPredictionContext() || (this.editor.text && !this.prediction.text))) {
-      this.prediction.cancel();
+    if (this.prediction.active) {
+      if (!this.hasPredictionContext()) this.prediction.cancel();
+      else if (this.editor.text) this.prediction.cancelPending();
     }
     if (this.renderScheduled || this.disposed) return;
     this.renderScheduled = true;

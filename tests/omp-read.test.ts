@@ -139,6 +139,34 @@ test("rejects invalid UTF-8 and binary data even beyond requested lines", async 
   }
 });
 
+test("reads typed token references but rejects credentials outside the requested TypeScript range", async () => {
+  const { cwd, read } = fixture("");
+  const path = "extension.ts";
+  const source = [
+    "export interface TokenizerExtension {",
+    '  level: "block" | "inline";',
+    "  /** The callback used to recognize an extension token when the lexer visits a new input position. */",
+    "  tokenizer: TokenizerExtensionFunction;",
+    "}",
+    "function render(name: string, token: RendererTokenMap[K]) {",
+    '  const sessionToken = currentSessionToken ?? ""',
+    "  return { token: currentSessionToken };",
+    "}",
+  ].join("\n");
+  writeFileSync(join(cwd, path), source);
+  const range = { path, start: 4, end: 4 };
+  expect((await read(range)).text).toBe("  tokenizer: TokenizerExtensionFunction;");
+  for (const line of [
+    "// password=WinterMeadowLantern(prod)",
+    "// | apiKey: WinterMeadowLantern | staging |",
+    "// token: WinterMeadowLantern [prod]",
+    'const options = { token: "currentSessionToken" };',
+  ]) {
+    writeFileSync(join(cwd, path), `${source}\n${line}`);
+    await expect(read(range)).rejects.toThrow("potential credentials");
+  }
+});
+
 test("allows ordinary TypeScript but blocks credentials anywhere before extracting ranges", async () => {
   const source = [
     "private pendingSecretPaste: PendingSecretPaste | null = null;",

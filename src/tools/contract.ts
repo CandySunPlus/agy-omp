@@ -22,6 +22,33 @@ export function fitsTool(name: ToolName, result: ToolResult): boolean {
   return Buffer.byteLength(toolJSON(name, result)) <= MAX_TOOL_BYTES;
 }
 
+// All text cursors use UTF-16 units. Never start a page on a low surrogate.
+export function utf16Boundary(text: string, index: number): number {
+  const unit = text.charCodeAt(index);
+  return unit >= 0xdc00 && unit <= 0xdfff ? index - 1 : index;
+}
+
+// Try the entire page first. Only bisect on overflow, accounting for the
+// actual JSON escaping and cursor on each attempt. Skip known oversize pages.
+export function fitPage<N extends ToolName>(
+  name: N, limit: number, build: (size: number) => ToolResult<N> | undefined,
+): ToolResult<N> | undefined {
+  let best: ToolResult<N> | undefined;
+  let low = 1, high = limit;
+  let size = high;
+  while (low <= high) {
+    const result = build(size);
+    if (result && fitsTool(name, result)) {
+      best = result;
+      low = size + 1;
+    } else {
+      high = size - 1;
+    }
+    size = Math.floor((low + high) / 2);
+  }
+  return best;
+}
+
 export type ToolContext = { cwd: string; signal: AbortSignal };
 export type Tool<N extends ToolName = ToolName> = {
   [K in N]: {

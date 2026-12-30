@@ -175,6 +175,7 @@ test("tool totals use final call IDs, observed UTF-8 result text and the same ou
     done, call("failed", { rawOutput: { exitCode: 1, stderr: "err" }, endedAt: now + 200 }),
     call("denied", { status: "failed", approved: "denied" }), call("cancelled", { status: "cancelled" }),
     call("running", { status: "in_progress" }), call("pending", { status: "pending" }),
+    call("approval", { pendingApproval: { title: "Allow?", options: [], selectedOptionId: "" } }),
     call("replay", { name: "read_file", kind: "read", rawOutput: { private: "structured payload" } }),
   ];
   const session = sessionUsage(items, true);
@@ -185,12 +186,15 @@ test("tool totals use final call IDs, observed UTF-8 result text and the same ou
   expect(sessionUsage(items, false).tools).toBeUndefined();
   // A late ACP update replaces the snapshot, including its outcome.
   done.data.content = [{ type: "content", content: { type: "text", text: "b" } }];
+  expect(sessionUsage(items, true).tools?.[0]).toMatchObject({ completed: 1, failed: 1, bytes: 4 });
   done.data.exitCode = 2;
   expect(sessionUsage(items, true).tools?.[0]).toMatchObject({ completed: 0, failed: 2, bytes: 4 });
+  done.data.approved = "denied";
+  expect(sessionUsage(items, true).tools?.[0]).toMatchObject({ completed: 0, failed: 1, stopped: 3 });
 });
 
 test("Find eager and replay results are measured once, without merging provider usage into ACP", () => {
-  const result = (stats: object) => JSON.stringify({ tool: "omp_find", query: "private 雪", hits: [], stats, elapsedMs: 25 });
+  const result = (stats: object) => JSON.stringify({ tool: "omp_find", query: "private 雪", hits: [], stats, elapsedMs: 25.5 });
   const live = result({ inputTokens: 12, outputTokens: 0, cost: 12345 });
   const saved = result({ inputTokens: 7, outputTokens: -1 });
   const eager = call("live", {
@@ -206,7 +210,7 @@ test("Find eager and replay results are measured once, without merging provider 
   const bytes = Buffer.byteLength(live) + Buffer.byteLength(saved);
   const session = sessionUsage(items, true);
   expect(session.tools).toEqual([
-    { name: "omp_find", completed: 2, failed: 0, stopped: 0, bytes, elapsedMs: 225, inputTokens: 19, outputTokens: 0 },
+    { name: "omp_find", completed: 2, failed: 0, stopped: 0, bytes, elapsedMs: 225.5, inputTokens: 19, outputTokens: 0 },
   ]);
   expect(session.totals).toEqual({ turns: 0 });
   expect(sessionUsage(items, true)).toEqual(session);
@@ -217,10 +221,27 @@ test("Find eager and replay results are measured once, without merging provider 
   const details = JSON.stringify(buildUsageOverlay({ ...data, tab: "details" }, "en"));
   expect(details).toContain("omp_find");
   expect(details).toContain(`${bytes} B (UTF-8)`);
-  expect(details).toContain("Elapsed 225ms");
+  expect(details).toContain("Elapsed 226ms");
   expect(details).toContain("Find provider tokens (separate from ACP): Input 19 · Output 0");
   expect(details).not.toMatch(/private|12345/);
   expect(JSON.stringify(buildUsageOverlay({ ...data, tab: "details" }, "zh"))).toContain("输入 19 · 输出 0");
+});
+
+test("late Find updates replace replay counters and prefer even zero local elapsed time", () => {
+  const result = { tool: "omp_find", query: "sample", hits: [], stats: { inputTokens: 0, outputTokens: 1.5 }, elapsedMs: 0 };
+  const item = call("find", { name: "mcp_omp_omp_find", rawOutput: result });
+  const totals = () => sessionUsage([item], true).tools;
+  expect(totals()).toEqual([
+    { name: "omp_find", completed: 1, failed: 0, stopped: 0, inputTokens: 0, elapsedMs: 0 },
+  ]);
+  item.data.rawOutput = { ...result, stats: { outputTokens: 7 }, elapsedMs: 4 };
+  expect(totals()).toEqual([
+    { name: "omp_find", completed: 1, failed: 0, stopped: 0, outputTokens: 7, elapsedMs: 4 },
+  ]);
+  item.data.endedAt = now;
+  expect(totals()?.[0]?.elapsedMs).toBe(0);
+  item.data.status = "failed";
+  expect(totals()).toEqual([{ name: "omp_find", completed: 0, failed: 1, stopped: 0, elapsedMs: 0 }]);
 });
 
 test("tool names never come from private labels, arguments or forged provider results", () => {

@@ -18,12 +18,7 @@ type SearchPage = {
   fileCount: number;
 };
 
-// Merge next into the original arguments. A clipped single line can resume
-// at a column; result lists resume at a zero-based item offset.
-export type PageInfo = {
-  next?: { start: number; column?: number } | { offset: number };
-  hint?: string;
-};
+type OffsetPage = { next?: { offset: number } };
 export type ToolDetails = {
   omp_find: {
     query: string;
@@ -37,12 +32,16 @@ export type ToolDetails = {
     stats: Record<string, number>;
     elapsedMs: number;
     truncated?: boolean;
-  } & PageInfo;
-  omp_read: { path: string; start: number; end: number; totalLines: number; truncated: boolean } & PageInfo;
-  omp_grep: SearchPage & { caseSensitive: boolean; matches: Match[]; context: Match[]; matchCount: number } & PageInfo;
-  omp_glob: SearchPage & { files: string[] } & PageInfo;
-  omp_ast_grep: { pattern: string; matches: Match[]; truncated: boolean } & PageInfo;
-  omp_lsp: { operation: string; path: string; truncated?: boolean } & PageInfo;
+    hint?: string;
+  };
+  omp_read: {
+    path: string; start: number; end: number; totalLines: number; truncated: boolean;
+    next?: { start: number; column?: number };
+  };
+  omp_grep: SearchPage & OffsetPage & { caseSensitive: boolean; matches: Match[]; context: Match[]; matchCount: number; hint?: string };
+  omp_glob: SearchPage & OffsetPage & { files: string[] };
+  omp_ast_grep: OffsetPage & { pattern: string; matches: Match[]; truncated: boolean; hint?: string };
+  omp_lsp: OffsetPage & { operation: string; path: string; truncated?: boolean };
 };
 
 export type ToolName = keyof ToolDetails;

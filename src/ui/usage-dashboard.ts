@@ -4,7 +4,7 @@ import { type Locale, type MessageKey, t } from "../i18n/index.ts";
 import { isToolName } from "../tools/results.ts";
 import type { TspNode, TspScrollBy } from "../tsp/types.ts";
 import { calendarStart, counters, type DailyUsage, daysAgo, localDay, modelName, reported } from "../usage-history.ts";
-import { toolCancelled, toolDenied, toolFailed } from "./activity.ts";
+import { type ToolOutcome, toolOutcome } from "./activity.ts";
 import { buildActionButton, formatCompact, formatDuration, wrapButtonsGroup } from "./composer.ts";
 import { ompToolUsage } from "./omp-tools.ts";
 import type { ContextPanelData, FileTreeNode, UsagePanelData } from "./overlays.ts";
@@ -77,31 +77,28 @@ function resultBytes(tool: ToolBlock) {
   return bytes;
 }
 
-type ToolMeasurement = Pick<ToolBlock, "name" | "title" | "kind" | "content" | "media" | "rawInput" |
-  "rawOutput" | "status" | "approved" | "exitCode"> & Pick<ToolUsage, "bytes" | "elapsedMs" | "inputTokens" | "outputTokens"> & {
+// ACP mutates the block but replaces content and raw snapshots. Local timing
+// is read on every refresh and need not invalidate parsed result measurements.
+const measurementFields: readonly (keyof ToolBlock)[] = [
+  "content", "rawOutput", "rawInput", "status", "approved", "exitCode", "name", "title", "kind", "media",
+];
+type ToolMeasurement = Pick<ToolUsage, "bytes" | "elapsedMs" | "inputTokens" | "outputTokens"> & {
+  snapshot: readonly unknown[];
   label: string;
-  outcome: "completed" | "stopped" | "failed";
+  outcome: ToolOutcome;
 };
-
-// The panel refreshes while open. ACP mutates the block but replaces content
-// and raw snapshots, so reuse the measurement until a relevant field changes.
 const measurements = new WeakMap<ToolBlock, ToolMeasurement>();
 
 function measureTool(tool: ToolBlock): ToolMeasurement {
-  const { name, title, kind, content, media, rawInput, rawOutput, status, approved, exitCode } = tool;
   const m = measurements.get(tool);
-  if (m && m.content === content && m.rawOutput === rawOutput && m.rawInput === rawInput &&
-    m.status === status && m.approved === approved && m.exitCode === exitCode &&
-    m.name === name && m.title === title && m.kind === kind && m.media === media) return m;
+  if (m && measurementFields.every((field, i) => m.snapshot[i] === tool[field])) return m;
   const omp = ompToolUsage(tool);
-  const stats = omp?.stats;
   const result: ToolMeasurement = {
-    name, title, kind, content, media, rawInput, rawOutput, status, approved, exitCode,
-    label: omp?.method ?? nativeName(name),
-    outcome: toolDenied(tool) || toolCancelled(tool) ? "stopped" : toolFailed(tool) ? "failed" : "completed",
+    snapshot: measurementFields.map(field => tool[field]),
+    label: omp?.method ?? nativeName(tool.name),
+    outcome: toolOutcome(tool),
     bytes: omp?.bytes ?? resultBytes(tool), elapsedMs: omp?.elapsedMs,
-    inputTokens: typeof stats?.inputTokens === "number" ? stats.inputTokens : undefined,
-    outputTokens: typeof stats?.outputTokens === "number" ? stats.outputTokens : undefined,
+    inputTokens: omp?.inputTokens, outputTokens: omp?.outputTokens,
   };
   measurements.set(tool, result);
   return result;
@@ -119,7 +116,7 @@ function toolUsage(calls: Map<string, ToolBlock>) {
     }
     row[m.outcome]++;
     const elapsed = tool.endedAt == null ? m.elapsedMs : tool.endedAt - tool.startedAt;
-    if (reported(elapsed)) row.elapsedMs = (row.elapsedMs ?? 0) + elapsed;
+    if (elapsed != null && Number.isFinite(elapsed) && elapsed >= 0) row.elapsedMs = (row.elapsedMs ?? 0) + elapsed;
     if (reported(m.bytes)) row.bytes = (row.bytes ?? 0) + m.bytes;
     if (reported(m.inputTokens)) row.inputTokens = (row.inputTokens ?? 0) + m.inputTokens;
     if (reported(m.outputTokens)) row.outputTokens = (row.outputTokens ?? 0) + m.outputTokens;

@@ -75,6 +75,9 @@ test("cycles only distinct safe alternatives, wraps both ways and clears the sel
   prediction.cycle(1);
   prediction.cycle(1);
   prediction.cycle(1);
+  prediction.cancelPending();
+  expect(prediction.text).toBe("看一下改动");
+  expect(prediction.position).toBe("3/4");
   prediction.cancel();
   expect(changes).toEqual(["测试一下", "提交吧", "测试一下", "Run it", "看一下改动", undefined]);
   expect(prediction.position).toBeUndefined();

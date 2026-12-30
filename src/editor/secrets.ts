@@ -30,25 +30,33 @@ function isPlausiblePlaceholder(value: string): boolean {
   return false;
 }
 
-// An identifier-shaped value alone is not evidence of code: env files and
-// pasted credentials can look exactly the same. Require source syntax too.
-function isSourceReference(text: string, key: string, keyStart: number, op: string, value: string, end: number): boolean {
-  const before = text.slice(Math.max(0, keyStart - 64), keyStart);
-  const after = text.slice(end, end + 32);
-  const declaration = /\b(?:const|let|var)\s+$/.test(before) || key.startsWith("this.");
-  if (/^[ \t]*\(/.test(after) && /^[A-Za-z_]\w*$/.test(value)) {
-    return declaration || (after.startsWith("(") && /[a-z]/.test(key));
-  }
-
+// Require local source syntax. Names alone, even a matching key and type,
+// are ambiguous in pasted credentials. Keep mixed alphanumeric values guarded.
+function isSourceReference(text: string, match: RegExpExecArray, value: string, end: number): boolean {
   if (!/^[A-Za-z]+$/.test(value) || !/[a-z][A-Z]/.test(value)) return false;
-  if (op === "=") return declaration && /^[ \t]*;/.test(after);
+  const key = match[2]!;
+  const keyStart = match.index + match[0].indexOf(match[1] || key);
+  const before = text.slice(Math.max(0, keyStart - 256), keyStart);
+  const after = text.slice(end, end + 64);
+  if (match[1]) return match[3] === ":" && /\bcase\s+$/.test(before) && after.startsWith("(");
 
-  // Type annotations and object literals passed to functions.
-  if (/^[A-Z]/.test(value)) {
-    if (/^[ \t]*[|&<\[]/.test(after)) return true;
-    if (key.length === value.length && key === value[0]!.toLowerCase() + value.slice(1)) return true;
+  const declaration = /\b(?:const|let|var|public|protected|private|readonly|static)[ \t]+$/.test(before);
+  const field = /\b(?:class|interface)\s+\w[^{}]*\{(?:[^{}]*[;\n\r])?[ \t]*$/.test(before);
+  if (match[3] === "=") {
+    // A trailing parenthesis may just be an environment label, e.g. (prod).
+    if (!declaration && !field && !key.startsWith("this.")) return false;
+    return /^(?:\(|\??\.[a-zA-Z_$]|[ \t]*(?:;|$|[\r\n}]|\?\?|\|\||&&|\/\/))/.test(after);
   }
-  return /\(\s*\{\s*$/.test(before) && /^\s*[,}]/.test(after);
+
+  // Object literals in returns, initializers and calls, including later properties.
+  if (/^(?:\(|\s*[,}])/.test(after) && /(?:\breturn\b|[=(])\s*\{(?:[^{}]*,)?\s*$/.test(before)) return true;
+
+  // Type annotations. A pipe or bracket on its own can be Markdown or a label.
+  if (!/^[A-Z]/.test(value)) return false;
+  if (/^[ \t]*;/.test(after) && /(?:[;{]|\*\/)\s*$/.test(before)) return true;
+  const parameter = /\((?:[^(){}]*,)?\s*$/.test(before);
+  if (!declaration && !field && !parameter) return false;
+  return /^(?:\[|<|[ \t]*(?:[|&=,;})]|$|[\r\n]))/.test(after);
 }
 
 function makePreviewEdges(raw: string): { head: string; tail: string } {
@@ -126,7 +134,7 @@ export function detectSecretsInText(text: string): DetectedSecret[] {
 
   // 5. Inspect a value only after a credential key. A non-secret key
   // must not consume a subsequent assignment as its value.
-  const keyRe = /(?:^|[\s,{;])(["']?)([\w.-]+)\1\s*([:=])/g;
+  const keyRe = /(?:^|[\s,(|{;])(["']?)([\w.-]+)\1\s*([:=])/g;
   const valueRe = /\s*(["'`]?)([\w/+=-]{16,})\1/y;
   for (const match of text.matchAll(keyRe)) {
     const key = match[2]!;
@@ -137,10 +145,7 @@ export function detectSecretsInText(text: string): DetectedSecret[] {
     if (!val || isPlausiblePlaceholder(val)) continue;
     const quote = value![1]!;
     const start = valueRe.lastIndex - quote.length - val.length;
-    if (!match[1] && !quote) {
-      const keyStart = match.index + match[0].indexOf(key);
-      if (isSourceReference(text, key, keyStart, match[3]!, val, start + val.length)) continue;
-    }
+    if (!quote && isSourceReference(text, match, val, start + val.length)) continue;
     candidates.push({
       kind: "Credential",
       raw: val,

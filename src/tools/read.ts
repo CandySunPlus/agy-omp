@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { detectSecretsInText } from "../editor/secrets.ts";
-import { fitsTool, MAX_TOOL_BYTES, type Tool, type ToolResult, workspacePath } from "./contract.ts";
+import { fitPage, MAX_TOOL_BYTES, type Tool, type ToolResult, utf16Boundary, workspacePath } from "./contract.ts";
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_LINES = 500;
@@ -43,31 +43,6 @@ async function readText(path: string, signal: AbortSignal): Promise<string> {
 
 type Page = ToolResult<"omp_read">;
 
-// Try the entire range first. Only search shorter prefixes if the actual
-// JSON (including the path, escaping, and next cursor) doesn't fit.
-function largestPage(limit: number, page: (count: number) => Page | undefined): Page | undefined {
-  let best: Page | undefined;
-  let low = 1;
-  let high = limit;
-  let count = high;
-  while (low <= high) {
-    const result = page(count);
-    if (result && fitsTool("omp_read", result)) {
-      best = result;
-      low = count + 1;
-    } else {
-      high = count - 1;
-    }
-    count = Math.floor((low + high) / 2);
-  }
-  return best;
-}
-
-function splitsPair(source: string, index: number): boolean {
-  const unit = source.charCodeAt(index);
-  return unit >= 0xdc00 && unit <= 0xdfff;
-}
-
 function excerpt(source: string, path: string, start: number, last: number, column: number): Page {
   let totalLines = 0;
   let from = 0;
@@ -79,7 +54,7 @@ function excerpt(source: string, path: string, start: number, last: number, colu
     totalLines++;
     if (totalLines === start) {
       from = pos + column - 1;
-      if (column > 1 && (from >= stop || splitsPair(source, from))) throw new Error("Invalid column on start line");
+      if (column > 1 && (from >= stop || utf16Boundary(source, from) !== from)) throw new Error("Invalid column on start line");
     }
     if (totalLines >= start && totalLines <= last && stops.length < MAX_LINES) stops.push(stop);
     pos = stop + 1;
@@ -90,7 +65,7 @@ function excerpt(source: string, path: string, start: number, last: number, colu
     return { text: "", details: { path, start, end: 0, totalLines, truncated: false } };
   }
 
-  const complete = largestPage(stops.length, count => {
+  const complete = fitPage("omp_read", stops.length, count => {
     const to = stops[count - 1]!;
     if (to - from > MAX_TOOL_BYTES) return;
     const end = start + count - 1;
@@ -104,9 +79,8 @@ function excerpt(source: string, path: string, start: number, last: number, colu
 
   // Only split if even the first line cannot fit. Never serialize a huge
   // line or cut a UTF-16 surrogate pair in half.
-  const partial = largestPage(Math.min(MAX_TOOL_BYTES, stops[0]! - from - 1), count => {
-    const to = from + count;
-    const cut = splitsPair(source, to) ? to - 1 : to;
+  const partial = fitPage("omp_read", Math.min(MAX_TOOL_BYTES, stops[0]! - from - 1), count => {
+    const cut = utf16Boundary(source, from + count);
     const next = { start, column: column + cut - from };
     return {
       text: source.slice(from, cut),

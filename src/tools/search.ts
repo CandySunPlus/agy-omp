@@ -1,7 +1,7 @@
 import { basename, dirname, isAbsolute, posix } from "node:path";
 import { detectSecretsInText, redactSecretsInText } from "../editor/secrets.ts";
 import { ompBinary, runOmp } from "../omp/runtime.ts";
-import { allowedPath, displayPath, MAX_TOOL_BYTES, toolJSON, trustedCommands, type Tool, type ToolContext, workspacePath } from "./contract.ts";
+import { allowedPath, displayPath, MAX_TOOL_BYTES, toolJSON, trustedCommands, type Tool, type ToolContext, utf16Boundary, workspacePath } from "./contract.ts";
 import type { FindHit, Match, ToolDetails, ToolName } from "./results.ts";
 
 const pathSchema = { type: "string", description: "Workspace-relative file or directory (default: workspace root)" };
@@ -26,10 +26,11 @@ function clip(text: string, bytes: number) {
   let lo = 0, hi = Math.min(text.length, bytes - 3);
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (Buffer.byteLength(JSON.stringify(text.slice(0, mid) + "…")) - 2 <= bytes) lo = mid;
+    const end = utf16Boundary(text, mid);
+    if (Buffer.byteLength(JSON.stringify(text.slice(0, end))) - 2 + 3 <= bytes) lo = mid;
     else hi = mid - 1;
   }
-  return text.slice(0, lo).replace(/[\uD800-\uDBFF]$/, "") + "…";
+  return text.slice(0, utf16Boundary(text, lo)) + "…";
 }
 
 function argument(value: unknown, name: string): string {
@@ -54,14 +55,23 @@ type FindOutput = Pick<ToolDetails["omp_find"], "hits" | "keywords" | "threshold
 
 // Try the full ranked results first. If they overflow, repack the same CLI
 // response with short excerpts, never re-running the billable search.
-function fillFind(details: ToolDetails["omp_find"], result: FindOutput) {
-  const { scopePath, hits, lexicalFallback, keywords } = details;
+function packFind(query: string, scopePath: string, result: FindOutput, stats: Record<string, number>,
+  compact = query.length > MAX_TOOL_BYTES): ToolDetails["omp_find"] {
+  const { threshold, coverage, timeout, elapsedMs } = result;
+  const warning = coverage === "unavailable" ? "Ranking unavailable. " : coverage === "partial" ? "Partial coverage. " : "";
+  const shortened = compact ? "Results shortened; some matches or excerpts may be omitted. Use omp_read on matching ranges or narrow the search path." : "";
+  const details: ToolDetails["omp_find"] = {
+    query: compact ? clip(query, 1024) : query, scopePath, hits: [], lexicalFallback: [], keywords: [],
+    threshold, coverage, timeout, stats, elapsedMs, truncated: compact || undefined,
+    hint: (warning + shortened).trim() || undefined,
+  };
+  const { hits, lexicalFallback, keywords } = details;
   // Both sets of paths are relative to the CLI's cwd, not its search root.
   const visible = (rel: string) => allowedPath(rel) &&
     (scopePath === "." || rel === scopePath || rel.startsWith(`${scopePath}/`));
   let remaining = room("omp_find", details);
   if (remaining < 0) {
-    if (!details.truncated) return false;
+    if (!compact) return packFind(query, scopePath, result, stats, true);
     throw new Error("Find metadata too large; narrow the search");
   }
   function append<T>(rows: T[], row: T) {
@@ -76,7 +86,7 @@ function fillFind(details: ToolDetails["omp_find"], result: FindOutput) {
   const previews: { row: { snippet: string }; full: string }[] = [];
   function passage<T extends { snippet: string }>(rows: T[], row: T) {
     const full = clean(row.snippet);
-    row.snippet = details.truncated ? clip(full, 256) : full;
+    row.snippet = compact ? clip(full, 256) : full;
     if (row.snippet.length > remaining || !append(rows, row)) return false;
     if (row.snippet !== full && full.length <= MAX_TOOL_BYTES) previews.push({ row, full });
     return true;
@@ -97,7 +107,20 @@ function fillFind(details: ToolDetails["omp_find"], result: FindOutput) {
     }
     for (const { rel: path, line, snippet } of result.lexicalFallback ?? []) {
       const rel = displayPath(path);
-      if (visible(rel) && (rel.length > remaining || !passage(lexicalFallback, { rel, line, snippet }))) return false;
+      if (!visible(rel)) continue;
+      if (rel.length > remaining) return false;
+      // Charge the label only with the first visible row, including the
+      // hint field itself when coverage was complete.
+      if (!lexicalFallback.length) {
+        const hint = (warning + "Unranked literal matches: lexicalFallback. " + shortened).trim();
+        const cost = details.hint ? entryBytes(hint, 0) - entryBytes(details.hint, 0) : entryBytes({ hint }, 1) - 2;
+        remaining -= cost;
+        if (!passage(lexicalFallback, { rel, line, snippet })) {
+          remaining += cost;
+          return false;
+        }
+        details.hint = hint;
+      } else if (!passage(lexicalFallback, { rel, line, snippet })) return false;
     }
     return true;
   }
@@ -114,7 +137,7 @@ function fillFind(details: ToolDetails["omp_find"], result: FindOutput) {
     row.snippet = full;
     remaining -= extra;
   }
-  return complete;
+  return complete || compact ? details : packFind(query, scopePath, result, stats, true);
 }
 
 const find: Tool<"omp_find"> = {
@@ -147,21 +170,7 @@ const find: Tool<"omp_find"> = {
     }
     // Keep the actual counters, not provider diagnostics or internal rankings.
     const stats = Object.fromEntries(Object.entries(result.stats).filter((entry): entry is [string, number] => typeof entry[1] === "number"));
-    const { threshold, coverage, timeout, elapsedMs } = result;
-    const warning = coverage === "unavailable" ? "Ranking unavailable. " : coverage === "partial" ? "Partial coverage. " : "";
-    const hint = warning + (result.lexicalFallback?.length ? "Unranked literal matches: lexicalFallback. " : "");
-    const details: ToolDetails["omp_find"] = {
-      query, scopePath, hits: [], lexicalFallback: [], keywords: [], threshold, coverage, timeout, stats, elapsedMs,
-      hint: hint.trim() || undefined,
-    };
-    if (query.length > MAX_TOOL_BYTES || !fillFind(details, result)) {
-      details.hits.length = details.lexicalFallback.length = details.keywords.length = 0;
-      details.query = clip(query, 1024);
-      details.truncated = true;
-      details.hint = hint + "Results shortened; some matches or excerpts may be omitted. Use omp_read on matching ranges or narrow the search path.";
-      fillFind(details, result);
-    }
-    return { details };
+    return { details: packFind(query, scopePath, result, stats) };
   },
 };
 

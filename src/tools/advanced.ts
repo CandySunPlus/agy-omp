@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, parse, relative, resolve } from "node:path";
 import { detectSecretsInText } from "../editor/secrets.ts";
-import { allowedPath, displayPath, fitsTool, MAX_TOOL_BYTES, outside, runLocal, trustedCommands, type Tool, type ToolContext, type ToolResult, workspacePath } from "./contract.ts";
+import { allowedPath, displayPath, fitPage, fitsTool, MAX_TOOL_BYTES, outside, runLocal, trustedCommands, type Tool, type ToolContext, type ToolResult, utf16Boundary, workspacePath } from "./contract.ts";
 import type { Match } from "./results.ts";
 
 const MAX_RESULTS = 100;
@@ -11,34 +11,12 @@ function checkOffset(offset: unknown): asserts offset is number {
   if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid offset");
 }
 
-// Try the entire page first. Only search for a smaller prefix on overflow,
-// including the actual cursor and JSON escapes in each size check.
-function fitPage<N extends "omp_ast_grep" | "omp_lsp">(name: N, count: number, build: (size: number) => ToolResult<N>) {
-  let best: ToolResult<N> | undefined;
-  let low = 1;
-  let high = count;
-  let size = high;
-  while (low <= high) {
-    const result = build(size);
-    if (fitsTool(name, result)) {
-      best = result;
-      low = size + 1;
-    } else {
-      high = size - 1;
-    }
-    size = Math.floor((low + high) / 2);
-  }
-  return best;
-}
-
 function continuation(offset: number, more: boolean) {
   return more ? { truncated: true, next: { offset } } : {};
 }
 
 function prefix(text: string, size: number) {
-  // Never split a UTF-16 surrogate pair across pages.
-  if (size < text.length && /[\uDC00-\uDFFF]/.test(text[size])) size--;
-  return text.slice(0, size);
+  return text.slice(0, utf16Boundary(text, size));
 }
 
 export function advancedTools(cwd: string): Tool[] {
@@ -176,7 +154,7 @@ async function navigate(library: string, rg: string, ctx: ToolContext, operation
       const info = service.getQuickInfoAtPosition(file, position);
       const hover = info && [info.displayParts, info.documentation].map(parts => ts.displayPartsToString(parts)).filter(Boolean).join("\n");
       if (!hover || offset >= hover.length) return { details, text: "No hover information" };
-      if (/[\uDC00-\uDFFF]/.test(hover[offset])) throw new Error("Invalid offset inside surrogate pair");
+      if (utf16Boundary(hover, offset) !== offset) throw new Error("Invalid offset inside surrogate pair");
       const rest = hover.slice(offset);
       const page = fitPage("omp_lsp", Math.min(rest.length, MAX_TOOL_BYTES), size => {
         const text = prefix(rest, size);

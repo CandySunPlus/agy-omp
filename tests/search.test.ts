@@ -192,8 +192,14 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
       Object.assign(reply, { coverage: 'unavailable', hits: [], lexicalFallback: [${JSON.stringify(fallback)}, {rel:'src/.env',line:2,snippet:'sensitive'}] });
       process.exitCode = 1;
     }
+    if (args.at(-2) === 'filtered') {
+      reply.coverage = 'unavailable';
+      reply.hits = [];
+      reply.lexicalFallback = ['other/a.ts', 'src/.env'].map(rel => ({rel, line:1, snippet:'sensitive'}));
+    }
     if (args.at(-2) === 'many') {
       const range = reply.hits[0].ranges[0];
+      reply.lexicalFallback = [${JSON.stringify(fallback)}];
       const snippet = '𐐀字"\\\\\\t'.repeat(2500);
       reply.hits = Array.from({length: 70}, (_, i) => ({
         ...reply.hits[0], rel: 'src/' + i + '.ts', ranges: [{...range, snippet: i === 1 ? range.snippet : snippet}]
@@ -218,12 +224,12 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
     const run = (query, path = 'src') => tool.run({ query, path, grep_keywords:['--hidden', 'two words'] }, {cwd, signal:AbortSignal.timeout(3000)});
     console.log(JSON.stringify([await run('--offline'), await run('unavailable'), await run('empty').catch(e => e.message),
       await run('failure').catch(e => e.message), await run('linked scope', 'linked').catch(e => e.message),
-      await run('many'), await run('literal'),
+      await run('many'), await run('literal'), await run('filtered'),
       await tool.run({query:'empty', offset:1}, {cwd, signal:AbortSignal.timeout(3000)}).catch(e => e.message)]));`],
     { cwd, env: { PATH: bin }, stdout: "pipe", stderr: "inherit" });
   const output = await new Response(child.stdout).text();
   expect(await child.exited).toBe(0);
-  const [partial, unavailable, empty, failure, linked, many, literal, continuation] = JSON.parse(output);
+  const [partial, unavailable, empty, failure, linked, many, literal, filtered, continuation] = JSON.parse(output);
   expect(empty).toBe("Command failed (1)");
   expect(failure).toBe("Command failed (2)");
   expect(linked).toContain("Symlinks");
@@ -232,10 +238,16 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
   expect(unavailable.details).toMatchObject({ hits: [], coverage: "unavailable", lexicalFallback: [fallback] });
   expect(unavailable.details.hint).toContain("Unranked");
   expect(continuation).toContain("does not paginate");
-  for (const result of [partial, unavailable, many, literal]) {
+  for (const result of [partial, unavailable, many, literal, filtered]) {
     expect(result.text).toBeUndefined();
-    expect(result.details.next).toBeUndefined();
+    expect(result.details).not.toHaveProperty("next");
     expect(Buffer.byteLength(toolJSON("omp_find", result))).toBeLessThanOrEqual(MAX_TOOL_BYTES);
+  }
+  expect(filtered.details).toMatchObject({ hits: [], stats, coverage: "unavailable" });
+  expect(filtered.details.hint).toBe("Ranking unavailable.");
+  for (const result of [filtered, many]) {
+    expect(result.details.lexicalFallback).toEqual([]);
+    expect(result.details.hint).not.toMatch(/Unranked|lexicalFallback/);
   }
   expect(many.details).toMatchObject({ truncated: true, stats, timeout: reply.timeout, coverage: "partial" });
   expect(many.details.hint).toMatch(/Partial.*omp_read.*narrow/);

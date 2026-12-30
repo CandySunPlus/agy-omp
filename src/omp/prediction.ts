@@ -85,9 +85,13 @@ export class Prediction {
     return true;
   }
 
-  cancel(): void {
+  cancelPending(): void {
     this.pending?.abort();
     this.pending = undefined;
+  }
+
+  cancel(): void {
+    this.cancelPending();
     if (!this.choices.length) return;
     this.choices = [];
     this.index = 0;
@@ -121,6 +125,7 @@ export class Prediction {
       // An unavailable model or CLI must not interrupt editing or expose provider diagnostics.
       const output = await runOmp(args, { workspace, cwd, signal, input, maxBytes: 16384 }).catch(() => undefined);
       if (!output || signal.aborted) return;
+      this.pending = undefined;
       this.choices = replies(output, alternatives);
       if (this.choices.length) this.changed();
     } finally {
