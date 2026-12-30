@@ -23,6 +23,21 @@
 	background: var(--t2);
 }
 
+/* Attached hosts can still ship the old rings on the widget itself.
+   Clear their paint in either load order, keeping Tern's divider geometry. */
+#widgetbar .wg[data-plugin='agy-omp'][data-widget='agy-omp/usage']:has(> .wg-ring) {
+	&::before, &::after {
+		background: none;
+		mask-image: none;
+		transform: none;
+	}
+}
+
+.tn-wl-divided #widgetbar .wg.next[data-widget='agy-omp/usage']:has(> .wg-ring)::before {
+	height: 12px;
+	background: var(--l2);
+}
+
 /* Tern can keep data-style="text" after the actual meter changes.
    Only manifest CSS travels with host widgets. Decode hNN-wNN by digit. */
 #widgetbar .wg[data-widget='agy-omp/usage']:has(> .wg-ring) {
