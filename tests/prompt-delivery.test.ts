@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import * as runtime from "../src/omp/runtime.ts";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -231,6 +232,79 @@ test("only new, capable ACP sessions receive guidance; user turns and replay sta
   } finally {
     if (original === undefined) delete process.env.AGY_OMP_GUIDANCE;
     else process.env.AGY_OMP_GUIDANCE = original;
+  }
+});
+
+test("copy on a replayed OMP read preserves indentation rather than copying the MCP envelope", () => {
+  const { internal } = createHarness();
+  const text = "  return price;\n";
+  let copied = "";
+  internal.tsp.copyToClipboard = value => { copied = value; };
+  internal.handleSessionUpdate("sess-1", {
+    sessionUpdate: "tool_call", toolCallId: "read", title: "Run mcp_omp_omp_read", kind: "other",
+    status: "completed", content: [{ type: "content", content: {
+      type: "text", text: JSON.stringify({ tool: "omp_read", path: "price.ts", start: 2, end: 2, totalLines: 3, truncated: false, text }),
+    } }],
+  });
+  internal.handleTspEvent({ ev: "action", act: "copy", id: "main.tool:read" });
+  expect(copied).toBe(text);
+});
+
+describe("optional follow-up suggestions", () => {
+  const config = { ompPrediction: true, ompPredictionModel: "example/model", ompAlternatives: true };
+
+  for (const key of ["tab", "right", "escape", "typing"]) {
+    test(`completed main turn: ${key} updates only the draft, never sends a suggestion`, async () => {
+      const { internal, promptCalls, app } = createHarness(config);
+      const ready = Promise.withResolvers<void>();
+      const render = app["scheduleRender"].bind(app);
+      app["scheduleRender"] = () => {
+        if (app["prediction"].text) ready.resolve();
+        render();
+      };
+      using runner = spyOn(runtime, "runOmp").mockResolvedValue("Run the tests\nShow me the changes");
+      internal.editor.setText("Fix the color");
+      internal.handleKey(keyEvt("enter"));
+      await flushMicrotasks();
+      internal.handleSessionUpdate("sess-1", { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "private" } });
+      internal.handleSessionUpdate("sess-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fixed." } });
+      promptCalls[0].resolve({ stopReason: "end_turn" });
+      await ready.promise;
+      expect(JSON.parse(runner.mock.calls[0][1].input!)).toEqual([
+        { role: "user", text: "Fix the color" }, { role: "assistant", text: "Fixed." },
+      ]);
+      expect(internal.editor.text).toBe("");
+      const dock = () => JSON.stringify(internal.buildRegions().dock);
+      expect(dock()).toContain('"ghost":"Run the tests"');
+      internal.handleKey(keyEvt("down", { alt: true }));
+      expect(dock()).toContain('"ghost":"Show me the changes"');
+      internal.handleKey(key === "typing" ? keyEvt("x", { text: "x" }) : keyEvt(key));
+      expect(dock()).not.toContain('"ghost":');
+      expect(internal.editor.text).toBe(key === "typing" ? "x" : key === "escape" ? "" : "Show me the changes");
+      expect(promptCalls).toHaveLength(1);
+    });
+  }
+
+  for (const stop of ["draft", "queue", "cancelled", "disabled", "error"]) {
+    test(`${stop} suppresses prediction`, async () => {
+      const { internal, promptCalls, app } = createHarness({ ...config, ompPrediction: stop !== "disabled" });
+      using request = spyOn(app["prediction"], "request");
+      internal.editor.setText("Fix it");
+      internal.handleKey(keyEvt("enter"));
+      await flushMicrotasks();
+      internal.handleSessionUpdate("sess-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Result" } });
+      if (stop === "draft") internal.editor.setText("already typing");
+      if (stop === "queue") internal.queuedPrompts.push({ text: "next" });
+      if (stop === "error") promptCalls[0].reject(new Error("not available"));
+      else promptCalls[0].resolve({ stopReason: stop === "cancelled" ? "cancelled" : "end_turn" });
+      await flushMicrotasks();
+      expect(request).not.toHaveBeenCalled();
+      if (stop === "queue") {
+        expect(promptTextOf(promptCalls[1])).toBe("next");
+        promptCalls[1].resolve({ stopReason: "cancelled" });
+        await flushMicrotasks();
+      }
+    });
   }
 });
 

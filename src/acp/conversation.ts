@@ -22,6 +22,7 @@ export function newSessionGuidance(
   capabilities: AcpInitializeResult["agentCapabilities"],
   meta?: SessionMeta,
   interactiveForms = false,
+  tools?: string[],
 ): { _meta?: SessionMeta } {
   if (
     capabilities?._meta?.antigravity?.systemPrompt?.append !== true ||
@@ -34,8 +35,18 @@ export function newSessionGuidance(
   const prior = prompt.append ?? "";
   if (typeof prior !== "string" || prior.includes(guidance)) return {};
   const base = prior ? `${prior}\n\n${guidance}` : guidance;
-  const append = interactiveForms
+  let append = interactiveForms
     ? `${base}\n- For a consequential choice only the user can make, use the agy_ask MCP tool ask with {html: "<form>…</form>"}. Use labelled inputs, fieldset/legend, select, textarea or a booldeck of cards. Never ask for secrets. Respect cancellation.`
     : base;
-  return { _meta: { ...meta, antigravity: { ...agy, systemPrompt: { ...prompt, append } } } };
+  if (tools?.length) {
+    append += `\n- Prefer these read-only workspace MCP tools to shell commands when available: ${tools.join(", ")}.`;
+    if (tools.includes("omp_find")) append += " For behavior or implementation questions start with omp_find and a natural-language query.";
+    if (tools.includes("omp_grep")) append += " Use omp_grep for exact strings or regex.";
+    if (tools.includes("omp_glob")) append += " Use omp_glob for file names.";
+    if (tools.includes("omp_read")) append += " Use omp_read with line ranges for source text.";
+    append += " Never use these to bypass a permission decision.";
+  }
+  return { _meta: { ...meta, antigravity: {
+    ...agy, ...(tools?.length ? { eagerMcpServers: ["omp"] } : {}), systemPrompt: { ...prompt, append },
+  } } };
 }

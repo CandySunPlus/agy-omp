@@ -139,6 +139,7 @@ export interface ComposerContext {
   cursor: number;
   decor: EditorDecor[];
   ghost?: string;
+  predictionHint?: string;
   attachedImages?: AttachedImage[];
   pastedTexts?: PastedTextChip[];
   busy: boolean;
@@ -693,7 +694,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           cursor: ctx.cursor,
           ...(ctx.decor.length > 0 ? { decor: ctx.decor } : {}),
           ...(ctx.ghost ? { ghost: ctx.ghost } : {}),
-          placeholder: editorPlaceholder,
+          placeholder: !ctx.draftText && ctx.ghost ? ctx.ghost : editorPlaceholder,
           sendable:
             !ctx.connecting &&
             !ctx.hasPendingPermission &&
@@ -703,6 +704,10 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           maxLines: 18,
         },
       },
+      ...(ctx.predictionHint ? [{
+        id: "dock.prediction.hint", k: "text",
+        p: { key: "prediction", tone: "muted", text: `${ctx.predictionHint}  Alt+↑↓  Tab` },
+      }] : []),
     ],
   });
 

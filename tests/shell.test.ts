@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { ShellJobs } from "../src/acp/jobs.ts";
 import { applyShellAction, shellApprovalNotes } from "../src/ui/shell.ts";
 import { buildToolNode, type ToolBlock, type TranscriptContext } from "../src/ui/transcript.ts";
 
@@ -77,6 +78,33 @@ test("rendered ACP content cannot hide failure stderr, leak control payloads or 
   expect(text).not.toContain("\x1b[2J");
   expect(JSON.stringify(run)).not.toContain("secret");
   expect(run.c![2]!.c!.at(-1)!.p).toMatchObject({ role: "omp.run.facts", spans: [{ s: "warning" }] });
+});
+
+test("the folded tail reports omitted rows and a leading ACP exit without losing earlier output", () => {
+  const text = "first\n\nthree\nfour\nfive\nsix\nlast";
+  const tool = call({ rawOutput: `Duration: 3s\nCommand exited with code 9.\n\nCommand output:\n${text}\n` });
+  const node = buildToolNode(tool, context);
+  expect(node.p).toMatchObject({ status: "error", exit: 9 });
+  const run = node.c![0]!;
+  expect(run.c![1]?.p).toMatchObject({ text, follow: true, preview: { lines: 5 } });
+  expect(run.c![2]?.c?.at(-1)?.p?.spans).toEqual([{ t: "↑ 2 lines", s: "muted" }]);
+  const expanded = buildToolNode(tool, { ...context, toolsExpandedAll: true });
+  expect(expanded.c?.[0]?.c?.[1]?.p?.text).toBe(text);
+  expect(JSON.stringify(expanded)).not.toContain("↑ 2 lines");
+});
+
+test("a dispatch links only to an observed job, and follows its actual outcome", () => {
+  const jobs = new ShellJobs(() => {});
+  const tool = call({ rawOutput: { command_id: "worker" }, rawInput: { CommandLine: "build" } });
+  jobs.observe(tool, 550, true);
+  const running = buildToolNode(tool, { ...context, jobs });
+  expect(running.p).toMatchObject({ status: "running", age: 700 });
+  expect(running.c?.[0]?.c?.at(-1)?.c?.at(-1)?.p).toMatchObject({ actions: { click: "jobs.open=tc" } });
+  jobs.observe(call({ name: "command_status", toolCallId: "poll", rawInput: { CommandId: "worker" },
+    rawOutput: { exit_code: 7 } }), 800, true);
+  expect(buildToolNode(tool, { ...context, jobs }).p).toMatchObject({ status: "error", exit: 7, took: 600 });
+  jobs.reset();
+  expect(JSON.stringify(buildToolNode(tool, { ...context, jobs }))).not.toContain("jobs.open=");
 });
 
 test("a pending title is not a traced shell command or an elapsed execution", () => {

@@ -121,6 +121,8 @@ import {
 import { captureMedia, mediaText, updateToolMedia } from "./ui/media.ts";
 import { type DetectedSecret, detectSecretsInText, redactSecretsInText } from "./editor/secrets.ts";
 import { AskServer } from "./acp/ask.ts";
+import { OmpTools } from "./acp/omp-tools.ts";
+import { Prediction } from "./omp/prediction.ts";
 import { AskState } from "./ui/ask-state.ts";
 import { type FileEntry, fuzzyMatch, listDirectory, scanWorkspaceFiles } from "./editor/files.ts";
 import { EditorState } from "./editor/state.ts";
@@ -163,6 +165,7 @@ import {
   type ContextPanelData,
   type EffortLevelBar,
   filterPickerItems,
+  matchPickerItems,
   type ModalPickerState,
   type PermissionOverlayData,
   type PickerItemData,
@@ -229,6 +232,7 @@ import {
   DEFAULT_ORCH_PLANNER,
   DEFAULT_TOOL_PREVIEW_LINES,
   getVisiblePrefsRows,
+  normalizePredictionTimeout,
   PREFS_NODE_ID,
   PREFS_PAGE_ORDER,
   PREFS_SEARCH_INPUT_ID,
@@ -236,6 +240,7 @@ import {
   type PrefsPageId,
   type PrefsState,
 } from "./ui/prefs.ts";
+import { isOmpSelector, ompBinary, ompInfo } from "./omp/runtime.ts";
 import {
   AGY_SPLASH_SURFACE_CSS,
   buildSplashRegions,
@@ -264,6 +269,7 @@ import {
 } from "./ui/transcript.ts";
 import { applyShellAction, shellApprovalNotes } from "./ui/shell.ts";
 import { safeToolOutput } from "./ui/tool-results.ts";
+import { ompCopyText } from "./ui/omp-tools.ts";
 import { isPendingQuestionTool, QUIET_MS, requestReport, type TurnSummary, TurnTrace } from "./ui/turn.ts";
 import { performUpdate } from "./updater.ts";
 import { AGY_OMP_VERSION } from "./version.ts";
@@ -603,6 +609,9 @@ export class AgyOmpApp {
   private readonly launchSandbox: boolean | undefined;
   private editor = new EditorState();
   private settings: UiSettings;
+  private ompCatalog: PrefsBuildContext["omp"];
+  private readonly prediction = new Prediction(() => this.scheduleRender());
+  private ompServer?: OmpTools;
   private commands: CommandRegistry;
   private orchestratorConfig: AgyOrchestratorConfig;
   private savedAgyModel: string | undefined;
@@ -1104,6 +1113,8 @@ export class AgyOmpApp {
       typeof prevEffortOpt?.currentValue === "string" ? prevEffortOpt.currentValue : undefined;
     const prevModeId = this.getCurrentModeId();
 
+    this.prediction.cancel();
+    this.ompServer?.cancelTurn();
     this.acp.stop();
     this.acp = this.createAcpClient();
     this.scheduleRender();
@@ -1189,6 +1200,8 @@ export class AgyOmpApp {
   shutdown(keepTranscript = false, options: ShutdownOptions = {}): Promise<void> {
     if (this.disposed) return this.shutdownPromise ?? Promise.resolve();
     this.disposed = true;
+    this.prediction.cancel();
+    this.ompServer?.dispose();
     const run = async (): Promise<void> => {
       const activeSessionId = this.sessionId;
       this.request?.dispose();
@@ -1461,6 +1474,8 @@ export class AgyOmpApp {
 
   private resetSessionWork(): void {
     this.askServer.cancelTurn();
+    this.ompServer?.cancelTurn();
+    this.prediction.cancel();
     this.pendingQuestionToolCallId = null;
     this.serverPendingQuestion = false;
     this.resetSideTurns();
@@ -1862,17 +1877,31 @@ export class AgyOmpApp {
     return snapshot;
   }
 
-  // The interactive form endpoint is process-local, never part of project
-  // inventory, persisted MCP config, the headless proxy or child sessions.
-  private sessionServers({ acpServers }: McpInventorySnapshot) {
-    if (process.env.AGY_OMP_ASK === "0" || !this.acp.getMcpCapabilities?.().http ||
-        acpServers.some(server => server.name === "agy_ask")) return acpServers;
-    try {
-      return [...acpServers, this.askServer.start()];
-    } catch {
-      this.logger.warn("mcp", "Cannot listen for interactive forms");
-      return acpServers;
+  // These endpoints belong only to the active standalone client, never the project inventory.
+  private sessionServers({ acpServers, servers: inventory }: McpInventorySnapshot) {
+    if (!this.acp.getMcpCapabilities?.().http) return acpServers;
+    const servers = [...acpServers];
+    if (process.env.AGY_OMP_ASK !== "0" && !servers.some(s => s.name === "agy_ask")) {
+      try {
+        servers.push(this.askServer.start());
+      } catch {
+        this.logger.warn("mcp", "Cannot listen for interactive forms");
+      }
     }
+    this.ompServer?.dispose();
+    this.ompServer = undefined;
+    if (!inventory.some(s => s.name === "omp") && !servers.some(s => s.name === "omp")) {
+      try {
+        const local = OmpTools.create(this.opts.cwd, () => this.settings);
+        if (local) {
+          servers.push(local.start());
+          this.ompServer = local;
+        }
+      } catch {
+        this.logger.warn("mcp", "Cannot start optional OMP tools");
+      }
+    }
+    return servers;
   }
 
   private emitMcpStartupNotices(snapshot: McpInventorySnapshot): void {
@@ -3292,7 +3321,7 @@ export class AgyOmpApp {
 
       case "settings":
       case "config":
-        this.openConfigPicker();
+        this.openConfigPicker(arg.trim().toLowerCase() === "omp" ? "omp" : undefined);
         return true;
 
       case "lang":
@@ -3416,6 +3445,7 @@ export class AgyOmpApp {
 
   private finishTurn(trace: TurnTrace): TurnSummary {
     this.askServer.cancelTurn();
+    this.ompServer?.cancelTurn();
     const now = Date.now();
     const durationMs = Math.max(0, now - trace.startedAt);
     const pct = this.usage && this.usage.size > 0 ? Math.round(100 * this.usage.used / this.usage.size) : undefined;
@@ -3439,6 +3469,40 @@ export class AgyOmpApp {
     }
     if (this.turnCancelled || turn.reason === "error") this.stopSubagents(true);
     return turn;
+  }
+
+  private canSuggest(): boolean {
+    return Boolean(this.settings.ompPrediction && this.settings.ompPredictionModel && !this.disposed &&
+      this.sessionId && !this.connectionError && !this.connecting && !this.busy && !this.loadingSessionId &&
+      !this.editor.text && !this.attachedImages.length && !this.pastedTexts.length && !this.queuedPrompts.length &&
+      !this.pendingPermission && !this.pendingSecretPaste && !this.hasPendingQuestion() &&
+      !this.sideTurns?.focused && !this.sideTurns?.history && !this.fleet.to && !this.fleet.peek &&
+      !this.fleet.thread && !this.fleet.sending && this.overlay.type === "none");
+  }
+
+  private predictNext(): void {
+    const model = this.settings.ompPredictionModel;
+    if (!model || !this.canSuggest()) return;
+    const messages: { role: "user" | "assistant"; text: string }[] = [];
+    // Do not include tools, inter-agent messages, hidden reasoning, or paste/attachment payloads.
+    for (let i = this.items.length - 1; i >= 0 && messages.length < 8; i--) {
+      const item = this.items[i];
+      if (item.kind === "prompt") {
+        if (!messages.length) return;
+        if (item.pastedTexts?.length || item.images?.length) {
+          if (messages.at(-1)?.role === "assistant") messages.pop();
+          break;
+        }
+        messages.push({ role: "user", text: item.text });
+      } else if (item.kind === "reply" && !item.live && !item.interrupted && item.text.trim()) {
+        if (messages.at(-1)?.role !== "assistant") messages.push({ role: "assistant", text: item.text });
+      }
+    }
+    if (!messages.some(message => message.role === "user")) return;
+    this.prediction.request({
+      model, messages: messages.reverse(), alternatives: !!this.settings.ompAlternatives,
+      timeoutMs: this.settings.ompPredictionTimeoutMs ?? 5000,
+    });
   }
 
   private retryPrompt(id: string, stop = false): void {
@@ -3467,6 +3531,7 @@ export class AgyOmpApp {
     opts?: { isSteer?: boolean; pastedTexts?: PastedTextChip[]; fromQueue?: boolean },
   ): Promise<void> {
     if (!this.sessionId) return;
+    this.prediction.cancel();
     this.sessionHasTurns = true;
     this.syncResumeState();
 
@@ -3486,6 +3551,7 @@ export class AgyOmpApp {
       this.workingState = { kind: "key", key: "common.working" };
       this.request = new TurnTrace(this.getModelLabel(), Date.now(), promptItemId, () => this.scheduleRender());
       this.askServer.beginTurn();
+      this.ompServer?.beginTurn();
       this.streamChars = 0;
       this.streamStartedAt = null;
       this.tokensPerSec = 0;
@@ -3597,6 +3663,8 @@ export class AgyOmpApp {
       this.inFlightPrompts.delete(promptId);
       if (this.inFlightPrompts.size === 0 && trace === this.request) {
         if (deferredPendingQuestionRejection) {
+          this.askServer.cancelTurn();
+          this.ompServer?.cancelTurn();
           trace.dispose();
           this.request = undefined;
           this.turnCancelled = false;
@@ -3622,7 +3690,8 @@ export class AgyOmpApp {
                 this.showToast("info", this.t("toast.pendingQuestionQueuePaused"));
               }
             } else if (turn.reason === "end_turn") {
-              this.drainQueue();
+              if (this.queuedPrompts.length) this.drainQueue();
+              else this.predictNext();
             }
           }
         }
@@ -3706,6 +3775,7 @@ export class AgyOmpApp {
       this.serverPendingQuestion = false;
       this.workingState = { kind: "key", key: "common.stopping" };
       this.askServer.cancelTurn();
+      this.ompServer?.cancelTurn();
       if (this.queuedPrompts.length > 0) {
         const withdrawn = this.queuedPrompts.splice(0);
         const count = this.restoreQueuedEntriesToEditor(withdrawn);
@@ -4472,6 +4542,7 @@ export class AgyOmpApp {
   }
 
   private openConfigPicker(initialPage?: PrefsPageId): void {
+    if (initialPage === "omp" && !this.ompCatalog) void this.refreshOmpModels();
     this.overlay = {
       type: "prefs",
       state: {
@@ -5524,6 +5595,7 @@ export class AgyOmpApp {
     const effortBar = this.getEffortBarData();
     return {
       settings: this.settings,
+      omp: this.ompCatalog,
       configOptions: this.configOptions,
       legacyModels: this.legacyModels,
       modes: this.modes,
@@ -5536,6 +5608,78 @@ export class AgyOmpApp {
       isOrchestrator: this.isOrchestratorActive(),
       locale: this.getLocale(),
     };
+  }
+
+  private async refreshOmpModels(): Promise<void> {
+    if (this.ompCatalog?.state === "loading") return;
+    if (!ompBinary()) {
+      this.ompCatalog = { state: "unavailable" };
+    } else {
+      this.ompCatalog = { state: "loading" };
+      this.scheduleRender();
+      try {
+        this.ompCatalog = { state: "ready", ...await ompInfo() };
+      } catch {
+        this.ompCatalog = { state: "error" };
+      }
+    }
+    if (!this.disposed && this.overlay.type === "prefs") this.scheduleRender();
+  }
+
+  private activatePrefsAction(state: PrefsState, act?: string): void {
+    if (act === "orch-reload") {
+      this.overlay = { type: "none" };
+      this.syncFocus();
+      void this.reloadOrchestratorSession();
+    } else if (act === "omp-refresh") {
+      void this.refreshOmpModels();
+    } else if (act === "omp-model") {
+      const catalog = this.ompCatalog;
+      if (!catalog) {
+        this.openConfigPicker("omp");
+        return;
+      }
+      if (catalog.state === "loading") return;
+      const currentId = this.settings.ompPredictionModel || null;
+      const items: PickerItemData[] = [];
+      // Keep the saved selector visible even in catalogs larger than the picker window.
+      if (currentId) items.push({ id: "clear", label: this.t("picker.omp.clear") });
+      if (catalog.state === "ready") {
+        for (const id of catalog.models) {
+          const item = { id, label: id, mono: true };
+          if (id === currentId) items.unshift(item);
+          else items.push(item);
+        }
+      }
+      if (!items.length) return;
+      state.focus = "omp:model";
+      this.overlay = {
+        type: "picker",
+        state: {
+          kind: "omp-model",
+          title: this.t("picker.omp.title"),
+          noun: this.t("picker.omp.noun"),
+          query: "",
+          selectedId: items[0]!.id,
+          currentId,
+          loading: false,
+          error: null,
+          items,
+          returnPrefs: state,
+        },
+      };
+      this.syncFocus();
+      this.scheduleRender();
+    }
+  }
+
+  private updateOmpPrefs(patch: Partial<UiSettings>): void {
+    this.prediction?.cancel();
+    if (patch.ompFind === false || patch.ompTools === false) this.ompServer?.cancelTurn();
+    Object.assign(this.settings, patch);
+    const result = updateOmpSettings(patch);
+    if (!result.ok) this.showToast("error", this.t("notice.optionUpdateFailed"), result.error);
+    this.scheduleRender();
   }
 
   private async applyPrefsChange(itemId: string, value: unknown): Promise<void> {
@@ -5590,6 +5734,24 @@ export class AgyOmpApp {
       }
       return;
     }
+
+    if (itemId === "ui:ompPrediction") {
+      const model = this.settings.ompPredictionModel;
+      if (value === true && (!model || this.ompCatalog?.state !== "ready" || !this.ompCatalog.models.includes(model))) return;
+      return this.updateOmpPrefs({ ompPrediction: value === true });
+    }
+    if (itemId === "ui:ompAlternatives") return this.updateOmpPrefs({ ompAlternatives: value === true });
+    if (itemId === "ui:ompPredictionTimeoutMs") {
+      return this.updateOmpPrefs({ ompPredictionTimeoutMs: normalizePredictionTimeout(value) });
+    }
+    if (itemId === "ui:ompFind") {
+      if (value === true && !ompBinary()) {
+        void this.refreshOmpModels();
+        return;
+      }
+      return this.updateOmpPrefs({ ompFind: value === true });
+    }
+    if (itemId === "ui:ompTools") return this.updateOmpPrefs({ ompTools: value === true });
 
     if (itemId === "ui:language") {
       this.opts.initialLanguage = undefined;
@@ -6209,6 +6371,7 @@ export class AgyOmpApp {
   // ---- Input & TSP Event Handling ----
 
   private handlePaste(text: string): void {
+    this.prediction.cancel();
     if (this.pendingSecretPaste) return;
     const reviewInput = this.overlay.type === "git-app" ? this.overlay.state.review?.edit?.input
       : this.overlay.type === "plan-review" ? this.overlay.state.savePath : undefined;
@@ -6649,6 +6812,19 @@ export class AgyOmpApp {
       }
     }
 
+    const suggestion = this.prediction.text;
+    if (suggestion && this.canSuggest() && !comp && !key.ctrl && !key.meta && !key.shift) {
+      if (!key.alt && (key.name === "tab" || key.name === "right")) {
+        this.prediction.cancel();
+        this.editor.setText(suggestion);
+        this.scheduleRender();
+        return;
+      }
+      if (key.alt && (key.name === "down" || key.name === "up") &&
+          this.prediction.cycle(key.name === "down" ? 1 : -1)) return;
+    }
+    if (key.text || key.name === "escape" || key.name === "enter") this.prediction.cancel();
+
     // 5. Global Tern ACP shortcuts
     if (key.ctrl && key.name === "s") {
       if (this.tsp.hasFeature("tray") && this.subagents?.all.length) {
@@ -7013,6 +7189,7 @@ export class AgyOmpApp {
       const curIdx = Math.max(0, PREFS_PAGE_ORDER.indexOf(state.page));
       const delta = key.shift ? -1 : 1;
       state.page = PREFS_PAGE_ORDER[(curIdx + delta + PREFS_PAGE_ORDER.length) % PREFS_PAGE_ORDER.length]!;
+      if (state.page === "omp" && !this.ompCatalog) void this.refreshOmpModels();
       state.focus = null;
       this.scheduleRender();
       return;
@@ -7095,11 +7272,7 @@ export class AgyOmpApp {
           void this.applyPrefsChange(focusedRow.id, next);
         }
       } else if (focusedRow.control.k === "action") {
-        if (focusedRow.control.act === "orch-reload") {
-          this.overlay = { type: "none" };
-          this.syncFocus();
-          void this.reloadOrchestratorSession();
-        }
+        this.activatePrefsAction(state, focusedRow.control.act);
       } else if (focusedRow.control.k === "multi") {
         const firstOpt = focusedRow.control.options[0];
         if (firstOpt) {
@@ -7132,6 +7305,12 @@ export class AgyOmpApp {
     }
   }
 
+  private closeModalPicker(state: ModalPickerState): void {
+    this.overlay = state.returnPrefs ? { type: "prefs", state: state.returnPrefs } : { type: "none" };
+    this.syncFocus();
+    this.scheduleRender();
+  }
+
   private handleModalPickerKey(state: ModalPickerState, key: KeyEvent): void {
     if (state.browser) {
       state.browser.syncQuery();
@@ -7145,13 +7324,7 @@ export class AgyOmpApp {
         return;
       }
     }
-    const scopedItems = filterPickerItems(state);
-    const matched = state.browser ? [] : fuzzyMatch(
-      scopedItems,
-      state.query,
-      (it) => `${it.label} ${it.detail ?? ""}`,
-      120,
-    );
+    const matched = state.browser ? [] : matchPickerItems(state);
 
     if (key.name === "escape") {
       if (state.confirm) {
@@ -7159,9 +7332,7 @@ export class AgyOmpApp {
         this.scheduleRender();
         return;
       }
-      this.overlay = { type: "none" };
-      this.syncFocus();
-      this.scheduleRender();
+      this.closeModalPicker(state);
       return;
     }
 
@@ -7245,7 +7416,8 @@ export class AgyOmpApp {
         void this.deletePickedSession(state);
         return;
       }
-      const targetId = state.selectedId ?? matched[0]?.item.id;
+      const targetId = state.browser ? state.selectedId
+        : matched.find(m => m.item.id === state.selectedId)?.item.id ?? matched[0]?.item.id;
       if (targetId) this.activateModalPickerItem(state, targetId);
       return;
     }
@@ -7267,9 +7439,13 @@ export class AgyOmpApp {
   private activateModalPickerItem(state: ModalPickerState, itemId: string): void {
     const kind = state.kind;
 
-    this.overlay = { type: "none" };
-    this.syncFocus();
-    this.scheduleRender();
+    if (kind === "omp-model") {
+      if (!state.items.some(item => item.id === itemId)) return;
+      this.updateOmpPrefs(itemId === "clear"
+        ? { ompPredictionModel: "", ompPrediction: false }
+        : { ompPredictionModel: itemId });
+    }
+    this.closeModalPicker(state);
 
     if (kind === "blocks" || kind === "links") {
       const block = state.items.find(it => it.id === itemId)?.value;
@@ -7430,6 +7606,7 @@ export class AgyOmpApp {
     ) {
       const wasEmpty = this.editor.text.trim().length === 0;
       if (this.editor.applyNativeEdit(ev.from, ev.to, ev.text, ev.cursor, ev.len)) {
+        this.prediction.cancel();
         this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
         this.completionDismissedAtText = null;
         if (
@@ -7518,6 +7695,7 @@ export class AgyOmpApp {
 
     // 3b. Light-dismiss overlays (e.g. Help / Context / Composer-anchored sheets)
     if (ev.ev === "dismiss" && this.overlay.type !== "none") {
+      if (this.overlay.type === "picker") return this.closeModalPicker(this.overlay.state);
       this.overlay = { type: "none" };
       this.syncFocus();
       this.scheduleRender();
@@ -7599,12 +7777,14 @@ export class AgyOmpApp {
         this.activateModalPickerItem(state, ev.item);
       } else if (ev.ev === "action") {
         if (ev.act === "close" || ev.act === "escape") {
-          this.overlay = { type: "none" };
-          this.syncFocus();
-          this.scheduleRender();
+          this.closeModalPicker(state);
         } else if (ev.act === "clear") {
           state.query = "";
           this.scheduleRender();
+        } else if (ev.act === "use" && state.kind === "omp-model") {
+          const matched = matchPickerItems(state);
+          const target = matched.find(m => m.item.id === state.selectedId) ?? matched[0];
+          if (target) this.activateModalPickerItem(state, target.item.id);
         } else if (ev.act === "use" && state.selectedId) {
           this.activateModalPickerItem(state, state.selectedId);
         } else if (ev.act === "tab" && state.kind === "sessions" && typeof ev.value === "string") {
@@ -9260,6 +9440,7 @@ export class AgyOmpApp {
     if (ev.ev === "action") {
       if (ev.act === "page" && typeof ev.value === "string") {
         state.page = ev.value as PrefsPageId;
+        if (state.page === "omp" && !this.ompCatalog) void this.refreshOmpModels();
         state.query = "";
         state.cursor = 0;
         state.focus = null;
@@ -9274,10 +9455,8 @@ export class AgyOmpApp {
           this.syncFocus();
           this.scheduleRender();
         }
-      } else if (ev.act === "orch-reload") {
-        this.overlay = { type: "none" };
-        this.syncFocus();
-        void this.reloadOrchestratorSession();
+      } else {
+        this.activatePrefsAction(state, ev.act);
       }
       return;
     }
@@ -9527,6 +9706,7 @@ export class AgyOmpApp {
       this.overlay.state.previewChildren = this.buildPickerPreview(this.overlay.state);
     }
 
+    const suggested = !ghost && !comp && this.prediction.text && this.canSuggest() ? this.prediction.text : undefined;
     const supportsButtonKind = this.tsp?.hasKind?.("button") ?? false;
     const supportsButtonsKind = this.tsp?.hasKind?.("buttons") ?? false;
 
@@ -9575,6 +9755,7 @@ export class AgyOmpApp {
       logoBlobId: this.logoBlobId,
       hour12: this.tsp.isHour12(),
       toolsExpandedAll: this.toolsExpandedAll,
+      jobs: this.jobs,
       planCollapsed: this.planCollapsed,
       connecting: this.connecting,
       connectionError: this.connectionError,
@@ -9613,7 +9794,8 @@ export class AgyOmpApp {
       draftText: this.editor.text,
       cursor: this.editor.cursor,
       decor: this.editor.getDecorations(this.pastedTexts),
-      ghost,
+      ghost: suggested ?? ghost,
+      predictionHint: suggested ? this.prediction.position : undefined,
       attachedImages: this.attachedImages,
       pastedTexts: this.pastedTexts,
       busy: this.busy,
@@ -9903,6 +10085,12 @@ function loadSettings(): UiSettings {
     parsed.sandboxMode === "on" || parsed.sandboxMode === "off" ? parsed.sandboxMode : "inherit";
   merged.splashStyle = normalizeSplashStyle(parsed.splashStyle);
   merged.projectMcpMode = normalizeProjectMcpMode(parsed.projectMcpMode);
+  merged.ompPredictionModel = isOmpSelector(parsed.ompPredictionModel) ? parsed.ompPredictionModel : undefined;
+  merged.ompPrediction = parsed.ompPrediction === true && !!merged.ompPredictionModel;
+  merged.ompAlternatives = parsed.ompAlternatives === true;
+  merged.ompPredictionTimeoutMs = normalizePredictionTimeout(parsed.ompPredictionTimeoutMs);
+  merged.ompFind = parsed.ompFind === true;
+  merged.ompTools = parsed.ompTools === true;
   merged.gitViewMode =
     parsed.gitViewMode === "file" ||
     parsed.gitViewMode === "split" ||
@@ -9958,6 +10146,8 @@ function classifyFileScope(fileName: string): "code" | "docs" | "images" {
 }
 
 function extractToolCopyText(tool: ToolBlock, locale: Locale): string {
+  const output = ompCopyText(tool);
+  if (output !== undefined) return output;
   const chunks: string[] = [];
   let index = 0;
   let mediaIndex = 0;

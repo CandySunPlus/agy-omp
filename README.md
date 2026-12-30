@@ -207,6 +207,16 @@ When agy delegates work, open a tray card or the agents pill for details. `Ctrl+
 
 When the main turn ends, choose **Follow up** on a linked, idle child. Check the recipient above the draft before sending; `Esc` clears the address. While that prompt runs, Stop cancels only that child prompt. This does not interrupt workers owned by an active parent turn. Direct answers that are not sent back to the parent may not be available after resume.
 
+### Optional OMP enhancements (standalone only)
+
+Open `/settings omp`. Each feature is off by default. Start a new session to register newly enabled tools; disabling revokes access immediately. Tools require HTTP MCP support and won't replace an existing server named `omp`. They run in the local client, outside agy's terminal sandbox. Enable them only in trusted workspaces.
+
+- **Next prompt**: search the OMP catalog and choose a `provider/id` independently of the agy chat model. After a successful main turn with no draft or queue, the selected model receives clipped text from up to eight recent visible messages. Known secrets are redacted; tool output, reasoning and attachments are excluded. The text may still contain private information and model charges may apply. `Tab` / `→` fills the draft without sending; `Esc` or typing dismisses it. `Alt+↑/↓` cycles alternatives. Failure or timeout (default 5 seconds) leaves the editor alone.
+- **Semantic Find**: `omp_find` uses the separately installed OMP CLI and its own search configuration. Queries and code snippets may be sent to its provider. Result cards show scores, locations, snippets and coverage.
+- **Read-only workspace tools**: `omp_read` takes 1-based inclusive line ranges. `rg` enables `omp_grep` and `omp_glob`, and `ast-grep` enables `omp_ast_grep`. `omp_lsp` requires `rg` and a `tsserver` installation with the classic TypeScript language service. It supports TS/JS definitions, references and hover without project plugins or `tsconfig`. Tools are limited to the current workspace and omitted when dependencies are absent.
+
+agy chooses whether to call MCP. Editing, writing and commands still use agy's execution and approval flow. `Ctrl+O` expands tool results.
+
 ## Slash Commands & Shortcuts (`agy-omp`)
 
 | Command / Key | Action |

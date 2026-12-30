@@ -30,7 +30,7 @@ export const PREFS_NODE_ID = "layer.prefs";
 export const PREFS_SEARCH_INPUT_ID = "layer.prefs.search";
 export const PREFS_SEARCH_ROLE = "omp.prefs.search";
 
-export type PrefsPageId = "models" | "session" | "display" | "composer" | "shortcuts";
+export type PrefsPageId = "models" | "session" | "omp" | "display" | "composer" | "shortcuts";
 
 export interface PrefsEditingState {
   row: string;
@@ -116,6 +116,7 @@ export interface PrefsPageMeta {
 
 export interface PrefsBuildContext {
   settings: UiSettings;
+  omp?: { state: "loading" | "unavailable" | "error" } | { state: "ready"; version: string; models: string[] };
   configOptions: AcpConfigOption[];
   legacyModels: AcpLegacyModelState | null;
   modes: AcpSessionModeState | null;
@@ -132,6 +133,7 @@ export interface PrefsBuildContext {
 export const PREFS_PAGE_ORDER: PrefsPageId[] = [
   "models",
   "session",
+  "omp",
   "display",
   "composer",
   "shortcuts",
@@ -158,6 +160,13 @@ function getPrefsPageDefs(locale: Locale): Array<{
       group: t(locale, "prefs.page.session.group"),
       icon: "sliders",
       lead: t(locale, "prefs.page.session.lead"),
+    },
+    {
+      id: "omp",
+      label: t(locale, "prefs.page.omp.label"),
+      group: t(locale, "prefs.page.models.group"),
+      icon: "cpu",
+      lead: t(locale, "prefs.page.omp.lead"),
     },
     {
       id: "display",
@@ -187,6 +196,15 @@ export const DEFAULT_HOST_CHIPS: Array<"place" | "git" | "pull"> = ["place", "gi
 export const DEFAULT_ORCH_PLANNER = "Gemini 4 Neon (High)";
 export const DEFAULT_ORCH_EXECUTOR = "Gemini 4 Hydrogen (High)";
 export const DEFAULT_TOOL_PREVIEW_LINES = 10;
+
+const PREDICTION_TIMEOUT = { min: 500, max: 60_000, step: 500, unit: "ms" };
+const DEFAULT_PREDICTION_TIMEOUT = 5_000;
+
+export function normalizePredictionTimeout(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(PREDICTION_TIMEOUT.min, Math.min(PREDICTION_TIMEOUT.max, Math.round(value)))
+    : DEFAULT_PREDICTION_TIMEOUT;
+}
 
 function isModelConfig(opt: AcpConfigOption): boolean {
   return opt.category === "model" || (/model/i.test(opt.id) && opt.type === "select");
@@ -297,6 +315,88 @@ function changedMeta(
   defaultLabel: string,
 ): { changed: true; defaultLabel: string } | Record<string, never> {
   return isChanged ? { changed: true, defaultLabel } : {};
+}
+
+function ompSections({ settings, omp }: PrefsBuildContext, locale: Locale): PrefsSectionDef[] {
+  const model = settings.ompPredictionModel;
+  const timeout = settings.ompPredictionTimeoutMs ?? DEFAULT_PREDICTION_TIMEOUT;
+  const status = omp?.state === "ready"
+    ? t(locale, "prefs.omp.version", { version: omp.version, count: omp.models.length })
+    : t(locale, `prefs.omp.${omp?.state ?? "unchecked"}`);
+  const blocked = omp?.state !== "ready" ? status
+    : !omp.models.length ? t(locale, "prefs.omp.empty")
+    : undefined;
+  const stale = model && omp?.state === "ready" && !omp.models.includes(model);
+  const off = t(locale, "common.off");
+  return [
+    {
+      id: "omp-predictions",
+      title: t(locale, "prefs.omp.predictions"),
+      page: "omp",
+      rows: [
+        {
+          id: "omp:refresh",
+          label: t(locale, "prefs.omp.runtime"),
+          hint: status,
+          ...(omp?.state === "loading" ? { disabled: status } : {}),
+          control: { k: "action", act: "omp-refresh", label: t(locale, "prefs.omp.refresh") },
+        },
+        {
+          id: "omp:model",
+          label: t(locale, "prefs.omp.model"),
+          hint: model || t(locale, "prefs.omp.required"),
+          ...(stale ? { warning: t(locale, "prefs.omp.stale") } : {}),
+          ...(omp && blocked && (!model || omp.state === "loading") ? { disabled: blocked } : {}),
+          control: { k: "action", act: "omp-model", label: t(locale, "prefs.omp.choose") },
+        },
+        {
+          id: "ui:ompPrediction",
+          label: t(locale, "prefs.omp.predict"),
+          hint: t(locale, "prefs.omp.privacy"),
+          ...(!settings.ompPrediction && (blocked || !model || stale)
+            ? { disabled: blocked ?? t(locale, stale ? "prefs.omp.stale" : "prefs.omp.required") }
+            : {}),
+          ...changedMeta(!!settings.ompPrediction, off),
+          control: { k: "switch", on: !!settings.ompPrediction },
+        },
+        {
+          id: "ui:ompAlternatives",
+          label: t(locale, "prefs.omp.alternatives"),
+          hint: t(locale, "prefs.omp.alternativesHint"),
+          ...changedMeta(!!settings.ompAlternatives, off),
+          control: { k: "switch", on: !!settings.ompAlternatives },
+        },
+        {
+          id: "ui:ompPredictionTimeoutMs",
+          label: t(locale, "prefs.omp.timeout"),
+          ...changedMeta(timeout !== DEFAULT_PREDICTION_TIMEOUT, `${DEFAULT_PREDICTION_TIMEOUT} ms`),
+          control: { k: "number", value: timeout, ...PREDICTION_TIMEOUT },
+        },
+      ],
+    },
+    {
+      id: "omp-tools",
+      title: t(locale, "prefs.omp.tools"),
+      page: "omp",
+      rows: [
+        {
+          id: "ui:ompFind",
+          label: t(locale, "prefs.omp.find"),
+          hint: t(locale, "prefs.omp.findHint"),
+          ...(!settings.ompFind && omp?.state === "unavailable" ? { disabled: status } : {}),
+          ...changedMeta(!!settings.ompFind, off),
+          control: { k: "switch", on: !!settings.ompFind },
+        },
+        {
+          id: "ui:ompTools",
+          label: t(locale, "prefs.omp.local"),
+          hint: t(locale, "prefs.omp.localHint"),
+          ...changedMeta(!!settings.ompTools, off),
+          control: { k: "switch", on: !!settings.ompTools },
+        },
+      ],
+    },
+  ];
 }
 
 export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
@@ -620,6 +720,8 @@ export function buildPrefsSections(ctx: PrefsBuildContext): PrefsSectionDef[] {
       }),
     });
   }
+
+  sections.push(...ompSections(ctx, locale));
 
   // 3. Display & Chat
   const langPref = normalizeLanguagePreference(ctx.settings.language);

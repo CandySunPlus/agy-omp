@@ -18,6 +18,7 @@ import {
   PREFS_SEARCH_INPUT_ID,
   PREFS_SEARCH_ROLE,
   type PrefsBuildContext,
+  type PrefsPageId,
   type PrefsState,
 } from "../src/ui/prefs.ts";
 import type { UiSettings } from "../src/ui/transcript.ts";
@@ -130,13 +131,14 @@ function makePrefsContext(overrides: Partial<PrefsBuildContext> = {}): PrefsBuil
 }
 
 describe("Native OMP Prefs Builder", () => {
-  test("builds 5 prefs pages with valid icons and accurate per-page changed counters", () => {
+  test("builds prefs pages with valid icons and accurate per-page changed counters", () => {
     const defaultCtx = makePrefsContext();
     const defaultPages = buildPrefsPages(defaultCtx);
 
     expect(defaultPages.map((p) => p.id)).toEqual([
       "models",
       "session",
+      "omp",
       "display",
       "composer",
       "shortcuts",
@@ -168,6 +170,51 @@ describe("Native OMP Prefs Builder", () => {
     expect(byId.display?.changed).toBe(2);
     expect(byId.composer?.changed).toBe(1);
     expect(byId.shortcuts?.changed).toBeUndefined();
+  });
+
+  test("OMP opt-ins start off and explain what goes to a provider in both languages", () => {
+    for (const locale of ["en", "zh"] as const) {
+      const ctx = makePrefsContext({ locale, omp: { state: "ready", version: "19.9.0", models: ["provider/model"] } });
+      const rows = getVisiblePrefsRows({ page: "omp", query: "", cursor: 0, focus: null }, ctx);
+      const row = (id: string) => rows.find(r => r.id === id)!;
+      expect(row("omp:refresh").hint).toContain("19.9.0");
+      expect(row("omp:model").disabled).toBeUndefined();
+      expect(row("ui:ompPrediction").disabled).toBeTruthy();
+      expect(row("ui:ompPredictionTimeoutMs").control).toMatchObject({ k: "number", value: 5000 });
+      for (const id of ["ompPrediction", "ompAlternatives", "ompFind", "ompTools"]) {
+        expect(row(`ui:${id}`).control).toEqual({ k: "switch", on: false });
+      }
+      for (const id of ["ompPrediction", "ompFind"]) {
+        expect(row(`ui:${id}`).hint).toContain(locale === "en" ? "quota" : "额度");
+      }
+      expect(row("ui:ompFind").hint).toContain(locale === "en" ? "file contents" : "文件内容");
+      expect(row("ui:ompPrediction").hint).toContain(locale === "en" ? "recent messages" : "消息");
+    }
+  });
+
+  test("empty, failed and unavailable catalogs do not offer agy models or block local tools", () => {
+    for (const omp of [
+      { state: "ready", version: "19.9.0", models: [] },
+      { state: "error" },
+      { state: "unavailable" },
+    ] satisfies PrefsBuildContext["omp"][]) {
+      const ctx = makePrefsContext({ omp });
+      const rows = getVisiblePrefsRows({ page: "omp", query: "", cursor: 0, focus: null }, ctx);
+      const row = (id: string) => rows.find(r => r.id === id)!;
+      expect(row("omp:model").disabled).toMatch(/No chat models|Could not load|unavailable/);
+      expect(row("omp:refresh").disabled).toBeUndefined();
+      expect(row("ui:ompTools").disabled).toBeUndefined();
+      expect(row("ui:ompPrediction").disabled).toBeTruthy();
+      if (omp.state === "unavailable") expect(row("ui:ompFind").disabled).toBeTruthy();
+      ctx.settings.ompPredictionModel = "former/provider/model";
+      ctx.settings.ompPrediction = true;
+      ctx.settings.ompFind = true;
+      const saved = getVisiblePrefsRows({ page: "omp", query: "", cursor: 0, focus: null }, ctx);
+      expect(saved.find(r => r.id === "omp:model")?.hint).toBe("former/provider/model");
+      for (const id of ["ui:ompPrediction", "ui:ompFind"]) {
+        expect(saved.find(r => r.id === id)?.disabled).toBeUndefined();
+      }
+    }
   });
 
   test("buildPrefsNode renders active page sections, controls, and ACP extra options", () => {
@@ -515,7 +562,7 @@ describe("AgyOmpApp Prefs Search & Focus Parity", () => {
     }
   });
 
-  function createPrefsAppHarness() {
+  function createPrefsAppHarness(settings: Record<string, unknown> = {}) {
     const configDir = mkdtempSync(join(tmpdir(), "agy-omp-prefs-"));
     tempDirs.push(configDir);
     process.env.XDG_CONFIG_HOME = configDir;
@@ -523,7 +570,7 @@ describe("AgyOmpApp Prefs Search & Focus Parity", () => {
     mkdirSync(settingsDir, { recursive: true });
     writeFileSync(
       join(settingsDir, "settings.json"),
-      JSON.stringify({ language: "en", syncAgySettings: false }),
+      JSON.stringify({ language: "en", syncAgySettings: false, ...settings }),
       "utf8",
     );
 
@@ -540,7 +587,7 @@ describe("AgyOmpApp Prefs Search & Focus Parity", () => {
         hasFeature: () => boolean;
         isHour12: () => boolean;
       };
-      openConfigPicker: (initialPage?: "models" | "session" | "display" | "composer" | "shortcuts") => void;
+      openConfigPicker: (initialPage?: PrefsPageId) => void;
       handleTspEvent: (ev: TspEvent) => void;
     };
 
@@ -559,6 +606,7 @@ describe("AgyOmpApp Prefs Search & Focus Parity", () => {
     const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
     return {
+      app,
       renders,
       focusCalls,
       internal,
@@ -572,6 +620,84 @@ describe("AgyOmpApp Prefs Search & Focus Parity", () => {
   function findPrefsNode(regions: SurfaceRegions | undefined): TspNode | undefined {
     return regions?.layer?.c?.find((n) => n.id === PREFS_NODE_ID);
   }
+
+  test("OMP picker searches the full catalog, returns to settings, and saves only an explicit selector", async () => {
+    const h = createPrefsAppHarness();
+    const { app, internal } = h;
+    const key = (name: string, text?: string) =>
+      app["handleKey"]({ name, text, ctrl: false, alt: false, meta: false, shift: false });
+    const chooseModel = { ev: "action", sf: "acp", id: PREFS_NODE_ID, act: "omp-model" } satisfies TspEvent;
+    const change = (item: string, value: boolean | number | null) =>
+      internal.handleTspEvent({ ev: "change", sf: "acp", id: PREFS_NODE_ID, item, value });
+    const model = "second/vendor/model-x";
+    const original = app["getCurrentModelId"]();
+    app["ompCatalog"] = {
+      state: "ready", version: "19.9.0",
+      models: [...Array.from({ length: 125 }, (_, i) => `first/m${i}`), model],
+    };
+    internal.openConfigPicker("omp");
+    internal.handleTspEvent(chooseModel);
+    key("text", "nonexistent");
+    key("enter");
+    expect(internal.overlay.type).toBe("picker");
+    key("escape");
+    expect(internal.overlay.state?.page).toBe("omp");
+    expect(app["settings"].ompPredictionModel).toBeUndefined();
+
+    key("enter");
+    key("text", "second/vendor");
+    await h.flush();
+    const picker = h.renders.at(-1)?.regions.layer?.c?.find(n => n.id === "layer.omp-model");
+    expect(picker?.p?.selected).toBe(model);
+    key("enter");
+    expect(internal.overlay.state?.page).toBe("omp");
+    expect(app["settings"].ompPredictionModel).toBe(model);
+    expect(app["settings"].ompPrediction).toBe(false);
+    expect(app["getCurrentModelId"]()).toBe(original);
+    change("ui:ompPrediction", true);
+    change("ui:ompAlternatives", true);
+    change("ui:ompPredictionTimeoutMs", 8000);
+    change("ui:ompTools", true);
+    const launch = { cwd: process.env.XDG_CONFIG_HOME!, splash: false };
+    expect(new AgyOmpApp(launch)["settings"]).toMatchObject({
+      ompPredictionModel: model, ompPrediction: true, ompAlternatives: true,
+      ompPredictionTimeoutMs: 8000, ompTools: true, ompFind: false, syncAgySettings: false,
+    });
+    change("ui:ompPredictionTimeoutMs", null);
+    internal.handleTspEvent(chooseModel);
+    internal.handleTspEvent({ ev: "activate", sf: "acp", id: "layer.omp-model", item: "clear" });
+    const cleared = new AgyOmpApp(launch)["settings"];
+    expect(cleared.ompPredictionModel).toBeUndefined();
+    expect(cleared.ompPrediction).toBe(false);
+    expect(cleared.ompPredictionTimeoutMs).toBe(5000);
+    h.dispose();
+  });
+
+  test("without OMP, bad saved opt-ins stay off and local preferences still work", async () => {
+    const h = createPrefsAppHarness({
+      ompPredictionModel: "unqualified", ompPrediction: true, ompFind: "false",
+      ompTools: 1, ompAlternatives: "true", ompPredictionTimeoutMs: "oops",
+    });
+    const path = process.env.PATH;
+    try {
+      process.env.PATH = process.env.XDG_CONFIG_HOME;
+      h.internal.openConfigPicker("session");
+      h.internal.handleTspEvent({ ev: "action", sf: "acp", id: PREFS_NODE_ID, act: "page", value: "omp" });
+      await h.flush();
+      expect(h.app["ompCatalog"]?.state).toBe("unavailable");
+      expect(h.app["settings"]).toMatchObject({
+        ompPrediction: false, ompFind: false, ompTools: false, ompAlternatives: false, ompPredictionTimeoutMs: 5000,
+      });
+      for (const item of ["ui:ompPrediction", "ui:ompFind", "ui:ompTools"]) {
+        h.internal.handleTspEvent({ ev: "change", sf: "acp", id: PREFS_NODE_ID, item, value: true });
+      }
+      expect(h.app["settings"]).toMatchObject({ ompPrediction: false, ompFind: false, ompTools: true });
+    } finally {
+      if (path === undefined) delete process.env.PATH;
+      else process.env.PATH = path;
+      h.dispose();
+    }
+  });
 
   test("sandbox changes persist for the next launch and reset to inherited policy", async () => {
     const h = createPrefsAppHarness();

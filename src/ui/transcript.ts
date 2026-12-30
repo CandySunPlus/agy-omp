@@ -1,7 +1,9 @@
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { QueuedMessageMode } from "../acp/agy-settings.ts";
+import type { ShellJobs } from "../acp/jobs.ts";
 import type { ProjectMcpMode } from "../acp/omp-settings.ts";
+import { ompToolNode } from "./omp-tools.ts";
 import type { SubagentView } from "../acp/subagents.ts";
 import type {
   AcpPermissionOption,
@@ -147,6 +149,12 @@ export interface UiSettings {
   hostChips?: Array<"place" | "git" | "pull">;
   defaultMode?: string;
   projectMcpMode?: ProjectMcpMode;
+  ompPredictionModel?: string;
+  ompPrediction?: boolean;
+  ompAlternatives?: boolean;
+  ompPredictionTimeoutMs?: number;
+  ompFind?: boolean;
+  ompTools?: boolean;
 }
 
 export interface ToastData {
@@ -160,6 +168,7 @@ export interface ToastData {
 }
 
 export interface TranscriptContext {
+  jobs?: Pick<ShellJobs, "get">;
   reader?: TspNode[];
   supportsAnsiKind?: boolean;
   supportsCodeKind?: boolean;
@@ -822,6 +831,18 @@ function buildPlanToolNode(
   };
 }
 
+// Count logical rows without allocating one string per line. A final LF ends
+// the last row; it does not add another empty row.
+function lineCount(text: string): number {
+  let count = text && !text.endsWith("\n") ? 1 : 0;
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) count++;
+  return count;
+}
+
+function lineLabel(locale: Locale, count: number): string {
+  return count === 1 ? t(locale, "git.review.oneLine") : t(locale, "git.review.lines", { count });
+}
+
 export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: FleetIndex): TspNode {
   const locale = localeFromSettings(ctx.settings, ctx.locale);
   const baseId = `main.tool:${tool.toolCallId}`;
@@ -829,12 +850,17 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: F
   if (tool.jobWait?.length && !tool.pendingApproval && !tool.media?.length && tool.status !== "failed" && tool.status !== "cancelled") {
     return buildJobWait(baseId, tool, tool.jobWait, ctx, locale);
   }
+  const enhanced = ompToolNode(baseId, tool, ctx.cwd, !!ctx.toolsExpandedAll, locale);
+  if (enhanced) return enhanced;
   const mapped = mapToolPresentation(tool, ctx.cwd, locale);
   const exitCode = extractToolExitCode(tool);
   const denied = toolDenied(tool);
   const cancelled = !denied && toolCancelled(tool);
-  const tspStatus = cancelled ? "cancelled" : toolFailed(tool) ? "error" : mapToolStatus(tool.status);
-  const previewLines = Math.max(3, ctx.settings.toolPreviewLines || 10);
+  const output = record(tool.rawOutput);
+  const rejected = mapped.ompName === "edit" ? output?.rejected ?? record(output?.details)?.rejected : undefined;
+  const rejection = typeof rejected === "string" && rejected.trim() ? rejected : undefined;
+  const tspStatus = cancelled ? "cancelled" : rejection || toolFailed(tool) ? "error" : mapToolStatus(tool.status);
+  let previewLines = Math.max(3, ctx.settings.toolPreviewLines || 10);
   const took = tool.endedAt !== undefined ? Math.max(0, tool.endedAt - tool.startedAt) : undefined;
   const age =
     tspStatus === "running" || tspStatus === "pending"
@@ -873,7 +899,7 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: F
   let intent = tool.intent;
   if (failed) {
     const fallback = t(locale, denied ? "transcript.tool.denied" : cancelled ? "transcript.tool.cancelled" : "transcript.tool.failed");
-    const message = denied || cancelled ? fallback : toolErrorText(tool, fallback);
+    const message = denied || cancelled ? fallback : toolErrorText(rejection ? { ...tool, rawOutput: { error: rejection } } : tool, fallback);
     const first = message.split("\n", 1)[0].trim();
     const gist = first.length > 120 ? `${first.slice(0, 119)}…` : first;
     // Tern's folded work line shows intent instead of the head, not its meta.
@@ -908,7 +934,6 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: F
   }
   const richOutput = bodyChildren.length > 0;
   const hasWebBody = mapped.ompName === "web" && bodyChildren.some(node => node.p?.role === "omp.tool.excerpt");
-  const output = record(tool.rawOutput);
   const mcpOutput = mapped.mcp ? record(output?.result) ?? output : undefined;
   const structured = mcpOutput?.structuredContent ?? mcpOutput?.structured_content;
 
@@ -941,16 +966,24 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: F
     }
   }
 
+  // A rejected operation can accompany successful changes. Keep the ACP
+  // diffs beside the error, never reconstruct them from attempted input.
+  const failedEdit = failed && !denied && !cancelled && mapped.ompName === "edit" && hasDiff;
+  const singleWrite = !failed && !multiDiff && mapped.ompName === "write" && !tool.media?.length;
   for (const part of tool.content) {
-    if (failed || (richOutput && (mapped.ompName !== "web" || hasWebBody))) break;
+    if (failedEdit) {
+      if (part.type !== "diff") continue;
+    } else if (failed || (richOutput && (mapped.ompName !== "web" || hasWebBody))) break;
     if (part.type === "diff") {
+      // A creation's all-additions diff would repeat the entire source.
+      if (singleWrite && !part.oldText && !part.newText.includes("\0")) continue;
       const diff = getToolDiff(part);
-      diffPaths?.add(part.path);
       totalAdded += diff.added;
       totalRemoved += diff.removed;
       if (diff.hunks.length > 0) {
         const lang = guessLangFromPath(part.path);
-        if (multiDiff) {
+        if (diffPaths) {
+          diffPaths.add(resolve(ctx.cwd, part.path));
           const key = `file.${childIdx}`;
           bodyChildren.push({
             id: `${baseId}.${key}`, k: "text",
@@ -989,19 +1022,34 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: F
   }
 
   if (!failed && tspStatus === "done" && !tool.pendingApproval && !tool.media?.length && ctx.supportsMdKind !== false) {
-    if (hasDiff) {
+    if (hasDiff && (mapped.ompName !== "write" || multiDiff)) {
       for (const part of tool.content) {
         if (part.type !== "diff") continue;
         const figure = writtenFigure(`${baseId}.figure.${bodyChildren.length}`, part.path, part.newText);
         if (figure) bodyChildren.push(figure);
       }
-    } else if (mapped.ompName === "write") {
-      const input = record(tool.rawInput);
-      const path = input?.TargetFile ?? input?.Path ?? input?.path ?? tool.locations[0]?.path;
-      const text = input?.CodeContent ?? input?.Content ?? input?.content;
-      if (typeof path === "string" && typeof text === "string") {
-        const figure = writtenFigure(`${baseId}.figure`, path, text);
-        if (figure) bodyChildren.push(figure);
+    }
+  }
+  if (singleWrite) {
+    const part = tool.content[firstDiff];
+    const diff = part?.type === "diff" ? part : undefined;
+    const input = record(tool.rawInput);
+    const path = diff?.path ?? mapped.rawFilePath;
+    const text = diff?.newText ?? input?.CodeContent ?? input?.Content ?? input?.content;
+    if (typeof text === "string" && !text.includes("\0")) {
+      const count = lineCount(text);
+      meta.push(lineLabel(locale, count));
+      if (diff && !diff.oldText) totalAdded = count;
+      if (count) {
+        const lang = guessLangFromPath(path);
+        bodyChildren.unshift({
+          id: `${baseId}.source`, k: "code",
+          p: { key: "source", role: "omp.tool.write.source", numbers: true, text, ...(lang ? { lang } : {}) },
+        });
+        const figure = path && tspStatus === "done" && !tool.pendingApproval && ctx.supportsMdKind !== false &&
+          writtenFigure(`${baseId}.figure`, path, text);
+        if (figure) bodyChildren.unshift(figure);
+        previewLines = figure ? 26 : 8;
       }
     }
   }
@@ -1264,7 +1312,26 @@ function buildBashToolNode(
   const cwd = shellCwd(ctx.cwd, strField(raw, ["cwd"]) ?? strField(input, ["Cwd", "cwd", "WorkingDirectory", "workingDirectory", "working_directory"]));
   const timedOut = raw.timedOut === true || raw.timed_out === true;
   const note = tool.note ?? (timedOut ? t(locale, "transcript.bash.timedOut") : undefined);
-  const { text, truncated } = shellOutput(tool, exitCode, locale);
+  // A completed launch can still have a running process. Only the session's
+  // job registry can resolve links (by ACP call id, not by command handle).
+  const job = tool.name === "run_command" && !tool.pendingApproval ? ctx.jobs?.get(tool.toolCallId) : undefined;
+  if (job && (tspStatus === "done" || tspStatus === "running")) {
+    tspStatus = job.status === "failed" ? "error" : job.status === "completed" ? "done"
+      : job.status === "cancelled" ? "cancelled" : "running";
+    exitCode = job.exitCode;
+    took = job.endedAt === undefined ? undefined : Math.max(0, job.endedAt - job.startedAt);
+    age = took === undefined ? Math.max(0, ctx.now - job.startedAt) : undefined;
+  }
+  const output = shellOutput(tool, exitCode, locale);
+  let text = output.text;
+  // Some agy results carry the exit only in the leading command envelope.
+  const header = (exitCode === undefined || text.startsWith("Duration: ")) &&
+    /^(?:Duration: [^\n]*\n)?Command exited with code (-?\d+)\.\n\nCommand output:(?:\n|$)/.exec(text);
+  if (header && Number.isSafeInteger(Number(header[1])) && (exitCode === undefined || exitCode === Number(header[1]))) {
+    exitCode = Number(header[1]);
+    text = text.slice(header[0].length);
+    if (exitCode && tspStatus !== "cancelled") tspStatus = "error";
+  }
   const source = shellInput(`${baseId}.run.input`, tool, commandText, cwd, !!ctx.supportsShellKind && !!command);
   const runChildren: TspNode[] = [source];
   if (text) {
@@ -1283,7 +1350,8 @@ function buildBashToolNode(
       ? timedOut ? t(locale, "transcript.bash.timedOut")
         : exitCode ? t(locale, "transcript.tool.exit", { code: exitCode }) : t(locale, "transcript.bash.failed")
       : tspStatus === "done" ? t(locale, "transcript.bash.done")
-      : tspStatus === "cancelled" ? t(locale, "transcript.bash.cancelled") : t(locale, "transcript.bash.running");
+      : tspStatus === "cancelled" ? t(locale, "transcript.bash.cancelled")
+      : job?.status === "queued" ? t(locale, "jobs.queued") : t(locale, "transcript.bash.running");
     if (failed) intent = `${summary || t(locale, "transcript.tool.bash")} · ${word}`;
     const stateTone = tone ?? (tspStatus === "done" ? "success" : tspStatus === "cancelled" ? "muted" : "pending");
     const foot: TspNode[] = [{
@@ -1300,11 +1368,24 @@ function buildBashToolNode(
     const facts: string[] = [];
     if (cwd && source.k !== "shell") facts.push(shellText(cwd));
     if (typeof raw.pid === "number") facts.push(`PID ${raw.pid}`);
-    const job = strField(raw, ["command_id", "commandId", "CommandId"]);
-    if (job) facts.push(t(locale, "transcript.bash.job", { id: shellText(job) }));
+    const handle = job?.commandId ?? job?.id ?? strField(raw, ["command_id", "commandId", "CommandId", "task_id", "taskId", "TaskId"]);
+    if (handle) {
+      const label = t(locale, "transcript.bash.job", { id: shellText(handle) });
+      if (job) foot.push({
+        id: `${baseId}.run.foot.job`, k: "text",
+        p: { key: "job", role: "omp.run.job", spans: [{ t: label, s: "accent" }], actions: { click: `jobs.open=${job.id}` } },
+      });
+      else facts.push(label);
+    }
+    // Tern's ANSI follow + child preview clips from the head and keeps the
+    // entire snapshot available for per-card expansion.
+    if (text && !ctx.toolsExpandedAll) {
+      const hidden = lineCount(text) - previewLines;
+      if (hidden > 0) facts.push(`↑ ${lineLabel(locale, hidden)}`);
+    }
     const spans: { t: string; s: string }[] = [];
     if (facts.length) spans.push({ t: facts.join(" · "), s: "muted" });
-    if (truncated) spans.push({ t: t(locale, "transcript.truncated"), s: "warning" });
+    if (output.truncated) spans.push({ t: t(locale, "transcript.truncated"), s: "warning" });
     if (spans.length) foot.push({
       id: `${baseId}.run.foot.2`, k: "text",
       p: { key: "facts", role: "omp.run.facts", spans, wrap: "word" },
@@ -1638,6 +1719,7 @@ function mapToolPresentation(
   access?: "read" | "write" | "execute";
   mcp?: McpCall;
   file?: ReadLocation;
+  rawFilePath?: string;
 } {
   const rawName = (tool.name ?? "").toLowerCase();
   const input =
@@ -1699,7 +1781,7 @@ function mapToolPresentation(
     verb = t(locale, "transcript.tool.write");
     access = "write";
     targetKind = "path";
-  } else if (tool.kind === "edit" || rawName.includes("edit") || rawName.includes("replace")) {
+  } else if (tool.kind === "edit" || rawName.includes("edit") || rawName.includes("replace") || rawName === "apply_patch") {
     ompName = "edit";
     englishVerb = "Edit";
     verb = t(locale, "transcript.tool.edit");
@@ -1777,7 +1859,7 @@ function mapToolPresentation(
     target = tool.title;
   }
 
-  return { ompName, verb, target, targetKind, command, href, access, file };
+  return { ompName, verb, target, targetKind, command, href, access, file, rawFilePath };
 }
 
 function strField(obj: Record<string, unknown>, keys: string[]): string | undefined {
