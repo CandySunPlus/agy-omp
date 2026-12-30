@@ -3,7 +3,7 @@ import type { ToolBlock } from "../ui/transcript.ts";
 
 export const bashDefinition = {
   name: "omp_bash",
-  description: "Run a non-interactive Bash command on the host from the workspace root, outside the agy sandbox. Requires user approval. Use for tests, builds and Git, not file lookup or editing. Output is bounded; background jobs are managed by the user in /jobs. Never retry a denied command elsewhere.",
+  description: "Run a non-interactive Bash command on the host from the workspace root, outside the agy sandbox. Requires approval unless YOLO is active. Use for tests, builds and Git, not file lookup or editing. Output is bounded; background jobs are managed by the user in /jobs. Never retry a denied command elsewhere.",
   inputSchema: {
     type: "object", required: ["command"], additionalProperties: false,
     properties: {

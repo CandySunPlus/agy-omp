@@ -1681,8 +1681,6 @@ export class AgyOmpApp {
       if (currentUpstream && currentUpstream.toLowerCase() !== "plan") {
         this.lastNonYoloModeId = currentUpstream;
       }
-      this.yoloMode = true;
-
       if (this.sessionId) {
         const backing = resolveYoloBackingMode(
           this.configOptions, this.modes?.availableModes, this.launchSandbox,
@@ -1692,7 +1690,9 @@ export class AgyOmpApp {
         }
       }
 
-      if (this.pendingPermission && !this.pendingPermission.hostBash) {
+      // A rejected mode change must not enable automatic host execution.
+      this.yoloMode = true;
+      if (this.pendingPermission) {
         const chosen = pickAutoApproveOption(this.pendingPermission.options);
         if (chosen) {
           this.resolvePermission("option", chosen.optionId);
@@ -2570,7 +2570,7 @@ export class AgyOmpApp {
     this.upsertToolCall({ ...params.toolCall, status: "in_progress" }, now);
     const tool = this.toolsByCallId.get(params.toolCall.toolCallId)!;
 
-    if (!host && (this.yoloMode || this.opts.skipPermissions)) {
+    if (this.yoloMode || (!host && this.opts.skipPermissions)) {
       const chosen = pickAutoApproveOption(params.options);
       if (chosen) {
         tool.pendingApproval = undefined;

@@ -76,28 +76,73 @@ async function bashWorkspace(app: AgyOmpApp) {
     app["handleSessionUpdate"]("original", { sessionUpdate: "tool_call", ...toolCall, status: "in_progress" });
     return toolCall;
   };
+  const request = (toolCall: AcpToolCallData) => app["handlePermissionRequest"]({
+    sessionId: "original", toolCall, options: [
+      { optionId: "always", name: "Always", kind: "allow_always" },
+      { optionId: "once", name: "Allow", kind: "allow_once" },
+    ],
+  });
   const allow = async (toolCall: AcpToolCallData) => {
-    const decision = app["handlePermissionRequest"]({
-      sessionId: "original", toolCall, options: [
-        { optionId: "once", name: "Allow", kind: "allow_once" },
-        { optionId: "always", name: "Always", kind: "allow_always" },
-      ],
-    });
+    const decision = request(toolCall);
     expect(app["pendingPermission"]?.options.map(o => o.kind)).toEqual(["allow_once"]);
     app["resolvePermission"]("option", "once");
     expect(await decision).toMatchObject({ outcome: "selected", optionId: "once" });
   };
-  return { server, url, start, allow };
+  return { server, url, start, request, allow };
 }
 
 const bashTest = test.skipIf(process.platform === "win32");
-bashTest("host commands require a matching live call and one grant per command, even under YOLO", async () => {
+bashTest("YOLO approves matched Bash calls once with or without an upstream prompt, then restores manual approval", async () => {
+  await withWorkspace(async app => {
+    const { url, start, request } = await bashWorkspace(app);
+    const input = { command: "printf local" };
+    const waiting = request(start("waiting", input));
+    expect(app["pendingPermission"]?.hostBash).toBeTrue();
+    await app["selectMode"]("yolo", false);
+    expect(await waiting).toEqual({ outcome: "selected", optionId: "once" });
+    expect(page(await call(url, 1, "omp_bash", input))).toMatchObject({ output: "local", exitCode: 0 });
+
+    const approved = request(start("via-acp", input));
+    expect(app["pendingPermission"]).toBeNull();
+    expect(await approved).toEqual({ outcome: "selected", optionId: "once" });
+    expect((await call(url, 2, "omp_bash", { ...input, background: true })).isError).toBeTrue();
+    expect(page(await call(url, 3, "omp_bash", input))).toMatchObject({ output: "local" });
+    expect((await call(url, 4, "omp_bash", input)).isError).toBeTrue();
+
+    const background = { ...input, background: true };
+    start("local-only", background);
+    expect(page(await call(url, 5, "omp_bash", background))).toMatchObject({ jobId: "local-only" });
+    expect(app["pendingPermission"]).toBeNull();
+    await app["ompServer"]!.bash!.drain();
+
+    await app["selectMode"]("default", false);
+    const manual = request(start("manual", input));
+    expect(app["pendingPermission"]?.hostBash).toBeTrue();
+    app["resolvePermission"]("deny");
+    expect(await manual).toEqual({ outcome: "cancelled" });
+    expect((await call(url, 6, "omp_bash", input)).isError).toBeTrue();
+  });
+});
+
+bashTest("a failed switch to YOLO leaves host commands gated", async () => {
+  await withWorkspace(async app => {
+    const { start, request } = await bashWorkspace(app);
+    app["modes"] = { currentModeId: "default", availableModes: [{ id: "auto", name: "Auto" }] };
+    app["acp"].setMode = async () => { throw new Error("Mode rejected"); };
+    await expect(app["selectMode"]("yolo", false)).rejects.toThrow("Mode rejected");
+    const decision = request(start("manual", { command: "printf manual" }));
+    expect(app["pendingPermission"]?.hostBash).toBeTrue();
+    app["resolvePermission"]("deny");
+    expect(await decision).toEqual({ outcome: "cancelled" });
+  });
+});
+
+bashTest("host commands require a matching live call and one grant per command", async () => {
   await withWorkspace(async (app, cwd) => {
     expect(registeredTools([app["ompServer"]!.start()])).not.toContain("omp_bash");
     const { server, url, start, allow } = await bashWorkspace(app);
     expect(registeredTools([server.start()])).toEqual(["omp_bash"]);
     const input = { command: "printf X >> approved; printf result" };
-    app["yoloMode"] = true;
     expect((await call(url, 1, "omp_bash", input)).isError).toBeTrue();
     const tool = start("grant", input);
     await allow(tool);

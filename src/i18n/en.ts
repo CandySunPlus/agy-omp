@@ -406,7 +406,7 @@ export const en = {
   "prefs.omp.local": "Read and search files",
   "prefs.omp.localHint": "Enable read, grep, glob and available AST and LSP tools for new sessions (/new).",
   "prefs.omp.bash": "Run host commands (omp_bash)",
-  "prefs.omp.bashHint": "Trusted workspaces only. In new sessions (/new), Bash runs outside the agy sandbox with your privileges, starting in the workspace directory.",
+  "prefs.omp.bashHint": "Trusted workspaces only. In new sessions (/new), Bash runs outside the agy sandbox with your privileges, starting in the workspace directory. YOLO approves each command automatically.",
   "prefs.omp.bashUnsupported": "Requires Bash on a POSIX system. Not available on Windows.",
   "picker.omp.title": "Choose an OMP prediction model",
   "picker.omp.noun": "OMP providers and models",

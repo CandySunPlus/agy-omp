@@ -410,7 +410,7 @@ export const zh: Record<EnMessageKey, string> = {
   "prefs.omp.local": "读取和搜索文件",
   "prefs.omp.localHint": "在新会话（/new）中启用 read、grep、glob 及可用的 AST 和 LSP 工具。",
   "prefs.omp.bash": "在主机上执行命令（omp_bash）",
-  "prefs.omp.bashHint": "仅在可信工作区启用。新会话（/new）中，Bash 在 agy 沙箱外以你的用户权限执行命令，初始目录为工作区目录。",
+  "prefs.omp.bashHint": "仅在可信工作区启用。新会话（/new）中，Bash 在 agy 沙箱外以你的用户权限执行命令，初始目录为工作区目录。YOLO 模式会自动放行每条命令。",
   "prefs.omp.bashUnsupported": "需要 POSIX 系统上的 Bash，不支持 Windows。",
   "picker.omp.title": "选择 OMP 预测模型",
   "picker.omp.noun": "OMP 服务商和模型",
