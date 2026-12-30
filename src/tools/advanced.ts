@@ -1,35 +1,26 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { dirname, parse, relative, resolve } from "node:path";
 import { detectSecretsInText } from "../editor/secrets.ts";
-import { allowedPath, outside, runLocal, trustedCommands, type Tool, type ToolContext, workspacePath } from "./contract.ts";
+import { allowedPath, displayPath, outside, runLocal, trustedCommands, type Tool, type ToolContext, workspacePath } from "./contract.ts";
+import type { Match } from "./results.ts";
 
 const MAX_RESULTS = 100;
 const MAX_TEXT = 32 * 1024;
 
-function dependencies(cwd: string) {
+export function advancedTools(cwd: string): Tool[] {
   const root = realpathSync(cwd);
   const trusted = trustedCommands(cwd);
   const astGrep = trusted("ast-grep");
   const server = trusted("tsserver");
   const library = server && resolve(dirname(server), "../lib/typescript.js");
   const rg = library && existsSync(library) && realpathSync(library) === library && outside(root, library) && trusted("rg");
-  return { astGrep, lsp: rg && library ? { library, rg } : undefined };
-}
-
-export function advancedAvailability(cwd: string) {
-  const { astGrep, lsp } = dependencies(cwd);
-  return { astGrep: !!astGrep, lsp: !!lsp };
-}
-
-export function advancedTools(cwd: string): Tool[] {
-  const { astGrep, lsp } = dependencies(cwd);
   const tools: Tool[] = [];
   if (astGrep) tools.push(astSearch(astGrep));
-  if (lsp) tools.push(navigation(lsp.library, lsp.rg));
+  if (rg && library) tools.push(navigation(library, rg));
   return tools;
 }
 
-function astSearch(binary: string): Tool {
+function astSearch(binary: string): Tool<"omp_ast_grep"> {
   return {
     name: "omp_ast_grep",
     description: "Search non-ignored workspace code by structural pattern, e.g. console.log($ARG). Optional lang such as ts, tsx or python. No rewrites.",
@@ -52,13 +43,13 @@ function astSearch(binary: string): Tool {
       // ast-grep discovers sgconfig.yml (including native custom grammars) from the process cwd.
       const args = ["run", "--json=stream", "--threads=2", "--globs=!node_modules", `--pattern=${pattern}`];
       if (lang) args.push(`--lang=${lang}`);
-      const output = await runLocal(binary, [...args, "--", root], { cwd: parse(root).root, signal });
-      const matches: { path: string; line: number; text: string }[] = [];
+      const output = await runLocal(binary, [...args, "--", root], { cwd: parse(root).root, signal, allowExit1: "always" });
+      const matches: Match[] = [];
       let truncated = false;
       let bytes = 0;
       for (const [record] of output.matchAll(/[^\n]+/g)) {
         const { file, range, text } = JSON.parse(record);
-        const path = relative(root, file);
+        const path = displayPath(relative(root, file));
         if (!allowedPath(path) || detectSecretsInText(text).length) continue;
         const line = range.start.line + 1;
         bytes += Buffer.byteLength(path) + Buffer.byteLength(text) + 16;
@@ -87,7 +78,7 @@ type Location = { fileName: string; textSpan: { start: number } };
 // tsconfig, plugins, package scripts, typings installers and watchers aren't used.
 async function navigate(library: string, rg: string, ctx: ToolContext, operation: string, file: string, line: number, column: number) {
   const { cwd, signal } = ctx;
-  const listing = await runLocal(rg, ["--no-config", "--files", "--null", "--no-require-git", "--glob", "!node_modules", "--max-filesize", String(FILE_LIMIT)], ctx);
+  const listing = await runLocal(rg, ["--no-config", "--files", "--null", "--no-require-git", "--glob", "!node_modules", "--max-filesize", String(FILE_LIMIT)], { ...ctx, allowExit1: "always" });
   const files = new Set<string>();
   for (const [path] of listing.matchAll(/[^\0]+/g)) {
     if (SOURCE.test(path) && allowedPath(path)) files.add(resolve(cwd, path));
@@ -145,7 +136,7 @@ async function navigate(library: string, rg: string, ctx: ToolContext, operation
         break;
       }
       const loc = program.getSourceFile(fileName).getLineAndCharacterOfPosition(textSpan.start);
-      lines.push(`${relative(cwd, fileName)}:${loc.line + 1}:${loc.character + 1}`);
+      lines.push(`${displayPath(relative(cwd, fileName))}:${loc.line + 1}:${loc.character + 1}`);
     }
     return lines.join("\n") || "No workspace locations";
   } finally {
@@ -153,7 +144,7 @@ async function navigate(library: string, rg: string, ctx: ToolContext, operation
   }
 }
 
-function navigation(library: string, rg: string): Tool {
+function navigation(library: string, rg: string): Tool<"omp_lsp"> {
   return {
     name: "omp_lsp",
     description: "Navigate workspace TS/JS sources with the TypeScript language service. Use 1-based lines and UTF-16 columns. No project plugins, config or dependencies.",
@@ -173,11 +164,9 @@ function navigation(library: string, rg: string): Tool {
       if (typeof operation !== "string" || !operations.includes(operation)) throw new Error("Unsupported navigation operation");
       if (typeof line !== "number" || !Number.isSafeInteger(line) || line < 1 || typeof column !== "number" || !Number.isSafeInteger(column) || column < 1) throw new Error("Invalid position");
       if (typeof path !== "string" || !SOURCE.test(path)) throw new Error("Expected a TS or JS path");
-      const root = realpathSync(cwd);
-      const file = await workspacePath(root, path, "file");
-      if (file !== resolve(root, path)) throw new Error("Symlinks are not allowed");
-      const text = await navigate(library, rg, { cwd: root, signal }, operation, file, line, column);
-      return { text, details: { operation, path: relative(root, file) } };
+      const { root, target, rel } = await workspacePath(cwd, path, "file");
+      const text = await navigate(library, rg, { cwd: root, signal }, operation, target, line, column);
+      return { text, details: { operation, path: rel } };
     },
   };
 }

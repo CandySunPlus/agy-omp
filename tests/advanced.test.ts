@@ -2,7 +2,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { advancedAvailability, advancedTools } from "../src/tools/advanced.ts";
+import { advancedTools } from "../src/tools/advanced.ts";
+import { runLocal } from "../src/tools/contract.ts";
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "agy-advanced-")));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -16,9 +17,22 @@ writeFileSync(join(cwd, ".gitignore"), "ignored.ts\n");
 writeFileSync(join(cwd, "ignored.ts"), "report(99);");
 writeFileSync(join(base, "outside.ts"), "export const hidden = 99; report(hidden);");
 symlinkSync(join(base, "outside.ts"), join(cwd, "link.ts"));
-const available = advancedAvailability(cwd);
+symlinkSync("math.ts", join(cwd, "internal.ts"));
 const tools = advancedTools(cwd);
+const ast = tools.find(t => t.name === "omp_ast_grep")!;
+const lsp = tools.find(t => t.name === "omp_lsp")!;
 const ctx = { cwd, signal: new AbortController().signal };
+
+function withPath(path: string) {
+  const original = process.env.PATH;
+  try {
+    process.env.PATH = path;
+    return advancedTools(cwd);
+  } finally {
+    if (original === undefined) delete process.env.PATH;
+    else process.env.PATH = original;
+  }
+}
 
 test("never registers binaries from the workspace, even through PATH aliases", () => {
   const bin = join(cwd, "bin");
@@ -26,21 +40,26 @@ test("never registers binaries from the workspace, even through PATH aliases", (
   for (const command of ["rg", "ast-grep", "tsserver"]) writeFileSync(join(bin, command), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   const alias = join(base, "alias");
   symlinkSync(bin, alias, "dir");
-  const original = process.env.PATH;
-  try {
-    for (const path of [bin, alias, "."]) {
-      process.env.PATH = path;
-      expect(advancedTools(cwd)).toEqual([]);
-      expect(advancedAvailability(cwd)).toEqual({ astGrep: false, lsp: false });
-    }
-  } finally {
-    if (original === undefined) delete process.env.PATH;
-    else process.env.PATH = original;
-  }
+  for (const path of [bin, alias, "."]) expect(withPath(path)).toEqual([]);
 });
 
-describe.skipIf(!available.astGrep)("omp_ast_grep", () => {
-  const ast = tools.find(t => t.name === "omp_ast_grep")!;
+test.skipIf(process.platform === "win32")("no-match exits follow the tool policy, not the executable's real name", async () => {
+  const bin = join(base, "external");
+  mkdirSync(bin);
+  const executable = join(bin, "matcher-v2");
+  writeFileSync(executable, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  for (const name of ["ast-grep", "rg"]) symlinkSync(executable, join(bin, name));
+  const aliases = withPath(`${bin}:${process.env.PATH ?? ""}`);
+  const matcher = aliases.find(t => t.name === "omp_ast_grep")!;
+  expect((await matcher.run({ pattern: "missing($A)" }, ctx)).details.matches).toEqual([]);
+  if (lsp) {
+    const nav = aliases.find(t => t.name === "omp_lsp")!;
+    await expect(nav.run({ operation: "hover", path: "math.ts", line: 1, column: 1 }, ctx)).rejects.toThrow("non-ignored");
+  }
+  await expect(runLocal(join(bin, "rg"), [], ctx)).rejects.toThrow("Command failed (1)");
+});
+
+describe.skipIf(!ast)("omp_ast_grep", () => {
   test("uses real syntax, ignores config, ignored files and symlinks, and caps matches", async () => {
     const code = "// report(0)\nreport(1); report(2);\nreport(\n  3\n);";
     writeFileSync(join(cwd, "calls.ts"), code);
@@ -65,8 +84,7 @@ describe.skipIf(!available.astGrep)("omp_ast_grep", () => {
   });
 });
 
-describe.skipIf(!available.lsp)("omp_lsp", () => {
-  const lsp = tools.find(t => t.name === "omp_lsp")!;
+describe.skipIf(!lsp)("omp_lsp", () => {
   const pos = { path: "caller.js", line: 2, column: 2 };
   test("navigates between JS and TS without reading project plugins or following escaping imports", async () => {
     writeFileSync(join(cwd, "tsconfig.json"), JSON.stringify({ compilerOptions: { plugins: [{ name: "./lib/typescript.js" }] } }));
@@ -85,7 +103,7 @@ describe.skipIf(!available.lsp)("omp_lsp", () => {
 
   test("rejects out-of-scope files, invalid operations and out-of-range positions", async () => {
     const args = { operation: "hover", path: "math.ts", line: 1, column: 1 };
-    for (const path of ["ignored.ts", "link.ts", "../outside.ts", "tsconfig.json"]) {
+    for (const path of ["ignored.ts", "link.ts", "internal.ts", "../outside.ts", "lib/../math.ts", "tsconfig.json"]) {
       await expect(lsp.run({ ...args, path }, ctx)).rejects.toThrow();
     }
     await expect(lsp.run({ ...args, operation: "rename" }, ctx)).rejects.toThrow("operation");

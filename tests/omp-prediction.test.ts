@@ -5,6 +5,7 @@ import { Prediction } from "../src/omp/prediction.ts";
 import * as runtime from "../src/omp/runtime.ts";
 
 const request: Parameters<Prediction["request"]>[0] = {
+  workspace: "/work/project",
   model: "test-provider/vendor/model:free", alternatives: true, timeoutMs: 5000,
   messages: [{ role: "user", text: "看看这个问题" }, { role: "assistant", text: "修好了，要测试吗？" }],
 };
@@ -34,7 +35,9 @@ test("prediction isolates the selected provider and redacts secrets before clipp
     { role: "assistant", text: `token=${secret} 修好了，要测试吗？` },
   ];
   prediction.request({ ...request, messages, alternatives: false });
-  const [args, { input, cwd }] = await call.started;
+  const [args, { input, cwd, workspace }] = await call.started;
+  expect(workspace).toBe(request.workspace);
+  expect(cwd).not.toBe(workspace);
   expect(args[args.indexOf("--model") + 1]).toBe(request.model);
   expect(args[args.indexOf("--provider") + 1]).toBe("test-provider");
   for (const flag of ["-p", "--no-tools", "--no-session", "--no-extensions", "--no-context-files", "--untrusted-project"]) {

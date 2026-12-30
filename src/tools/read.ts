@@ -1,6 +1,5 @@
 import { constants } from "node:fs";
-import { open, realpath } from "node:fs/promises";
-import { relative, resolve } from "node:path";
+import { open } from "node:fs/promises";
 import { detectSecretsInText } from "../editor/secrets.ts";
 import { type Tool, workspacePath } from "./contract.ts";
 
@@ -79,7 +78,7 @@ function excerpt(source: string, path: string, start: number, last: number) {
   return { text, details: { path, start, end, totalLines, truncated } };
 }
 
-export const readTool: Tool = {
+export const readTool: Tool<"omp_read"> = {
   name: "omp_read",
   description: "Read a workspace UTF-8 text file (including Markdown) by inclusive 1-based lines. Returns up to 500 lines or 32 KiB; file limit 8 MiB. Symlinks and credentials are blocked.",
   inputSchema: {
@@ -97,10 +96,7 @@ export const readTool: Tool = {
     const start = lineNumber(args.start, 1);
     const end = lineNumber(args.end, Number.MAX_SAFE_INTEGER);
     if (end < start) throw new Error("End must not precede start");
-    if (typeof args.path !== "string" || !args.path) throw new Error("Expected a file path");
-    const file = await workspacePath(cwd, args.path, "file");
-    const path = relative(await realpath(cwd), file);
-    if (relative(cwd, resolve(cwd, args.path)) !== path) throw new Error("Symlinks are not allowed");
-    return excerpt(await readText(file, signal), path, start, end);
+    const { target, rel } = await workspacePath(cwd, args.path, "file");
+    return excerpt(await readText(target, signal), rel, start, end);
   },
 };

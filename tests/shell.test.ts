@@ -93,6 +93,25 @@ test("the folded tail reports omitted rows and a leading ACP exit without losing
   expect(JSON.stringify(expanded)).not.toContain("↑ 2 lines");
 });
 
+test("the exit envelope is removed before joining stderr and sizing the preview", () => {
+  const body = "x".repeat(23990);
+  const output = `Duration: 1s\r\nCommand exited with code -1.\r\n\r\nCommand output:\r\n${body}`;
+  const node = buildToolNode(call({ rawOutput: { output, stderr: "failure" } }), context);
+  expect(node.p).toMatchObject({ status: "error", exit: -1 });
+  expect(node.c?.[0]?.c?.[1]?.p?.text).toBe(`${body}\nfailure`);
+});
+
+test("program output cannot override a structured exit or manufacture a command envelope", () => {
+  const header = "Command exited with code 7.\n\nCommand output:\nprinted";
+  for (const rawOutput of [{ stdout: header }, { output: `log\n${header}` }, { output: header, exit_code: 0 },
+    { stderr: header }, { output: "Command exited with code 7." }]) {
+    const node = buildToolNode(call({ rawOutput }), context);
+    expect(node.p?.status).toBe("done");
+    expect(node.p?.exit).toBe(rawOutput.exit_code);
+    expect(node.c?.[0]?.c?.[1]?.p?.text).toBe(rawOutput.output ?? header);
+  }
+});
+
 test("a dispatch links only to an observed job, and follows its actual outcome", () => {
   const jobs = new ShellJobs(() => {});
   const tool = call({ rawOutput: { command_id: "worker" }, rawInput: { CommandLine: "build" } });

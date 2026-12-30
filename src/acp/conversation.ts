@@ -1,4 +1,5 @@
 import type { AcpInitializeResult } from "./types.ts";
+import type { ToolName } from "../tools/results.ts";
 
 const guidance = [
   "Follow the user's requested format and language. Keep simple answers direct; no boilerplate.",
@@ -22,7 +23,7 @@ export function newSessionGuidance(
   capabilities: AcpInitializeResult["agentCapabilities"],
   meta?: SessionMeta,
   interactiveForms = false,
-  tools?: string[],
+  tools?: readonly ToolName[],
 ): { _meta?: SessionMeta } {
   if (
     capabilities?._meta?.antigravity?.systemPrompt?.append !== true ||

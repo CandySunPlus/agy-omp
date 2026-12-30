@@ -5,6 +5,7 @@ import { detectSecretsInText, redactSecretsInText } from "../editor/secrets.ts";
 import { isOmpSelector, runOmp } from "./runtime.ts";
 
 interface PredictionRequest {
+  workspace: string;
   model: string;
   alternatives: boolean;
   timeoutMs: number;
@@ -64,6 +65,10 @@ export class Prediction {
 
   constructor(private readonly changed: () => void) {}
 
+  get active(): boolean {
+    return !!this.pending || this.choices.length > 0;
+  }
+
   get text(): string | undefined {
     return this.choices[this.index];
   }
@@ -104,17 +109,17 @@ export class Prediction {
       "--no-context-files", "--no-title", "--no-prewalk", "--offline", "--untrusted-project",
       "--system-prompt", instructions(opts.alternatives),
     ];
-    void this.predict(controller, args, input, opts.alternatives, opts.timeoutMs);
+    void this.predict(controller, args, input, opts);
   }
 
-  private async predict(controller: AbortController, args: string[], input: string, alternatives: boolean, timeoutMs: number): Promise<void> {
+  private async predict(controller: AbortController, args: string[], input: string, { workspace, alternatives, timeoutMs }: PredictionRequest): Promise<void> {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const { signal } = controller;
     const cwd = await mkdtemp(join(tmpdir(), "agy-prediction-")).catch(() => undefined);
     try {
       if (!cwd || signal.aborted) return;
       // An unavailable model or CLI must not interrupt editing or expose provider diagnostics.
-      const output = await runOmp(args, { cwd, signal, input, maxBytes: 16384 }).catch(() => undefined);
+      const output = await runOmp(args, { workspace, cwd, signal, input, maxBytes: 16384 }).catch(() => undefined);
       if (!output || signal.aborted) return;
       this.choices = replies(output, alternatives);
       if (this.choices.length) this.changed();

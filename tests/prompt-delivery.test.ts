@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { AcpClient } from "../src/acp/client.ts";
 import type { AcpContentBlock, AcpPromptResult, AcpSessionUpdate } from "../src/acp/types.ts";
 import { AgyOmpApp } from "../src/app.ts";
+import * as clipboard from "../src/editor/clipboard.ts";
 import type { AttachedImage } from "../src/editor/clipboard.ts";
 import type { EditorState } from "../src/editor/state.ts";
 import type { KeyEvent, TspEvent, TspNode } from "../src/tsp/types.ts";
@@ -253,24 +254,142 @@ test("copy on a replayed OMP read preserves indentation rather than copying the 
 describe("optional follow-up suggestions", () => {
   const config = { ompPrediction: true, ompPredictionModel: "example/model", ompAlternatives: true };
 
+  async function pendingPrediction(h = createHarness(config)) {
+    const { app, internal, promptCalls } = h;
+    const started = Promise.withResolvers<Parameters<typeof runtime.runOmp>[1]>();
+    const reply = Promise.withResolvers<string>();
+    using runner = spyOn(runtime, "runOmp").mockImplementation((_, opts) => {
+      started.resolve(opts);
+      return reply.promise;
+    });
+    internal.editor.setText("Fix the color");
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    internal.handleSessionUpdate("sess-1", { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "private" } });
+    internal.handleSessionUpdate("sess-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fixed." } });
+    promptCalls[0].resolve({ stopReason: "end_turn" });
+    const { signal, workspace, input } = await started.promise;
+    return {
+      ...h, signal, workspace, input,
+      async publish() {
+        reply.resolve("Run the tests\nShow me the changes");
+        await flushMicrotasks();
+      },
+      checkDismissed() {
+        expect(app["prediction"].text).toBeUndefined();
+        internal.handleKey(keyEvt("tab"));
+        expect(internal.editor.text).toBe("");
+        expect(promptCalls).toHaveLength(1);
+      },
+    };
+  }
+
+  test("a side thread taking and releasing focus in one frame invalidates a late suggestion", async () => {
+    const h = await pendingPrediction();
+    h.app["handleSideCommand"]("btw", "history");
+    h.app["sideTurns"]!.threads.set(1, { id: 1, kind: "btw", turns: [
+      { question: "Side question", answer: "Answer", status: "done", startedAt: 1, tools: new Map() },
+    ] });
+    h.internal.handleTspEvent({ ev: "action", act: "btw.focus=1" });
+    expect(h.app["sideTurns"]!.focused).toBe(1);
+    h.internal.handleTspEvent({ ev: "action", act: "btw.exit=1" });
+    expect(h.signal.aborted).toBe(true);
+    await h.publish();
+    h.checkDismissed();
+  });
+
+  test("addressing a worker discards the main draft suggestion even after unaddressing", async () => {
+    const worker = delegated();
+    Object.assign(worker.internal.settings, config);
+    const h = await pendingPrediction(worker);
+    await h.publish();
+    expect(h.app["prediction"].text).toBe("Run the tests");
+    worker.action("agent.steer", "worker");
+    expect(h.app["fleet"].to).toBe("worker");
+    worker.action("agent.unaddress");
+    h.checkDismissed();
+  });
+
+  test("resolving permission before a late result does not revive a suggestion", async () => {
+    const h = await pendingPrediction();
+    const permission = h.app["handlePermissionRequest"]({
+      sessionId: "sess-1", toolCall: { toolCallId: "test", title: "Run tests" },
+      options: [{ optionId: "deny", name: "Deny", kind: "reject_once" }],
+    });
+    h.app["resolvePermission"]("deny");
+    await permission;
+    expect(h.signal.aborted).toBe(true);
+    await h.publish();
+    h.checkDismissed();
+  });
+
+  for (const kind of ["image", "text"] as const) {
+    test(`a delayed clipboard ${kind} invalidates suggestions even after removal`, async () => {
+      const app = createHarness(config);
+      const content = Promise.withResolvers<clipboard.ClipboardReadResult>();
+      using read = spyOn(clipboard, "readClipboard").mockReturnValue(content.promise);
+      const paste = app.app["handleClipboardPaste"]();
+      const h = await pendingPrediction(app);
+      await h.publish();
+      content.resolve(kind === "image"
+        ? { kind, mimeType: "image/png", bytes: new Uint8Array([1]), path: "draft.png" }
+        : { kind, text: "pasted" });
+      await paste;
+      if (kind === "image") {
+        const id = h.internal.attachedImages[0].id;
+        h.internal.handleTspEvent({ ev: "action", act: "remove", id: `dock.composer.chips.img:${id}` });
+        expect(h.internal.attachedImages).toHaveLength(0);
+      } else {
+        expect(h.internal.editor.text).toBe("pasted");
+        h.internal.handleTspEvent({ ev: "undo", id: "dock.composer.line.input" });
+      }
+      h.checkDismissed();
+    });
+  }
+
+  test("returning from draft history cannot revive a pending prediction", async () => {
+    const h = await pendingPrediction();
+    h.internal.handleKey(keyEvt("up"));
+    expect(h.internal.editor.text).toBe("Fix the color");
+    h.internal.handleKey(keyEvt("down"));
+    expect(h.signal.aborted).toBe(true);
+    await h.publish();
+    h.checkDismissed();
+  });
+
+  test("same-session reload cancels before the new session is ready", async () => {
+    const h = await pendingPrediction();
+    const loading = Promise.withResolvers<{ sessionId: string }>();
+    h.internal.acp.loadSession = () => loading.promise;
+    const reload = h.app["reloadActiveSession"]({ busyTitle: "", busyBody: "", failTitle: "", onSuccess() {} });
+    expect(h.signal.aborted).toBe(true);
+    loading.resolve({ sessionId: "sess-1" });
+    expect(await reload).toBe(true);
+    expect(h.internal.sessionId).toBe("sess-1");
+    await h.publish();
+    h.checkDismissed();
+  });
+
+  test("a local model switch and an upstream mode change invalidate outstanding suggestions", async () => {
+    const h = await pendingPrediction();
+    h.app["configOptions"] = [{ id: "model", name: "Model", type: "select", currentValue: "old" }];
+    await h.internal.applyPrefsChange("model", "new");
+    expect(h.signal.aborted).toBe(true);
+    await h.publish();
+    h.checkDismissed();
+
+    const next = await pendingPrediction();
+    await next.publish();
+    next.internal.handleSessionUpdate("sess-1", { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+    next.checkDismissed();
+  });
+
   for (const key of ["tab", "right", "escape", "typing"]) {
     test(`completed main turn: ${key} updates only the draft, never sends a suggestion`, async () => {
-      const { internal, promptCalls, app } = createHarness(config);
-      const ready = Promise.withResolvers<void>();
-      const render = app["scheduleRender"].bind(app);
-      app["scheduleRender"] = () => {
-        if (app["prediction"].text) ready.resolve();
-        render();
-      };
-      using runner = spyOn(runtime, "runOmp").mockResolvedValue("Run the tests\nShow me the changes");
-      internal.editor.setText("Fix the color");
-      internal.handleKey(keyEvt("enter"));
-      await flushMicrotasks();
-      internal.handleSessionUpdate("sess-1", { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "private" } });
-      internal.handleSessionUpdate("sess-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fixed." } });
-      promptCalls[0].resolve({ stopReason: "end_turn" });
-      await ready.promise;
-      expect(JSON.parse(runner.mock.calls[0][1].input!)).toEqual([
+      const { internal, promptCalls, publish, workspace, input } = await pendingPrediction();
+      await publish();
+      expect(workspace).toBe(process.env.XDG_CONFIG_HOME!);
+      expect(JSON.parse(input!)).toEqual([
         { role: "user", text: "Fix the color" }, { role: "assistant", text: "Fixed." },
       ]);
       expect(internal.editor.text).toBe("");

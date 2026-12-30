@@ -17,7 +17,7 @@ function workspace() {
   return { cwd, signal: AbortSignal.timeout(5000) };
 }
 
-const tools = searchTools({ find: false, tools: true });
+const tools = searchTools({ find: false, tools: true }, process.cwd());
 const grep = tools.find(t => t.name === "omp_grep")!;
 const glob = tools.find(t => t.name === "omp_glob")!;
 const local = test.skipIf(!Bun.which("rg"));
@@ -65,6 +65,20 @@ local("glob and grep cannot override ignore files or disclose hidden credentials
   }
 });
 
+local("search rejects internal file and directory symlinks as explicit scopes", async () => {
+  const ctx = workspace();
+  const { cwd } = ctx;
+  writeFileSync(join(cwd, "src/a.ts"), "needle");
+  symlinkSync("src", join(cwd, "linked"), "dir");
+  symlinkSync("src/a.ts", join(cwd, "linked.ts"));
+  for (const path of ["linked", "linked/a.ts", "linked.ts"]) {
+    await expect(grep.run({ path, pattern: "needle" }, ctx)).rejects.toThrow("Symlinks");
+  }
+  await expect(glob.run({ path: "linked", pattern: "*.ts" }, ctx)).rejects.toThrow("Symlinks");
+  await expect(glob.run({ path: join(cwd, "src"), pattern: "*.ts" }, ctx)).rejects.toThrow("workspace-relative");
+  expect((await glob.run({ path: "./src/", pattern: "*.ts" }, ctx)).details).toMatchObject({ scopePath: "src", files: ["src/a.ts"] });
+});
+
 local("bare and directory globs paginate deterministically and never interpret filenames as flags", async () => {
   const ctx = workspace();
   for (const f of ["--help.ts", "src/a.tsx", "src/b.ts", "src/c.txt"]) writeFileSync(join(ctx.cwd, f), "");
@@ -90,6 +104,7 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
   const { cwd } = workspace();
   const rel = "src/a.ts";
   writeFileSync(join(cwd, rel), "const needle = 1;");
+  symlinkSync("src", join(cwd, "linked"), "dir");
   const hit = { rel, contentScore: 0.9, linesSeen: 1, truncated: false, ranges: [{ start: 1, end: 1, p: 0.9, snippet: "const needle = 1;" }] };
   const fallback = { rel, line: 1, snippet: "const needle = 1;" };
   const stats = { listed: 3, judged: 2, inputTokens: 13, cost: 0.04, failed: 1 };
@@ -99,6 +114,8 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
   const bin = dirname(cwd);
   writeFileSync(join(bin, "omp"), `#!${process.execPath}\nconst args = process.argv.slice(2);
     const reply = ${JSON.stringify(reply)};
+    if (args.at(-2) === 'empty') process.exit(1);
+    if (args.at(-2) === 'failure') process.exitCode = 2;
     if (args.at(-2) === 'unavailable') {
       Object.assign(reply, { coverage: 'unavailable', hits: [], lexicalFallback: [${JSON.stringify(fallback)}, {rel:'src/.env',line:2,snippet:'sensitive'}] });
       process.exitCode = 1;
@@ -109,14 +126,19 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
   const child = Bun.spawn([process.execPath, "-e", `
     import { searchTools } from ${JSON.stringify(module)};
     import { ompBinary } from ${JSON.stringify(new URL("../src/omp/runtime.ts", import.meta.url).href)};
-    if (ompBinary() !== ${JSON.stringify(join(bin, "omp"))}) throw new Error('Expected isolated CLI');
-    const [tool] = searchTools({ find:true, tools:false });
-    const run = query => tool.run({ query, path:'src', grep_keywords:['--hidden', 'two words'] }, {cwd:process.cwd(), signal:AbortSignal.timeout(3000)});
-    console.log(JSON.stringify([await run('--offline'), await run('unavailable')]));`],
+    const cwd = process.cwd();
+    if (ompBinary(cwd) !== ${JSON.stringify(join(bin, "omp"))}) throw new Error('Expected isolated CLI');
+    const [tool] = searchTools({ find:true, tools:false }, cwd);
+    const run = (query, path = 'src') => tool.run({ query, path, grep_keywords:['--hidden', 'two words'] }, {cwd, signal:AbortSignal.timeout(3000)});
+    console.log(JSON.stringify([await run('--offline'), await run('unavailable'), await run('empty').catch(e => e.message),
+      await run('failure').catch(e => e.message), await run('linked scope', 'linked').catch(e => e.message)]));`],
     { cwd, env: { PATH: bin }, stdout: "pipe", stderr: "inherit" });
   const output = await new Response(child.stdout).text();
   expect(await child.exited).toBe(0);
-  const [partial, unavailable] = JSON.parse(output);
+  const [partial, unavailable, empty, failure, linked] = JSON.parse(output);
+  expect(empty).toBe("Command failed (1)");
+  expect(failure).toBe("Command failed (2)");
+  expect(linked).toContain("Symlinks");
   expect(partial.details).toMatchObject({ query: "--offline", scopePath: "src", hits: [hit], stats, elapsedMs: 128, timeout: reply.timeout, coverage: "partial" });
   expect(partial.details.keywords).toEqual(["find", "--json", "--quiet", "--keyword=--hidden", "--keyword=two words", "--", "--offline", join(cwd, "src")]);
   expect(unavailable.details).toMatchObject({ hits: [], coverage: "unavailable", lexicalFallback: [fallback] });

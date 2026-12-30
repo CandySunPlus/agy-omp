@@ -170,7 +170,6 @@ export const en = {
   "transcript.omp.noHits": "No relevant passages found",
   "transcript.omp.noFiles": "No files found",
   "transcript.omp.noMatches": "No matches found",
-  "transcript.omp.more": "{count} more hits",
   "transcript.omp.failed": "{count} requests failed",
   "transcript.omp.expired": "{count} requests ran out of time",
   "transcript.omp.timeout": "Timed out, {count} passages verified",

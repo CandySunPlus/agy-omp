@@ -15,7 +15,7 @@ function validId(value: unknown): value is Id {
 export abstract class LocalMcp {
   private server?: Bun.Server<undefined>;
   private descriptor?: AcpMcpServerHttp;
-  private readonly running = new Map<Id, AbortController>();
+  private readonly running = new Map<Id, { name: string; controller: AbortController }>();
   private turn?: symbol;
 
   constructor(private readonly name: string, private readonly tools: Definition[]) {}
@@ -45,7 +45,7 @@ export abstract class LocalMcp {
         const { id, method, params } = body;
         if (id === undefined && method.startsWith("notifications/")) {
           if (method === "notifications/cancelled" && record(params) && validId(params.requestId) && turn === this.turn) {
-            this.running.get(params.requestId)?.abort();
+            this.running.get(params.requestId)?.controller.abort();
           }
           return new Response(null, { status: 202 });
         }
@@ -71,7 +71,7 @@ export abstract class LocalMcp {
         listener.timeout(request, 0);
         const controller = new AbortController();
         const signal = AbortSignal.any([controller.signal, request.signal]);
-        this.running.set(id, controller);
+        this.running.set(id, { name: params.name, controller });
         try {
           const answer = await this.call(params.name, params.arguments, signal);
           if (signal.aborted || turn !== this.turn) return failure("Call cancelled");
@@ -80,7 +80,7 @@ export abstract class LocalMcp {
           // Only application errors may reach the remote model; OS errors can contain local paths.
           return failure(signal.aborted ? "Call cancelled" : e instanceof Error && !("code" in e) ? e.message : "Local tool failed");
         } finally {
-          if (this.running.get(id) === controller) this.running.delete(id);
+          if (this.running.get(id)?.controller === controller) this.running.delete(id);
         }
       },
     });
@@ -94,10 +94,17 @@ export abstract class LocalMcp {
     this.turn = Symbol();
   }
 
+  protected cancelCalls(matches?: (name: string) => boolean): void {
+    for (const [id, call] of this.running) {
+      if (matches && !matches(call.name)) continue;
+      this.running.delete(id);
+      call.controller.abort();
+    }
+  }
+
   cancelTurn(): void {
     this.turn = undefined;
-    for (const controller of this.running.values()) controller.abort();
-    this.running.clear();
+    this.cancelCalls();
   }
 
   dispose(): void {

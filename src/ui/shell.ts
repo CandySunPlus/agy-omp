@@ -234,17 +234,63 @@ export function shellText(text: string, ansi = false): string {
   return from ? clean + text.slice(from) : text;
 }
 
-export function shellOutput(tool: ToolBlock, exit: number | undefined, locale: Locale) {
-  const raw = record(tool.rawOutput);
-  const chunks: string[] = [];
-  for (const part of tool.content) {
-    if (part.type === "content" && part.content.type === "text" && part.content.text) chunks.push(part.content.text);
+function exitNumber(value: unknown): number | undefined {
+  if (typeof value === "string" && /^-?\d+$/.test(value)) value = Number(value);
+  if (typeof value === "number" && Number.isSafeInteger(value)) return value;
+}
+
+export function structuredExitCode(tool: ToolBlock | undefined, raw: Record<string, unknown> | undefined) {
+  return exitNumber(tool?.exitCode) ?? exitNumber(raw?.exitCode) ?? exitNumber(raw?.exit_code) ??
+    exitNumber(raw?.exitStatus) ?? exitNumber(raw?.exit_status) ?? exitNumber(raw?.ExitCode);
+}
+
+// Only the leading ACP receipt can supply an exit. stdout and stderr are
+// program streams, even if they contain a verbatim copy of a receipt.
+const exitHeader = /^(?:Duration: [^\r\n]+\r?\n)?Command exited with code (-?\d+)\.\r?\n\r?\nCommand output:(?:\r?\n|$)/;
+
+export interface ShellResult {
+  text: string;
+  exitCode: number | undefined;
+  /** A receipt finishes a job; a structured code alone can acknowledge dispatch. */
+  exited: boolean;
+}
+
+export function shellResult(tool: ToolBlock | undefined, raw = record(tool?.rawOutput)): ShellResult {
+  // A bare code can be an HTTP or application code outside a shell result.
+  const explicit = structuredExitCode(tool, raw) ?? exitNumber(raw?.code);
+  let text = "";
+  if (tool) {
+    for (const part of tool.content) {
+      if (part.type !== "content" || part.content.type !== "text" || !part.content.text) continue;
+      text = text ? `${text}\n${part.content.text}` : part.content.text;
+    }
   }
-  const stdout = raw?.stdout || raw?.output || (!tool.media?.length && tool.rawOutput);
-  let text = chunks.length ? chunks.join("\n") : typeof stdout === "string" ? stdout : "";
-  const header = /^Command exited with code (-?\d+)\.\r?\n\r?\nCommand output:\r?\n/.exec(text);
-  if (header && Number(header[1]) === exit) text = text.slice(header[0].length);
-  text = text.trimEnd();
+  const output = raw?.output ?? raw?.Output ?? (!tool?.media?.length && tool?.rawOutput);
+  // ACP can provide an already-unwrapped display alongside the raw receipt.
+  const displayed = text ? exitHeader.exec(text) : null;
+  const header = displayed ?? (typeof output === "string" ? exitHeader.exec(output) : null);
+  if (header) {
+    const code = exitNumber(header[1]);
+    if (code !== undefined && (explicit === undefined || explicit === code)) {
+      if (displayed || !text) text = header.input.slice(header[0].length);
+      return { text, exitCode: code, exited: true };
+    }
+  }
+  if (!text && typeof output === "string") text = output;
+  if (!text && typeof raw?.stdout === "string") text = raw.stdout;
+  return { text, exitCode: explicit, exited: false };
+}
+
+export interface ShellOutput {
+  text: string;
+  exitCode: number | undefined;
+  truncated: boolean;
+}
+
+export function shellOutput(tool: ToolBlock, locale: Locale): ShellOutput {
+  const raw = record(tool.rawOutput);
+  const result = shellResult(tool, raw);
+  let text = result.text.trimEnd();
   const error = record(raw?.error)?.message ?? raw?.error;
   for (const tail of [raw?.stderr, error, !text ? raw?.message : undefined]) {
     if (typeof tail !== "string" || !tail.trim() || text.endsWith(tail.trimEnd())) continue;
@@ -262,5 +308,5 @@ export function shellOutput(tool: ToolBlock, exit: number | undefined, locale: L
     if (/\x1b(?:\[[\d;:]*)?$/.test(before)) split = text.indexOf("m", split) + 1;
     text = head + reset + marker + text.slice(split).replace(/^[\udc00-\udfff]/, "");
   }
-  return { text, truncated: truncated || raw?.truncated === true };
+  return { text, exitCode: result.exitCode, truncated: truncated || raw?.truncated === true };
 }

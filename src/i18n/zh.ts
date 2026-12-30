@@ -174,7 +174,6 @@ export const zh: Record<EnMessageKey, string> = {
   "transcript.omp.noHits": "未找到相关片段",
   "transcript.omp.noFiles": "未找到文件",
   "transcript.omp.noMatches": "未找到匹配项",
-  "transcript.omp.more": "另有 {count} 处命中",
   "transcript.omp.failed": "{count} 个请求失败",
   "transcript.omp.expired": "{count} 个请求超时",
   "transcript.omp.timeout": "已超时，已验证 {count} 个片段",

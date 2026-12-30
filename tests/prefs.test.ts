@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { AGY_OMP_SURFACE_CSS, AgyOmpApp } from "../src/app.ts";
 import type { SurfaceRegions, TspEvent, TspNode, TspOp } from "../src/tsp/types.ts";
 import {
@@ -671,6 +671,41 @@ describe("AgyOmpApp Prefs Search & Focus Parity", () => {
     expect(cleared.ompPrediction).toBe(false);
     expect(cleared.ompPredictionTimeoutMs).toBe(5000);
     h.dispose();
+  });
+
+  test.skipIf(process.platform === "win32")("discovery and Find ignore --cwd shims and their aliases, but allow external OMP", async () => {
+    const h = createPrefsAppHarness();
+    const workspace = process.env.XDG_CONFIG_HOME!;
+    const shim = join(workspace, "bin");
+    const external = mkdtempSync(join(tmpdir(), "agy-omp-bin-"));
+    tempDirs.push(external);
+    const alias = join(external, "alias");
+    mkdirSync(shim);
+    symlinkSync(shim, alias);
+    for (const [dir, version] of [[shim, "workspace"], [external, "trusted"]]) {
+      writeFileSync(join(dir, "omp"), `#!/bin/sh
+if [ "$1" = --version ]; then echo ${version}; else echo '{"models":[{"selector":"provider/model"}]}'; fi
+`, { mode: 0o755 });
+    }
+    const path = process.env.PATH;
+    try {
+      for (const dir of [shim, alias]) {
+        process.env.PATH = dir;
+        await h.app["refreshOmpModels"]();
+        expect(h.app["ompCatalog"]?.state).toBe("unavailable");
+        await h.app["applyPrefsChange"]("ui:ompFind", true);
+        expect(h.app["settings"].ompFind).toBe(false);
+      }
+      process.env.PATH = [shim, external].join(delimiter);
+      await h.app["refreshOmpModels"]();
+      expect(h.app["ompCatalog"]).toEqual({ state: "ready", version: "trusted", models: ["provider/model"] });
+      await h.app["applyPrefsChange"]("ui:ompFind", true);
+      expect(h.app["settings"].ompFind).toBe(true);
+    } finally {
+      if (path === undefined) delete process.env.PATH;
+      else process.env.PATH = path;
+      h.dispose();
+    }
   });
 
   test("without OMP, bad saved opt-ins stay off and local preferences still work", async () => {

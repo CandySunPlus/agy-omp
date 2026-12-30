@@ -2,15 +2,18 @@ import { realpath, stat } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
+import type { ToolDetails, ToolName } from "./results.ts";
 
-export type ToolResult = { text: string; details: Record<string, unknown> };
+export type ToolResult<N extends ToolName = ToolName> = { text: string; details: ToolDetails[N] };
 export type ToolContext = { cwd: string; signal: AbortSignal };
-export type Tool = {
-  name: string;
-  description: string;
-  inputSchema: Record<string, unknown>;
-  run(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult>;
-};
+export type Tool<N extends ToolName = ToolName> = {
+  [K in N]: {
+    name: K;
+    description: string;
+    inputSchema: Record<string, unknown>;
+    run(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult<K>>;
+  };
+}[N];
 
 export function outside(root: string, path: string): boolean {
   const rel = relative(root, path);
@@ -36,23 +39,29 @@ export function allowedPath(path: string): boolean {
     /^(?:\.\.|\.git|\.ssh|\.aws|\.gnupg|\.kube|\.env(?:\..*)?|\.netrc|\.npmrc|\.pypirc|id_(?:rsa|dsa|ed25519|ecdsa)|credentials(?:\.json)?|.*\.(?:pem|p12|pfx|key))$/i.test(part));
 }
 
-export async function workspacePath(cwd: string, path: unknown, kind: "directory" | "file" | "either"): Promise<string> {
+export function displayPath(path: string): string {
+  return sep === "/" ? path : path.replaceAll(sep, "/");
+}
+
+export async function workspacePath(cwd: string, path: unknown, kind: "directory" | "file" | "either") {
   if (typeof path !== "string" || !path || path.includes("\0")) throw new Error("Invalid workspace path");
-  const root = await realpath(cwd);
-  const full = resolve(cwd, path);
-  const rel = relative(cwd, full);
+  // Reject traversal before resolve can erase it, even if it leads back into the workspace.
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(path)) throw new Error("Path not permitted");
+  const rel = relative(cwd, resolve(cwd, path));
   if (!allowedPath(rel)) throw new Error("Path not permitted");
-  const target = await realpath(full);
-  if (!allowedPath(relative(root, target))) throw new Error("Path not permitted");
+  const root = await realpath(cwd);
+  const target = resolve(root, rel);
+  if (await realpath(target) !== target) throw new Error("Symlinks are not allowed");
   const info = await stat(target);
-  if (!(kind !== "directory" && info.isFile()) && !(kind !== "file" && info.isDirectory())) {
+  const isFile = info.isFile();
+  if (isFile ? kind === "directory" : kind === "file" || !info.isDirectory()) {
     throw new Error("Not a supported workspace path");
   }
-  return target;
+  return { root, target, rel: displayPath(rel) || ".", isFile };
 }
 
 // No shell. Drain diagnostics without returning private configuration or provider errors to a model.
-export async function runLocal(command: string, args: string[], ctx: ToolContext & { input?: string; allowPartial?: boolean }, maxBytes = 4 * 1024 * 1024): Promise<string> {
+export async function runLocal(command: string, args: string[], ctx: ToolContext & { input?: string; allowExit1?: "always" | "nonempty" }, maxBytes = 4 * 1024 * 1024): Promise<string> {
   ctx.signal.throwIfAborted();
   const group = process.platform !== "win32";
   const child = spawn(command, args, { cwd: ctx.cwd, detached: group, windowsHide: true,
@@ -83,9 +92,9 @@ export async function runLocal(command: string, args: string[], ctx: ToolContext
   });
   child.on("close", code => {
     ctx.signal.removeEventListener("abort", abort);
-    const partial = code === 1 && ((ctx.allowPartial && size > 0) || /(?:^|[\\/])(?:rg|ast-grep)(?:\.exe)?$/i.test(command));
+    const accepted = code === 1 && (ctx.allowExit1 === "always" || (ctx.allowExit1 === "nonempty" && size > 0));
     if (failure) reject(failure);
-    else if (code !== 0 && !partial) reject(new Error(`Command failed (${code})`));
+    else if (code !== 0 && !accepted) reject(new Error(`Command failed (${code})`));
     else resolve((chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size)).toString("utf8"));
   });
   if (child.stdin) {

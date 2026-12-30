@@ -1,17 +1,21 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ompToolNode } from "../src/ui/omp-tools.ts";
+import { ompCopyText, ompToolNode } from "../src/ui/omp-tools.ts";
 import type { ToolBlock } from "../src/ui/transcript.ts";
 
 const cwd = resolve("/project");
-function render(method: string, details: Record<string, unknown>, overrides: Partial<ToolBlock> = {}, expanded = false) {
-  return ompToolNode("main.tool:1", {
+function tool(method: string, details: Record<string, unknown>, overrides: Partial<ToolBlock> = {}): ToolBlock {
+  return {
     id: "item", toolCallId: "1", name: `mcp_omp_${method}`, title: `Run mcp_omp_${method}`,
     kind: "other", status: "completed", startedAt: 100, endedAt: 900, locations: [], content: [],
     rawOutput: { result: { structuredContent: { tool: method, text: "duplicate wire summary", ...details } } },
     ...overrides,
-  }, cwd, expanded, "en");
+  };
+}
+
+function render(method: string, details: Record<string, unknown>, overrides: Partial<ToolBlock> = {}, expanded = false) {
+  return ompToolNode("main.tool:1", tool(method, details, overrides), cwd, expanded, "en");
 }
 
 const hit = {
@@ -19,7 +23,7 @@ const hit = {
   ranges: [5, 10, 15, 20].map(start => ({ start, end: start + 1, p: 0.853, snippet: `line ${start}\n  next` })),
 };
 
-test("Find ranks are preserved, previews are bounded and passages show their own source line and score", () => {
+test("collapsed Find previews retain every ranked hit and up to three scored passages for local expansion", () => {
   const details = {
     query: "retry budget", hits: [hit, ...[0.4, 0.39, 0.3, 0.2, 0.1].map((contentScore, i) => ({ ...hit, contentScore, rel: `src/${i}.ts` }))],
     keywords: ["retries"], elapsedMs: 2300, threshold: 0.1,
@@ -30,20 +34,19 @@ test("Find ranks are preserved, previews are bounded and passages show their own
   })!;
   expect(folded.p).toMatchObject({ target: "retry budget", targetKind: "query", collapsed: true, preview: { lines: 12 } });
   const hits = folded.c!.filter(n => n.p?.role === "omp.tool.find.hit");
-  expect(hits).toHaveLength(5);
-  expect(hits.map(n => n.c![0].c![0].p?.tone)).toEqual(["success", "warning", "muted", "muted", "muted"]);
+  expect(hits.map(n => n.c![0].c![0].p?.tone)).toEqual(["success", "warning", "muted", "muted", "muted", "muted"]);
   const row = hits[0].c![0].c!;
   expect(row[0]).toMatchObject({ k: "progress", p: { value: 0.718, title: "score 0.72" } });
   expect(row[1].p?.spans).toContainEqual({ t: "a #1.ts", s: "strong", href: pathToFileURL(resolve(cwd, hit.rel)).href });
   expect(row[2].p?.spans).toContainEqual({ t: " · 38 lines judged, partial", s: "muted" });
-  expect(hits[0].c!.filter(n => n.k === "code").map(n => n.p?.start)).toEqual([5]);
+  for (const result of hits) expect(result.c!.filter(n => n.k === "code").map(n => n.p?.start)).toEqual([5, 10, 15]);
   expect(hits[0].c![1].p).toMatchObject({ path: hit.rel, text: "line 5\n  next", numbers: true, title: "0.85" });
   expect(folded.c!.at(-1)?.p?.text).toContain("$0.0200");
   expect(folded.c!.at(-1)?.p?.text).toContain("retries");
   expect(JSON.stringify(folded)).not.toContain("duplicate");
   const full = render("omp_find", details, {}, true)!;
-  expect(full.c!.filter(n => n.p?.role === "omp.tool.find.hit")).toHaveLength(6);
-  expect(full.c![5].c!.filter(n => n.k === "code").map(n => n.p?.start)).toEqual([5, 10, 15]);
+  expect(full.p?.collapsed).toBe(false);
+  expect(full.c).toEqual(folded.c);
 });
 
 test("partial find results retain their warnings; literal fallbacks never acquire invented ranks", () => {
@@ -131,6 +134,44 @@ test("Grep groups interleaved paths and links exact lines, keeping context separ
   expect(ast?.p).toMatchObject({ title: "AST Grep", tone: "warning" });
   expect(ast?.c?.[0].c?.[1].p?.spans).toContainEqual({ s: "mono", t: "  f(\n  y)" });
   expect(render("omp_grep", { pattern: "arg", matches: [], truncated: false })?.p?.tone).toBe("warning");
+});
+
+test("source, filenames, signatures and copy preserve ordinary token and password identifiers", () => {
+  const path = "src/token=parser.ts";
+  const text = "function parse(token: string, password: string) { return token; }";
+  const details = { path, start: 1, end: 1, totalLines: 1, truncated: false, text };
+  const read = render("omp_read", details);
+  expect(read?.p?.target).toBe(path);
+  expect(read?.c?.[0].p).toMatchObject({ path, text });
+  expect(ompCopyText(tool("omp_read", details))).toBe(text);
+  const hover = "(parameter) token: string";
+  expect(render("omp_lsp", { operation: "hover", path, text: hover })?.c?.[0].p?.text).toBe(hover);
+  const query = "token: string";
+  const find = render("omp_find", { query, hits: [{ ...hit, ranges: [{ ...hit.ranges[0], snippet: text }] }] });
+  expect(find?.p?.target).toBe(query);
+  expect(find?.c?.[0].c?.[1].p?.text).toBe(text);
+  const grep = render("omp_grep", { pattern: query, truncated: false, matches: [{ path, line: 1, text }] });
+  expect(grep?.c?.[0].c?.[1].p?.spans).toContainEqual({ s: "mono", t: `  ${text}` });
+});
+
+test("structured and replayed Find cards and copy redact credentials without hiding adjacent code", () => {
+  const secret = "ghp_" + "Ab12".repeat(9);
+  const text = `const token: string = "${secret}";`;
+  const snippet = 'const token: string = "[REDACTED:github-token]";';
+  const details = { query: secret, hits: [{ ...hit, ranges: [{ ...hit.ranges[0], snippet: text }] }], text };
+  const replay = JSON.stringify({ tool: "omp_find", ...details });
+  for (const block of [
+    tool("omp_find", details),
+    tool("omp_find", {}, { rawOutput: undefined, content: [
+      { type: "content", content: { type: "text", text: "```json\n" + replay + "\n```" } },
+    ] }),
+  ]) {
+    const card = ompToolNode("main.tool:1", block, cwd, false, "en");
+    expect(card?.c?.[0].c?.[1].p?.text).toBe(snippet);
+    expect(JSON.stringify(card)).not.toContain(secret);
+    expect(ompCopyText(block)).toBe(snippet);
+  }
+  expect(render("omp_glob", { pattern: "*", truncated: false, files: [`src/${secret}.ts`] })).toBeUndefined();
 });
 
 test("Read uses numbered code for ranges and Markdown for documents; LSP output stays plain", () => {

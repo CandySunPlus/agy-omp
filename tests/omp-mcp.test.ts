@@ -1,17 +1,176 @@
-import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { expect, spyOn, test } from "bun:test";
+import { AgyOmpApp } from "../src/app.ts";
+import { loadMcpInventory } from "../src/acp/project-mcp.ts";
+import type { AcpMcpServer } from "../src/acp/types.ts";
+import * as runtime from "../src/omp/runtime.ts";
+import { readTool } from "../src/tools/read.ts";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OmpTools, registeredTools } from "../src/acp/omp-tools.ts";
 import { ompToolNode } from "../src/ui/omp-tools.ts";
 
-async function read(url: string, path = "sample.ts") {
+async function call(url: string, id: number, name: string, args: Record<string, unknown>) {
   const res = await fetch(url, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "omp_read", arguments: { path, start: 2 } } }),
+    body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
   });
   return JSON.parse(await res.text()).result;
 }
+
+function read(url: string, path = "sample.ts") {
+  return call(url, 1, "omp_read", { path, start: 2 });
+}
+
+function endpoint(servers: AcpMcpServer[] = []) {
+  const server = servers.find(s => s.name === "omp");
+  if (!server || !("url" in server)) throw new Error("Missing OMP endpoint");
+  return server.url;
+}
+
+async function withWorkspace(run: (app: AgyOmpApp, cwd: string) => Promise<void>) {
+  const cwd = await mkdtemp(join(tmpdir(), "agy-mcp-session-"));
+  const env = { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME };
+  process.env.XDG_CONFIG_HOME = process.env.XDG_STATE_HOME = cwd;
+  const app = new AgyOmpApp({ cwd, splash: false });
+  try {
+    await writeFile(join(cwd, "sample.ts"), "// local\nconst price = 321;\n");
+    app["scheduleRender"] = () => {};
+    app["connecting"] = false;
+    app["settings"].ompTools = true;
+    app["settings"].ompFind = false;
+    app["refreshMcpInventory"] = () => loadMcpInventory({ cwd, homeDir: cwd, agySettings: {}, env: {} });
+    const client = app["acp"];
+    client.getMcpCapabilities = () => ({ http: true });
+    client.newSession = async () => ({ sessionId: "original" });
+    await app["startNewSession"]();
+    await run(app, cwd);
+  } finally {
+    app["disposed"] = true;
+    app["ompServer"]?.dispose();
+    app["askServer"].dispose();
+    clearTimeout(app["toastTimer"] ?? undefined);
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(cwd, { recursive: true, force: true });
+  }
+}
+
+test("only a successful session switch retires the previous capability, including switches without HTTP", async () => {
+  await withWorkspace(async app => {
+    const original = app["ompServer"]!.start().url;
+    const client = app["acp"];
+    const closed: string[] = [];
+    const candidates: string[] = [];
+    client.closeSession = async id => { closed.push(id); };
+    const reject = async (_id: string, _cwd: unknown, servers?: AcpMcpServer[]) => {
+      candidates.push(endpoint(servers));
+      throw new Error("session failed");
+    };
+    client.forkSession = client.newSession = client.loadSession = reject;
+    await app["forkCurrentSession"]();
+    await app["startNewSession"]();
+    await app["resumeSession"]("missing");
+    expect(app["sessionId"]).toBe("original");
+    expect(closed).toEqual([]);
+    expect(candidates).toHaveLength(3);
+    for (const url of candidates) await expect(read(url)).rejects.toThrow();
+    app["ompServer"]!.beginTurn();
+    expect((await read(original)).structuredContent.text).toBe("const price = 321;");
+    app["ompServer"]!.cancelTurn();
+
+    client.newSession = async () => ({ sessionId: "replacement" });
+    await app["startNewSession"]();
+    const replacement = app["ompServer"]!.start().url;
+    expect(closed).toEqual(["original"]);
+    await expect(read(original)).rejects.toThrow();
+    client.getMcpCapabilities = () => ({});
+    client.newSession = async () => ({ sessionId: "plain" });
+    await app["startNewSession"]();
+    expect(app["sessionId"]).toBe("plain");
+    await expect(read(replacement)).rejects.toThrow();
+  });
+});
+
+test("same-id MCP reload restores the old registration on failure without duplicating replay", async () => {
+  await withWorkspace(async app => {
+    const active = app["ompServer"]!.start().url;
+    const client = app["acp"];
+    const restored: string[] = [];
+    let closed = false;
+    client.getInitializeResult = () => ({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } });
+    client.closeSession = async () => { closed = true; };
+    client.loadSession = async (sessionId, _, servers) => {
+      restored.push(endpoint(servers));
+      if (restored.length === 1) throw new Error("bad new configuration");
+      app["handleSessionUpdate"](sessionId, {
+        sessionUpdate: "user_message_chunk", content: { type: "text", text: "existing question" },
+      });
+      return { sessionId };
+    };
+    app["sessionHasTurns"] = true;
+    app["items"].push({ id: "q", at: 0, kind: "prompt", text: "existing question" });
+    const ok = await app["reloadActiveSession"]({
+      busyTitle: "Busy", busyBody: "Busy", failTitle: "Reload failed", onSuccess: () => { throw new Error("unexpected success"); },
+    });
+    expect(ok).toBeFalse();
+    expect(closed).toBeTrue();
+    expect(restored[1]).toBe(active);
+    expect(app["items"].filter(item => item.kind === "prompt")).toHaveLength(1);
+    await expect(read(restored[0])).rejects.toThrow();
+    app["ompServer"]!.beginTurn();
+    expect((await read(active)).structuredContent.text).toBe("const price = 321;");
+  });
+});
+
+test("disabling one tool group cancels its in-flight requests, not the other group or the current turn", async () => {
+  await withWorkspace(async (app, cwd) => {
+    using binary = spyOn(runtime, "ompBinary").mockReturnValue(process.execPath);
+    app["settings"].ompFind = true;
+    const client = app["acp"];
+    client.newSession = async () => ({ sessionId: "both" });
+    await app["startNewSession"]();
+    const server = app["ompServer"]!;
+    const { url } = server.start();
+    const started = Promise.withResolvers<AbortSignal>();
+    const reading = Promise.withResolvers<AbortSignal>();
+    const release = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    const findOutput = JSON.stringify({ hits: [], coverage: "complete", stats: {}, keywords: [], elapsedMs: 2, threshold: 0.5 });
+    using find = spyOn(runtime, "runOmp").mockImplementation(async (_, { signal }) => {
+      started.resolve(signal);
+      await release.promise;
+      return findOutput;
+    });
+    const actualRead = readTool.run;
+    using reader = spyOn(readTool, "run").mockImplementationOnce(async (args, ctx) => {
+      reading.resolve(ctx.signal);
+      await releaseRead.promise;
+      return actualRead(args, ctx);
+    });
+    const runFind = () => call(url, 2, "omp_find", { query: "price" });
+    server.beginTurn();
+    const active = runFind();
+    const other = read(url);
+    const [findSignal, readSignal] = await Promise.all([started.promise, reading.promise]);
+    app["updateOmpPrefs"]({ ompFind: false });
+    release.resolve();
+    releaseRead.resolve();
+    expect(findSignal.aborted).toBeTrue();
+    expect(readSignal.aborted).toBeFalse();
+    expect((await active).isError).toBeTrue();
+    expect((await other).structuredContent.text).toBe("const price = 321;");
+    expect((await runFind()).isError).toBeTrue();
+    expect((await read(url)).structuredContent.path).toBe("sample.ts");
+
+    app["updateOmpPrefs"]({ ompFind: true, ompTools: false });
+    expect((await read(url)).isError).toBeTrue();
+    expect((await runFind()).structuredContent.coverage).toBe("complete");
+    expect(find.mock.calls[1][1].workspace).toBe(await realpath(cwd));
+  });
+});
 
 test("only the active workspace can answer its own tool calls; disabling revokes a live capability", async () => {
   const a = await mkdtemp(join(tmpdir(), "agy-mcp-a-"));

@@ -1,17 +1,21 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { detectSecretsInText, redactSecretsInText } from "../editor/secrets.ts";
 import { type Locale, t } from "../i18n/index.ts";
 import { allowedPath } from "../tools/contract.ts";
+import { type FindHit, isToolName, type Match, type ToolDetails, type ToolName } from "../tools/results.ts";
 import type { TspNode } from "../tsp/types.ts";
 import { toolCancelled, toolFailed } from "./activity.ts";
 import { mcpCall, record } from "./tool-input.ts";
-import { outputValue, safeToolOutput } from "./tool-results.ts";
+import { outputValue } from "./tool-results.ts";
 import type { ToolBlock } from "./transcript.ts";
 
 type Fields = Record<string, unknown>;
 type Span = { t: string; s?: string; href?: string };
 type Meta = (string | Span[])[];
-const methods = /^omp_(?:find|glob|grep|ast_grep|read|lsp)$/;
+type Card = { base: string; cwd: string; locale: Locale; label: string; meta: Meta };
+// Replays can omit fields. Share the producer's keys but trust no values until checked.
+type Snapshot<K extends ToolName> = Partial<Record<keyof ToolDetails[K] | "text", unknown>>;
 
 function json(value: unknown): unknown {
   if (typeof value !== "string") return value;
@@ -50,6 +54,8 @@ function payload(tool: ToolBlock): Fields | undefined {
 }
 
 function ompCall(tool: ToolBlock) {
+  if (tool.pendingApproval || tool.media?.length || toolFailed(tool) || toolCancelled(tool)) return;
+  if (tool.content.some(part => part.type !== "content" || part.content.type !== "text")) return;
   const eager = /^mcp(?:__omp__|[._:/-]omp[._:/-])(omp_\w+)$/.exec(tool.name)?.[1];
   // ACP substitutes the call kind (often "execute") when it omits the name.
   if (!eager && tool.name !== tool.kind && !/^(?:tool|other|mcp|(?:call_|execute_)?mcp_tool)$/.test(tool.name)) return;
@@ -60,28 +66,31 @@ function ompCall(tool: ToolBlock) {
   const title = /^(?:(?:Run )?mcp_omp_|(?:MCP: )?omp(?:\/|: )|MCP Tool )(omp_\w+)$/.exec(tool.title)?.[1];
   const named = call?.method !== tool.name ? call?.method : undefined;
   const method = eager ?? (server === "omp" ? named : undefined) ?? title;
-  if (!method || !methods.test(method) || (title && title !== method) || (named && named !== method)) return;
+  if (!method || !isToolName(method) || (title && title !== method) || (named && named !== method)) return;
   if (input?.ToolName != null && input.ToolName !== method) return;
   // An unqualified lazy title alone cannot identify the server while running.
   if (!server && tool.title.startsWith("MCP Tool ") && tool.status !== "completed") return;
   const args = record(json(call?.args ?? input?.Arguments ?? input));
-  return { method, args };
+  const done = tool.status === "completed";
+  const d = done ? payload(tool) : args;
+  if (!d || (done && (d.tool !== method || d.error || d.isError || d.is_error))) return;
+  return { method, args, d, done };
 }
 
 export function ompCopyText(tool: ToolBlock): string | undefined {
-  if (tool.status !== "completed" || tool.media?.length || toolFailed(tool) || toolCancelled(tool)) return;
+  if (tool.status !== "completed") return;
   const call = ompCall(tool);
-  if (!call) return;
-  const snapshot = payload(tool);
-  if (snapshot?.tool === call.method && typeof snapshot.text === "string") return clean(snapshot.text);
+  if (call && typeof call.d.text === "string") return clean(call.d.text);
 }
 
 function clean(text: string): string {
-  return safeToolOutput(text) as string;
+  return redactSecretsInText(text, detectSecretsInText(text));
 }
 
 function file(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && !/^(?:[a-z][\w+.-]*:|\\)/i.test(value) && allowedPath(value);
+  // A redacted path would still expose the original in its file URL.
+  return typeof value === "string" && value.length > 0 && !/^(?:[a-z][\w+.-]*:|\\)/i.test(value) &&
+    allowedPath(value) && !detectSecretsInText(value).length;
 }
 
 function href(cwd: string, path: string): string {
@@ -119,20 +128,17 @@ function notice(parent: string, key: string, text: string) {
   return node(parent, key, "text", { role: "omp.tool.notice", text, tone: "warning", wrap: "word" });
 }
 
-type Passage = { start: number; end: number; snippet: string; p: number };
-type Hit = { rel: string; contentScore: number; linesSeen: number; truncated?: boolean; ranges: Passage[] };
-
-function isHit(value: unknown): value is Hit {
+function isHit(value: unknown): value is FindHit {
   const hit = record(value);
   return !!hit && file(hit.rel) && score(hit.contentScore) && count(hit.linesSeen) &&
-    (hit.truncated === undefined || typeof hit.truncated === "boolean") && Array.isArray(hit.ranges) &&
+    typeof hit.truncated === "boolean" && (hit.nameScore === undefined || score(hit.nameScore)) && Array.isArray(hit.ranges) &&
     hit.ranges.every(value => {
       const r = record(value);
       return r && count(r.start) && r.start > 0 && count(r.end) && r.end >= r.start && score(r.p) && typeof r.snippet === "string";
     });
 }
 
-function findHit(base: string, index: number, hit: Hit, cwd: string, locale: Locale, expanded: boolean) {
+function findHit(base: string, index: number, hit: FindHit, cwd: string, locale: Locale) {
   const key = `hit${index}`;
   const id = `${base}.${key}`;
   const tone = hit.contentScore >= 0.7 ? "success" : hit.contentScore >= 0.4 ? "warning" : "muted";
@@ -148,7 +154,7 @@ function findHit(base: string, index: number, hit: Hit, cwd: string, locale: Loc
       spans: [{ s: tone, t: value }, { s: "muted", t: ` · ${judged}${partial}` }], truncate: "end", lines: 1, shrink: 1,
     }),
   ])];
-  const shown = Math.min(hit.ranges.length, expanded ? 3 : 1);
+  const shown = Math.min(hit.ranges.length, 3);
   for (let i = 0; i < shown; i++) {
     const range = hit.ranges[i];
     children.push(node(id, `passage${i}`, "code", {
@@ -158,7 +164,7 @@ function findHit(base: string, index: number, hit: Hit, cwd: string, locale: Loc
   return node(base, key, "col", { role: "omp.tool.find.hit", gap: "xs" }, children);
 }
 
-function findResult(base: string, d: Fields, cwd: string, locale: Locale, expanded: boolean, meta: Meta) {
+function findResult({ base, cwd, locale, meta }: Card, d: Snapshot<"omp_find">) {
   const hits = d.hits;
   if (!Array.isArray(hits) || !hits.every(isHit)) return;
   const stats = record(d.stats);
@@ -183,9 +189,9 @@ function findResult(base: string, d: Fields, cwd: string, locale: Locale, expand
   }
   if (timeout && count(timeout.verified) && count(timeout.passages)) {
     warn(t(locale, "transcript.omp.timeout", { count: `${timeout.verified}/${timeout.passages}` }));
-  } else if (d.timeout || d.timedOut) warn(t(locale, "transcript.bash.timedOut"));
-  const shown = expanded ? hits.length : Math.min(hits.length, 5);
-  for (let i = 0; i < shown; i++) body.push(findHit(base, i, hits[i], cwd, locale, expanded));
+  }
+  // Tern expands individual cards locally, without requesting another snapshot.
+  for (let i = 0; i < hits.length; i++) body.push(findHit(base, i, hits[i], cwd, locale));
   if (!hits.length) {
     if (Array.isArray(d.lexicalFallback) && d.lexicalFallback.length) {
       body.push(notice(base, "lexical", t(locale, "transcript.omp.lexical")));
@@ -200,12 +206,6 @@ function findResult(base: string, d: Fields, cwd: string, locale: Locale, expand
       }
     } else body.push(notice(base, "empty", t(locale, d.coverage === "unavailable" ? "transcript.omp.unavailable" : "transcript.omp.noHits")));
   }
-  if (Array.isArray(stats?.failures)) {
-    for (const reason of stats.failures) {
-      if (typeof reason === "string") body.push(notice(base, `failure${body.length}`, clean(reason)));
-    }
-  }
-  if (shown < hits.length) foot.unshift(t(locale, "transcript.omp.more", { count: hits.length - shown }));
   if (score(d.threshold)) foot.push(`τ ${d.threshold.toFixed(2)}`);
   if (typeof d.elapsedMs === "number" && Number.isFinite(d.elapsedMs)) foot.push(`${(d.elapsedMs / 1000).toFixed(1)}s`);
   if (Array.isArray(d.keywords) && d.keywords.length && d.keywords.every(k => typeof k === "string")) {
@@ -215,15 +215,15 @@ function findResult(base: string, d: Fields, cwd: string, locale: Locale, expand
   return body;
 }
 
-type Match = { path: string; line: number; text: string };
 function isMatch(value: unknown): value is Match {
   const row = record(value);
   return !!row && file(row.path) && count(row.line) && row.line > 0 && typeof row.text === "string";
 }
 
-function searchResult(base: string, d: Fields, cwd: string, locale: Locale, meta: Meta) {
-  const matches = d.matches;
-  if (!Array.isArray(matches) || !matches.every(isMatch)) return;
+function searchResult({ base, cwd, locale, meta }: Card, d: Snapshot<"omp_grep">) {
+  const { matches, context } = d;
+  if (typeof d.truncated !== "boolean" || !Array.isArray(matches) || !matches.every(isMatch)) return;
+  if (context !== undefined && (!Array.isArray(context) || !context.every(isMatch))) return;
   const groups = new Map<string, Match[]>();
   for (const match of matches) {
     const group = groups.get(match.path);
@@ -232,12 +232,8 @@ function searchResult(base: string, d: Fields, cwd: string, locale: Locale, meta
   }
   meta.push(t(locale, "transcript.tool.hits", { count: matches.length }), t(locale, "transcript.tool.files", { count: groups.size }));
   if (!matches.length) return [notice(base, "empty", t(locale, "transcript.omp.noMatches"))];
-  const context = d.context;
-  if (context != null) {
-    if (!Array.isArray(context) || !context.every(isMatch)) return;
-    for (const line of context) groups.get(line.path)?.push(line);
-  }
-  const surrounding = Array.isArray(context) && context.length ? new Set<Match>(context) : undefined;
+  if (context) for (const line of context) groups.get(line.path)?.push(line);
+  const surrounding = context?.length ? new Set<Match>(context) : undefined;
   const body: TspNode[] = [];
   for (const [path, rows] of groups) {
     const key = `file${body.length}`;
@@ -258,68 +254,72 @@ function searchResult(base: string, d: Fields, cwd: string, locale: Locale, meta
   return body;
 }
 
+function readResult(card: Card, d: Snapshot<"omp_read">) {
+  const { base, cwd, locale, meta, label: path } = card;
+  if (typeof d.text !== "string" || !count(d.start) || !d.start || !count(d.end) || !count(d.totalLines) ||
+      d.end > d.totalLines || (d.totalLines ? d.end < d.start : d.start !== 1) || typeof d.truncated !== "boolean") return;
+  if (d.start > 1 || d.end < d.totalLines) card.label += `:${d.start}-${d.end}`;
+  meta.push(t(locale, "transcript.omp.lines", { count: d.totalLines }));
+  const markdown = /\.(?:md|markdown|mdx)$/i.test(path);
+  return [node(base, "body", markdown ? "md" : "code", {
+    text: clean(d.text), ...(markdown ? { cwd } : { path, start: d.start, numbers: true }),
+  })];
+}
+
+function globResult({ base, cwd, locale, meta }: Card, d: Snapshot<"omp_glob">) {
+  const { files } = d;
+  if (typeof d.truncated !== "boolean" || !Array.isArray(files) || !files.every(file)) return;
+  const chips = files.length > 6;
+  meta.push(t(locale, "transcript.tool.files", { count: files.length }));
+  return files.length ? [node(base, "files", chips ? "row" : "col", {
+    role: "omp.tool.files", gap: chips ? "xs" : "none", ...(chips ? { wrap: true } : {}),
+  }, files.map((path, i) => fileRow(`${base}.files`, `f${i}`, path, cwd, chips)))] :
+    [notice(base, "empty", t(locale, "transcript.omp.noFiles"))];
+}
+
+const cards = {
+  omp_find: { target: "query", lines: 12, title: locale => t(locale, "transcript.tool.find"), render: findResult },
+  omp_read: { target: "path", lines: 12, title: locale => t(locale, "transcript.tool.read"), render: readResult },
+  omp_glob: { target: "pattern", lines: 8, title: () => "Glob", render: globResult },
+  omp_grep: { target: "pattern", lines: 12, title: () => "Grep", render: searchResult },
+  omp_ast_grep: { target: "pattern", lines: 6, title: () => "AST Grep", render: searchResult },
+  omp_lsp: {
+    target: "path", lines: 12,
+    title: (_, d) => typeof d.operation === "string" ? `LSP ${clean(d.operation)}` : undefined,
+    render: ({ base }, d) => {
+      if (typeof d.text === "string") return [node(base, "body", "text", { text: clean(d.text), wrap: "word" })];
+    },
+  },
+} satisfies { [K in ToolName]: {
+  target: keyof ToolDetails[K] & ("path" | "query" | "pattern");
+  lines: number;
+  title: (locale: Locale, d: Snapshot<K>) => string | undefined;
+  render: (card: Card, d: Snapshot<K>) => TspNode[] | undefined;
+} };
+
 export function ompToolNode(baseId: string, tool: ToolBlock, cwd: string, expanded: boolean, locale: Locale): TspNode | undefined {
   const call = ompCall(tool);
-  if (!call || tool.pendingApproval || tool.media?.length || toolFailed(tool) || toolCancelled(tool)) return;
-  if (tool.content.some(part => part.type !== "content" || part.content.type !== "text")) return;
-  const { method, args } = call;
-  const done = tool.status === "completed";
-  const d = done ? payload(tool) : args;
-  if (!d || (done && (d.tool !== method || d.error || d.isError || d.is_error))) return;
+  if (!call) return;
+  const { method, args, d, done } = call;
+  const { target: targetKind, lines, title: getTitle, render } = cards[method];
+  const target = d[targetKind];
+  const title = getTitle(locale, d);
+  if (!title || typeof target !== "string" || (targetKind === "path" && !file(target))) return;
   const name = method.slice(4);
-  const read = name === "read";
-  const lsp = name === "lsp";
-  const find = name === "find";
-  const glob = name === "glob";
-  const target = read || lsp ? d.path : find ? d.query : d.pattern;
-  if (typeof target !== "string" || ((read || lsp) && !file(target))) return;
-  if (lsp && typeof d.operation !== "string") return;
-  const title = read ? t(locale, "transcript.tool.read") : find ? t(locale, "transcript.tool.find") :
-    glob ? "Glob" : lsp ? `LSP ${clean(String(d.operation))}` : name === "ast_grep" ? "AST Grep" : "Grep";
   const meta: Meta = [];
-  let body: TspNode[] | undefined;
-  let label = clean(target);
-  if (!read && !lsp) {
+  const card = { base: baseId, cwd, locale, label: targetKind === "path" ? target : clean(target), meta };
+  if (targetKind !== "path") {
     const scope = d.scopePath ?? args?.path;
     if (typeof scope === "string" && scope !== ".") meta.push(clean(scope));
   }
-  if (done) {
-    if (read) {
-      if (typeof d.text !== "string" || !count(d.start) || !d.start || !count(d.end) || !count(d.totalLines) ||
-          d.end > d.totalLines || (d.totalLines && d.end < d.start) || typeof d.truncated !== "boolean") return;
-      if (d.start > 1 || d.end < d.totalLines) label += `:${d.start}-${d.end}`;
-      meta.push(t(locale, "transcript.omp.lines", { count: d.totalLines }));
-      const markdown = /\.(?:md|markdown|mdx)$/i.test(target);
-      body = [node(baseId, "body", markdown ? "md" : "code", {
-        text: clean(d.text), ...(markdown ? { cwd } : { path: target, start: d.start, numbers: true }),
-      })];
-    } else if (lsp) {
-      if (typeof d.text !== "string") return;
-      body = [node(baseId, "body", "text", { text: clean(d.text), wrap: "word" })];
-    } else if (find) {
-      body = findResult(baseId, d, cwd, locale, expanded, meta);
-    } else {
-      if (typeof d.truncated !== "boolean") return;
-      if (glob) {
-        if (!Array.isArray(d.files) || !d.files.every(file)) return;
-        const chips = d.files.length > 6;
-        meta.push(t(locale, "transcript.tool.files", { count: d.files.length }));
-        body = d.files.length ? [node(baseId, "files", chips ? "row" : "col", {
-          role: "omp.tool.files", gap: chips ? "xs" : "none", ...(chips ? { wrap: true } : {}),
-        }, d.files.map((path, i) => fileRow(`${baseId}.files`, `f${i}`, path, cwd, chips)))] :
-          [notice(baseId, "empty", t(locale, "transcript.omp.noFiles"))];
-      } else body = searchResult(baseId, d, cwd, locale, meta);
-    }
-    if (!body) return;
-    if (d.truncated) meta.push([{ s: "warning", t: t(locale, "transcript.truncated") }]);
-  }
+  const body = done ? render(card, d) : undefined;
+  if (done && !body) return;
+  if (done && d.truncated === true) meta.push([{ s: "warning", t: t(locale, "transcript.truncated") }]);
   const warning = meta.some(Array.isArray) || body?.[0]?.p?.role === "omp.tool.notice";
-  const lines = glob ? 8 : name === "ast_grep" ? 6 : 12;
   return {
     id: baseId, k: "tool", p: {
-      key: `tool:${tool.toolCallId}`, name, role: `omp.tool.${name}`, title, target: label,
-      targetKind: read || lsp ? "path" : find ? "query" : "pattern", access: "read",
-      ...(read || lsp ? { href: href(cwd, target) } : {}),
+      key: `tool:${tool.toolCallId}`, name, role: `omp.tool.${name}`, title, target: card.label, targetKind, access: "read",
+      ...(targetKind === "path" ? { href: href(cwd, target) } : {}),
       status: done ? "done" : tool.status === "pending" ? "pending" : "running",
       frame: "inline", collapsible: !!body, collapsed: !expanded, preview: body ? { lines } : "none",
       at: tool.startedAt, ...(tool.endedAt !== undefined ? { took: Math.max(0, tool.endedAt - tool.startedAt) } : {}),

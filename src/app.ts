@@ -69,6 +69,7 @@ import type {
   AcpConfigOption,
   AcpContentBlock,
   AcpLegacyModelState,
+  AcpMcpServer,
   AcpNewSessionResult,
   AcpPermissionOption,
   AcpPlanEntry,
@@ -612,6 +613,8 @@ export class AgyOmpApp {
   private ompCatalog: PrefsBuildContext["omp"];
   private readonly prediction = new Prediction(() => this.scheduleRender());
   private ompServer?: OmpTools;
+  private activeMcpServers?: AcpMcpServer[];
+  private openingSession = false;
   private commands: CommandRegistry;
   private orchestratorConfig: AgyOrchestratorConfig;
   private savedAgyModel: string | undefined;
@@ -833,6 +836,7 @@ export class AgyOmpApp {
           this.agentRestarting = false;
           this.inFlightPrompts.clear();
           this.resetSessionWork();
+          this.disposeSessionTools();
           const baseBody = this.t("notice.disconnected.body", {
             code: code ?? this.t("common.unknown"),
           });
@@ -1001,34 +1005,16 @@ export class AgyOmpApp {
       }
       this.setSplashStage("session");
 
-      const initialMcp = this.refreshMcpInventory();
-      const servers = this.sessionServers(initialMcp);
-      let sessionRes: AcpNewSessionResult;
-      if (this.opts.resumeSessionId) {
-        sessionRes = await this.acp.loadSession(
-          this.opts.resumeSessionId,
-          this.opts.cwd,
-          servers,
-        );
-        this.sessionHasTurns = true;
-      } else if (this.opts.continueLatest) {
+      let resume = this.opts.resumeSessionId;
+      if (!resume && this.opts.continueLatest) {
         const listed = await this.acp.listSessions(this.opts.cwd).catch(() => ({ sessions: [] }));
-        const latest = listed.sessions[0];
-        sessionRes = latest
-          ? await this.acp.loadSession(latest.sessionId, this.opts.cwd, servers)
-          : await this.acp.newSession(this.opts.cwd, this.opts.addDirs, servers);
-        this.sessionHasTurns = Boolean(latest);
-      } else {
-        sessionRes = await this.acp.newSession(
-          this.opts.cwd,
-          this.opts.addDirs,
-          servers,
-        );
-        this.sessionHasTurns = false;
+        resume = listed.sessions[0]?.sessionId;
+        if (this.disposed) return;
       }
+      const initialMcp = this.refreshMcpInventory();
+      const { servers } = await this.openMainSession(resume ? { load: resume } : "new", initialMcp);
       if (this.disposed) return;
-
-      this.applySessionState(sessionRes);
+      this.sessionHasTurns = Boolean(resume);
       this.syncResumeState();
       this.setSplashStage("configuring");
 
@@ -1114,7 +1100,7 @@ export class AgyOmpApp {
     const prevModeId = this.getCurrentModeId();
 
     this.prediction.cancel();
-    this.ompServer?.cancelTurn();
+    this.disposeSessionTools();
     this.acp.stop();
     this.acp = this.createAcpClient();
     this.scheduleRender();
@@ -1136,27 +1122,24 @@ export class AgyOmpApp {
         this.agentName = `Antigravity · ${tierName}`;
       }
 
-      const servers = this.sessionServers(this.refreshMcpInventory());
-      let sessionRes: AcpNewSessionResult;
       if (prevSessionId && prevHadTurns) {
         try {
-          sessionRes = await this.acp.loadSession(prevSessionId, this.opts.cwd, servers);
+          await this.openMainSession({ load: prevSessionId });
           this.sessionHasTurns = true;
         } catch (loadErr) {
+          if (this.disposed) return;
           this.logger.warn("acp", "Failed to reopen session after restart; starting fresh", {
             sessionId: prevSessionId,
             error: loadErr instanceof Error ? loadErr.message : String(loadErr),
           });
-          sessionRes = await this.acp.newSession(this.opts.cwd, this.opts.addDirs, servers);
+          await this.openMainSession("new");
           this.sessionHasTurns = false;
         }
       } else {
-        sessionRes = await this.acp.newSession(this.opts.cwd, this.opts.addDirs, servers);
+        await this.openMainSession("new");
         this.sessionHasTurns = false;
       }
       if (this.disposed) return;
-
-      this.applySessionState(sessionRes);
       this.syncResumeState();
 
       if (prevModelId) {
@@ -1201,7 +1184,7 @@ export class AgyOmpApp {
     if (this.disposed) return this.shutdownPromise ?? Promise.resolve();
     this.disposed = true;
     this.prediction.cancel();
-    this.ompServer?.dispose();
+    this.disposeSessionTools();
     const run = async (): Promise<void> => {
       const activeSessionId = this.sessionId;
       this.request?.dispose();
@@ -1621,6 +1604,7 @@ export class AgyOmpApp {
 
   private async selectModel(modelInput: string, persistToAgy = true): Promise<void> {
     if (!this.sessionId) return;
+    this.prediction.cancel();
     const resolved = resolveAcpModelTarget(
       modelInput,
       this.configOptions,
@@ -1685,6 +1669,7 @@ export class AgyOmpApp {
   private async selectMode(modeId: string, persist = true): Promise<void> {
     const target = resolveCanonicalModeId(modeId, this.configOptions, this.modes?.availableModes);
     if (!target) return;
+    this.prediction.cancel();
 
     if (isYoloModeId(target)) {
       const currentUpstream = this.getUpstreamModeId();
@@ -1753,6 +1738,7 @@ export class AgyOmpApp {
 
   private async selectEffort(effortId: string): Promise<void> {
     if (!this.sessionId) return;
+    this.prediction.cancel();
     const opt = this.getEffortConfigOption();
     if (opt) {
       const res = await this.acp.setConfigOption(this.sessionId, opt.id, effortId);
@@ -1877,31 +1863,79 @@ export class AgyOmpApp {
     return snapshot;
   }
 
-  // These endpoints belong only to the active standalone client, never the project inventory.
-  private sessionServers({ acpServers, servers: inventory }: McpInventorySnapshot) {
-    if (!this.acp.getMcpCapabilities?.().http) return acpServers;
-    const servers = [...acpServers];
-    if (process.env.AGY_OMP_ASK !== "0" && !servers.some(s => s.name === "agy_ask")) {
-      try {
-        servers.push(this.askServer.start());
-      } catch {
-        this.logger.warn("mcp", "Cannot listen for interactive forms");
-      }
-    }
+  private disposeSessionTools(): void {
     this.ompServer?.dispose();
     this.ompServer = undefined;
-    if (!inventory.some(s => s.name === "omp") && !servers.some(s => s.name === "omp")) {
-      try {
-        const local = OmpTools.create(this.opts.cwd, () => this.settings);
-        if (local) {
-          servers.push(local.start());
-          this.ompServer = local;
+    this.activeMcpServers = undefined;
+  }
+
+  // A fresh URL cannot be used for tools until its session has actually taken ownership.
+  private async openMainSession(
+    target: "new" | { load: string; reload?: boolean } | { fork: string },
+    inventory = this.refreshMcpInventory(),
+  ) {
+    if (this.openingSession) throw new Error(this.t("turn.sessionBusy"));
+    const client = this.acp;
+    const servers = [...inventory.acpServers];
+    const { cwd, addDirs } = this.opts;
+    let candidate: OmpTools | undefined;
+    if (client.getMcpCapabilities?.().http) {
+      if (process.env.AGY_OMP_ASK !== "0" && !servers.some(s => s.name === "agy_ask")) {
+        try {
+          servers.push(this.askServer.start());
+        } catch {
+          this.logger.warn("mcp", "Cannot listen for interactive forms");
         }
-      } catch {
-        this.logger.warn("mcp", "Cannot start optional OMP tools");
+      }
+      if (!inventory.servers.some(s => s.name === "omp") && !servers.some(s => s.name === "omp")) {
+        try {
+          const local = OmpTools.create(cwd, () => this.settings);
+          if (local) {
+            servers.push(local.start());
+            candidate = local;
+          }
+        } catch {
+          this.logger.warn("mcp", "Cannot start optional OMP tools");
+        }
       }
     }
-    return servers;
+
+    this.openingSession = true;
+    try {
+      let res: AcpNewSessionResult;
+      if (target === "new") {
+        res = await client.newSession(cwd, addDirs, servers);
+      } else if ("fork" in target) {
+        res = await client.forkSession(target.fork, cwd, servers);
+      } else {
+        // A same-id reload must retire the worker first. Restore its original registration
+        // if the replacement configuration fails, not the candidate's now-dead URL.
+        const reopen = target.reload && client.getInitializeResult?.()?.agentCapabilities?.sessionCapabilities?.close;
+        if (reopen) await client.closeSession(target.load);
+        try {
+          res = await client.loadSession(target.load, cwd, servers);
+        } catch (error) {
+          if (reopen && this.activeMcpServers && client === this.acp && !this.disposed) {
+            await client.loadSession(target.load, cwd, this.activeMcpServers);
+          }
+          throw error;
+        }
+      }
+      if (this.disposed || client !== this.acp) throw new Error("ACP client stopped");
+      const previous = this.sessionId;
+      if (target === "new" && previous && previous !== res.sessionId && this.activeMcpServers) {
+        void client.closeSession(previous);
+      }
+      this.ompServer?.dispose();
+      this.ompServer = candidate;
+      this.activeMcpServers = servers;
+      candidate = undefined;
+      this.applySessionState(res);
+      return { sessionId: res.sessionId, servers };
+    } finally {
+      candidate?.dispose();
+      this.openingSession = false;
+    }
   }
 
   private emitMcpStartupNotices(snapshot: McpInventorySnapshot): void {
@@ -1939,6 +1973,7 @@ export class AgyOmpApp {
       return false;
     }
 
+    this.prediction.cancel();
     const prevSessionId = this.sessionId;
     const prevModelId = this.getCurrentModelId();
     const prevModeId = this.getCurrentModeId();
@@ -1946,12 +1981,7 @@ export class AgyOmpApp {
       this.sessionHasTurns || this.items.some((it) => it.kind === "prompt" || it.kind === "reply");
 
     try {
-      const servers = this.sessionServers(this.refreshMcpInventory());
-      await this.acp.closeSession(prevSessionId);
-      const res = hasTurns
-        ? await this.acp.loadSession(prevSessionId, this.opts.cwd, servers)
-        : await this.acp.newSession(this.opts.cwd, this.opts.addDirs, servers);
-      this.applySessionState(res);
+      await this.openMainSession(hasTurns ? { load: prevSessionId, reload: true } : "new");
       this.sessionHasTurns = hasTurns;
       this.syncResumeState();
 
@@ -2038,10 +2068,13 @@ export class AgyOmpApp {
     // Replay arrives before applySessionState. Never advance an active turn
     // with late content (including pending update_steps) from another session.
     const expected = this.loadingSessionId ?? this.sessionId;
-    if (expected && expected !== sessionId && (this.busy || this.loadingSessionId ||
-      this.subagents?.all.some(agent => agent.conversationId === sessionId) ||
-      update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update" ||
-      update.sessionUpdate === "plan" || update.sessionUpdate.endsWith("_chunk"))) return;
+    const history = update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update" ||
+      update.sessionUpdate === "plan" || update.sessionUpdate.endsWith("_chunk");
+    // Reopening the current worker (including rollback) retains its transcript.
+    // A deliberate resume sets loadingSessionId and starts with an empty transcript.
+    if (history && this.openingSession && !this.loadingSessionId && sessionId === this.sessionId) return;
+    if (expected && expected !== sessionId && (this.busy || this.loadingSessionId || history ||
+      this.subagents?.all.some(agent => agent.conversationId === sessionId))) return;
     this.request?.observe(update, now);
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
       const id = update.toolCallId;
@@ -2250,6 +2283,7 @@ export class AgyOmpApp {
       }
 
       case "current_mode_update": {
+        this.prediction.cancel();
         this.logger.info("acp", `Mode updated to ${update.currentModeId}`);
         if (this.modes) this.modes.currentModeId = update.currentModeId;
         const opt = this.getModeConfigOption();
@@ -2261,6 +2295,7 @@ export class AgyOmpApp {
       }
 
       case "config_option_update": {
+        this.prediction.cancel();
         this.configOptions = update.configOptions ?? [];
         this.logger.debug("acp", `config_option_update (${this.configOptions.length})`);
         if (this.yoloMode && this.getUpstreamModeId().toLowerCase() === "plan") {
@@ -2831,6 +2866,7 @@ export class AgyOmpApp {
     }
 
     if (this.overlay.type !== "none" || this.pendingPermission) return;
+    this.prediction.cancel();
 
     if (raw) {
       const txt = await readClipboardText();
@@ -2932,6 +2968,10 @@ export class AgyOmpApp {
   }
 
   private async submitDraft(intent: SubmitDeliveryIntent = "default"): Promise<void> {
+    if (this.openingSession) {
+      this.showToast("warning", this.t("turn.sessionBusy"));
+      return;
+    }
     const raw = this.editor.text.trim();
     const images = [...this.attachedImages];
     if (!raw && images.length === 0) return;
@@ -3005,6 +3045,10 @@ export class AgyOmpApp {
     intent: SubmitDeliveryIntent = "default",
     pastedTexts: PastedTextChip[] = [],
   ): Promise<void> {
+    if (this.openingSession) {
+      this.showToast("warning", this.t("turn.sessionBusy"));
+      return;
+    }
     if (raw.startsWith("/")) {
       const space = raw.search(/\s/);
       const rawToken = (space === -1 ? raw.slice(1) : raw.slice(1, space)).trim();
@@ -3472,6 +3516,11 @@ export class AgyOmpApp {
   }
 
   private canSuggest(): boolean {
+    if (this.sideTurns) {
+      for (const thread of this.sideTurns.threads.values()) {
+        if (thread.turns.at(-1)?.status === "running") return false;
+      }
+    }
     return Boolean(this.settings.ompPrediction && this.settings.ompPredictionModel && !this.disposed &&
       this.sessionId && !this.connectionError && !this.connecting && !this.busy && !this.loadingSessionId &&
       !this.editor.text && !this.attachedImages.length && !this.pastedTexts.length && !this.queuedPrompts.length &&
@@ -3500,7 +3549,7 @@ export class AgyOmpApp {
     }
     if (!messages.some(message => message.role === "user")) return;
     this.prediction.request({
-      model, messages: messages.reverse(), alternatives: !!this.settings.ompAlternatives,
+      workspace: this.opts.cwd, model, messages: messages.reverse(), alternatives: !!this.settings.ompAlternatives,
       timeoutMs: this.settings.ompPredictionTimeoutMs ?? 5000,
     });
   }
@@ -3827,16 +3876,11 @@ export class AgyOmpApp {
       this.showToast("warning", this.t("turn.sessionBusy"));
       return;
     }
-    const prevId = this.sessionId;
+    this.prediction.cancel();
     const prevModelId = this.getCurrentModelId();
     const targetMode = this.settings.defaultMode ?? this.getCurrentModeId();
     try {
-      if (prevId) {
-        await this.acp.closeSession(prevId);
-      }
-      const servers = this.sessionServers(this.refreshMcpInventory());
-      const res = await this.acp.newSession(this.opts.cwd, this.opts.addDirs, servers);
-      this.applySessionState(res);
+      await this.openMainSession("new");
       this.sessionHasTurns = false;
       this.syncResumeState();
       if (prevModelId) {
@@ -3891,6 +3935,7 @@ export class AgyOmpApp {
       this.scheduleRender();
       return;
     }
+    this.prediction.cancel();
     const prevModelId = this.getCurrentModelId();
     const prevEffortOpt = this.getEffortConfigOption();
     const prevEffort =
@@ -3899,15 +3944,13 @@ export class AgyOmpApp {
       prevModelId || (this.settings.syncAgySettings !== false ? this.savedAgyModel : undefined);
     const targetMode = this.settings.defaultMode ?? this.getCurrentModeId();
     try {
-      const servers = this.sessionServers(this.refreshMcpInventory());
       const parentId = this.sessionId;
-      const res = await this.acp.forkSession(parentId, this.opts.cwd, servers);
+      const res = await this.openMainSession({ fork: parentId });
       try {
         this.forkLinks.save(res.sessionId, parentId);
       } catch {
         this.showToast("warning", this.t("picker.sessions.linkError"));
       }
-      this.applySessionState(res);
       this.sessionHasTurns = true;
       this.syncResumeState();
       await this.restoreActiveModel(targetModel, prevEffort);
@@ -3922,7 +3965,7 @@ export class AgyOmpApp {
   }
 
   private async resumeSession(sessionId: string): Promise<void> {
-    if (this.busy) {
+    if (this.busy || this.openingSession) {
       this.showToast("warning", this.t("turn.sessionBusy"));
       return;
     }
@@ -3950,10 +3993,8 @@ export class AgyOmpApp {
     this.scheduleRender();
 
     try {
-      const servers = this.sessionServers(this.refreshMcpInventory());
       this.loadingSessionId = sessionId;
-      const res = await this.acp.loadSession(sessionId, this.opts.cwd, servers);
-      this.applySessionState(res);
+      await this.openMainSession({ load: sessionId });
       this.sessionHasTurns = true;
       this.syncResumeState();
       await this.restoreActiveModel(targetModel, prevEffort);
@@ -5612,13 +5653,13 @@ export class AgyOmpApp {
 
   private async refreshOmpModels(): Promise<void> {
     if (this.ompCatalog?.state === "loading") return;
-    if (!ompBinary()) {
+    if (!ompBinary(this.opts.cwd)) {
       this.ompCatalog = { state: "unavailable" };
     } else {
       this.ompCatalog = { state: "loading" };
       this.scheduleRender();
       try {
-        this.ompCatalog = { state: "ready", ...await ompInfo() };
+        this.ompCatalog = { state: "ready", ...await ompInfo(this.opts.cwd) };
       } catch {
         this.ompCatalog = { state: "error" };
       }
@@ -5675,8 +5716,8 @@ export class AgyOmpApp {
 
   private updateOmpPrefs(patch: Partial<UiSettings>): void {
     this.prediction?.cancel();
-    if (patch.ompFind === false || patch.ompTools === false) this.ompServer?.cancelTurn();
     Object.assign(this.settings, patch);
+    if (patch.ompFind === false || patch.ompTools === false) this.ompServer?.revokeDisabled();
     const result = updateOmpSettings(patch);
     if (!result.ok) this.showToast("error", this.t("notice.optionUpdateFailed"), result.error);
     this.scheduleRender();
@@ -5745,7 +5786,7 @@ export class AgyOmpApp {
       return this.updateOmpPrefs({ ompPredictionTimeoutMs: normalizePredictionTimeout(value) });
     }
     if (itemId === "ui:ompFind") {
-      if (value === true && !ompBinary()) {
+      if (value === true && !ompBinary(this.opts.cwd)) {
         void this.refreshOmpModels();
         return;
       }
@@ -9612,6 +9653,8 @@ export class AgyOmpApp {
   // ---- Rendering ----
 
   private scheduleRender(): void {
+    // Check before coalescing: a draft or side turn can come and go in one frame.
+    if (this.prediction.active && !this.canSuggest()) this.prediction.cancel();
     if (this.renderScheduled || this.disposed) return;
     this.renderScheduled = true;
     queueMicrotask(() => {

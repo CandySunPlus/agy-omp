@@ -59,6 +59,19 @@ test("distinguishes an empty file from an invalid range", async () => {
   }
 });
 
+test("returns a normalized workspace path for nested files through a linked workspace root", async () => {
+  const { cwd, controller } = fixture("");
+  const alias = join(cwd, "..", "workspace-alias");
+  symlinkSync(cwd, alias, "dir");
+  mkdirSync(join(cwd, "docs"));
+  writeFileSync(join(cwd, "docs", "notes.md"), "text");
+  for (const path of ["./docs/./notes.md", join(alias, "docs", "notes.md")]) {
+    const result = await readTool.run({ path }, { cwd: alias, signal: controller.signal });
+    expect(result.details.path).toBe("docs/notes.md");
+    expect(result.text).toBe("text");
+  }
+});
+
 test("blocks traversal, absolute escapes, symlink aliases and sensitive paths", async () => {
   const { cwd, read } = fixture("local");
   const outside = join(cwd, "..", "outside");
@@ -66,7 +79,8 @@ test("blocks traversal, absolute escapes, symlink aliases and sensitive paths", 
   writeFileSync(join(cwd, ".env"), "VALUE=1");
   symlinkSync(outside, join(cwd, "escape"));
   symlinkSync("notes.md", join(cwd, "alias"));
-  for (const path of ["../outside", outside, "escape", "alias", ".env", "."]) {
+  symlinkSync(cwd, join(cwd, "parent-link"), "dir");
+  for (const path of ["../outside", outside, "escape", "alias", "parent-link/notes.md", ".env", ".", "sub/../notes.md", `${cwd}/../project/notes.md`]) {
     await expect(read({ path })).rejects.toThrow();
   }
 });

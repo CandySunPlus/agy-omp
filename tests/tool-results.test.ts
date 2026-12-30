@@ -45,6 +45,17 @@ test("writes preview numbered source before the receipt without slicing expanded
   expect(render("write", { rawOutput: "Written" }).c?.[0]?.k).toBe("text");
 });
 
+test("overwriting a file shows the changed hunk, not a second full source preview", () => {
+  const prefix = "unchanged preamble\n" + "context\n".repeat(5);
+  const node = render("write_to_file", {
+    kind: "edit", rawInput: { TargetFile: "a.ts", CodeContent: `${prefix}after` },
+    content: [{ type: "diff", path: "a.ts", oldText: `${prefix}before`, newText: `${prefix}after` }],
+  });
+  expect(node.p?.meta).toEqual(["+1 −1"]);
+  expect(node.c?.map(n => n.k)).toEqual(["diff"]);
+  expect(JSON.stringify(node)).not.toContain("unchanged preamble");
+});
+
 test("partial patch rejections keep supplied changes and their totals alongside the error", () => {
   const node = render("apply_patch", {
     rawInput: { patch: "unapplied replacement" },
@@ -131,7 +142,7 @@ test("failed reads keep the actual target and summarize duplicate ACP output onc
 test("cancelled or denied edits never claim changes or expose rejected contents", () => {
   for (const [status, expected] of [["cancelled", "cancelled"], ["permission_denied", "error"]]) {
     const node = render("edit", {
-      rawOutput: { status }, content: [{ type: "diff", path: "x", newText: "rejected input" }],
+      rawOutput: { status, rejected: "rejected input" }, content: [{ type: "diff", path: "x", newText: "rejected input" }],
     });
     expect(node.p?.status).toBe(expected);
     expect(node.c).toBeUndefined();

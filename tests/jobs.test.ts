@@ -46,6 +46,18 @@ test("a retained call can report only a structured exit without a text envelope"
   expect(jobs.get("build")).toMatchObject({ status: "failed", output: "build error", exitCode: 1 });
 });
 
+test("jobs use the structured exit over conflicting text and recognize CRLF command receipts", () => {
+  const jobs = new ShellJobs(() => {});
+  const output = "Duration: 2s\r\nCommand exited with code 7.\r\n\r\nCommand output:\r\nreport";
+  jobs.observe(tool("a"), 110, true);
+  jobs.observe(poll("cmd-a", { output, exit_code: 0 }), 120, true);
+  expect(jobs.get("a")).toMatchObject({ exitCode: 0, status: "completed" });
+  jobs.observe(tool("b"), 130, true);
+  jobs.observe({ ...poll("cmd-b", { output, stderr: "failed" }),
+    content: [{ type: "content", content: { type: "text", text: "report" } }] }, 140, true);
+  expect(jobs.get("b")).toMatchObject({ exitCode: 7, status: "failed", output: "report\nfailed" });
+});
+
 test("launch, polls, input and repeated snapshots are correlated only by returned handle", () => {
   const jobs = new ShellJobs(() => { throw new Error("unexpected timer"); });
   const run = tool("a", { rawOutput: { command_id: "A", exit_code: 0, pid: 100, output: "one" } });

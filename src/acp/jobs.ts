@@ -1,5 +1,5 @@
 import { detectSecretsInText, redactSecretsInText } from "../editor/secrets.ts";
-import { shellText } from "../ui/shell.ts";
+import { type ShellResult, shellResult, shellText } from "../ui/shell.ts";
 import { record } from "../ui/tool-input.ts";
 import type { ToolBlock } from "../ui/transcript.ts";
 
@@ -35,19 +35,7 @@ function handle(data: Record<string, unknown> | undefined): string | undefined {
   if (typeof id === "string" && id && !/[\s\x00-\x1f]/.test(id)) return id;
 }
 
-function resultText(tool: ToolBlock | undefined, raw: Record<string, unknown> | undefined): string {
-  const output = raw?.output ?? raw?.Output ?? raw?.stdout ?? (typeof tool?.rawOutput === "string" ? tool.rawOutput : undefined);
-  if (typeof output === "string") return output;
-  if (!tool) return "";
-  const parts: string[] = [];
-  for (const part of tool.content) {
-    if (part.type === "content" && part.content.type === "text" && part.content.text) parts.push(part.content.text);
-  }
-  return parts.join("\n");
-}
-
 // Only parse agent envelopes at the beginning, never status-like lines printed by a program.
-const exited = /^(?:Duration: [^\r\n]+\r?\n)?Command exited with code (-?\d+)\.\r?\n\r?\nCommand output:\r?\n/;
 const launched = /^(?:Background command ID|Command ID):\s*([^\s]+)(?:\r?\n|$)/i;
 const progress = /^(?:Command status|Status):[ \t]*(QUEUED|RUNNING|IN_PROGRESS|DONE|COMPLETED|FAILED|CANCELLED|TERMINATED)\.?[ \t]*(?:\r?\n|$)/i;
 
@@ -113,7 +101,7 @@ export class ShellJobs {
       }
       const snapshots: ShellJob[] = [];
       for (const [entry, data] of entries) {
-        if (entry.endedAt === undefined) this.update(entry, tool, now, false, data, resultText(undefined, data));
+        if (entry.endedAt === undefined) this.update(entry, tool, now, false, data, shellResult(undefined, data));
         snapshots.push(waitSnapshot(entry, tool, now));
       }
       tool.jobWait = snapshots;
@@ -133,9 +121,8 @@ export class ShellJobs {
     if (tool.status === "pending" || (!job && !liveTurn && !timer)) return;
     if (start && !job && input?.WaitMsBeforeAsync === undefined && input?.Blocking !== false &&
         !handle(raw) && (tool.status !== "completed" || raw?.exit_code != null)) return;
-    const text = resultText(tool, raw);
-    const final = exited.exec(text);
-    const launch = start && !final ? launched.exec(text) : null;
+    const result = shellResult(tool, raw);
+    const launch = start && !result.exited ? launched.exec(result.text) : null;
     const commandId = handle(raw) ?? launch?.[1];
     if (!start && commandId && target !== commandId) return;
     if (!job) {
@@ -158,7 +145,7 @@ export class ShellJobs {
           }, remaining));
           return;
         }
-        if (tool.status !== "in_progress" && !final) return;
+        if (tool.status !== "in_progress" && !result.exited) return;
       }
       job = {
         id: call, status: "running", startedAt: tool.startedAt, output: "", tail: "",
@@ -176,19 +163,19 @@ export class ShellJobs {
       if (this.byCommand.has(commandId)) return;
       job.commandId = commandId;
       this.byCommand.set(commandId, job);
-    } else if (start && job.commandId && !held && !final && tool.status === "completed") {
+    } else if (start && job.commandId && !held && !result.exited && tool.status === "completed") {
       // A replayed launch acknowledgement must not overwrite a later poll.
       return;
     }
-    this.update(job, tool, now, start, raw, text, final, launch);
+    this.update(job, tool, now, start, raw, result, launch);
     if (wait) tool.jobWait = [waitSnapshot(job, tool, now)];
   }
 
   private update(job: ShellJob, tool: ToolBlock, now: number, start: boolean,
-    raw: Record<string, unknown> | undefined, text: string, final = exited.exec(text), launch?: RegExpExecArray | null): void {
+    raw: Record<string, unknown> | undefined, result: ShellResult, launch?: RegExpExecArray | null): void {
     if (typeof raw?.pid === "number") job.pid = raw.pid;
-    const update = !start && !final ? progress.exec(text) : null;
-    let output = text.slice(final?.[0].length ?? launch?.[0].length ?? update?.[0].length ?? 0).trimEnd();
+    const update = !start && !result.exited ? progress.exec(result.text) : null;
+    let output = result.text.slice(launch?.[0].length ?? update?.[0].length ?? 0).trimEnd();
     if (launch || update) output = output.replace(/^(?:Command output|Output):\r?\n/, "");
     if (typeof raw?.stdout === "string") job.stdout = logText(raw.stdout);
     if (typeof raw?.stderr === "string") {
@@ -208,7 +195,7 @@ export class ShellJobs {
     // A successful launch acknowledges dispatch, not process exit. Similarly,
     // returning from a status query or sending input does not finish the job.
     const state = String(raw?.command_status ?? raw?.task_status ?? raw?.status ?? raw?.Status ?? update?.[1] ?? "").toLowerCase();
-    if (!final && tool.status !== "failed" && tool.status !== "cancelled") {
+    if (!result.exited && tool.status !== "failed" && tool.status !== "cancelled") {
       if (state === "queued" || raw?.queued === true) {
         job.status = "queued";
         return;
@@ -220,8 +207,7 @@ export class ShellJobs {
       if (!state && raw?.queued === false) job.status = "running";
       if (start && !state && (job.commandId || tool.status !== "completed")) return;
     }
-    const code = final ? Number(final[1]) : raw?.exit_code ?? raw?.exitCode ?? raw?.ExitCode;
-    if (typeof code === "number" && Number.isInteger(code)) job.exitCode = code;
+    if (result.exitCode !== undefined) job.exitCode = result.exitCode;
     if (state === "cancelled" || state === "canceled" || state === "terminated" || tool.status === "cancelled") job.status = "cancelled";
     else if (state === "failed" || tool.status === "failed") job.status = "failed";
     else if (job.exitCode !== undefined) job.status = job.exitCode === 0 ? "completed" : "failed";

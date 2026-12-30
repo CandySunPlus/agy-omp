@@ -1,21 +1,31 @@
 import { type Locale, t } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
+import { shellResult, structuredExitCode } from "./shell.ts";
 import { isWebTool, mcpCall, readLocation, record } from "./tool-input.ts";
 import type { ToolBlock, TranscriptItem } from "./transcript.ts";
 
+// Dispatch and outcome detection must agree about which result fields are native.
+export function toolAction(tool: ToolBlock) {
+  const mcp = mcpCall(tool);
+  if (mcp) return mcp;
+  if (isWebTool(tool)) return "web";
+  if (tool.kind === "execute" || /command|bash|shell/i.test(tool.name)) return "bash";
+  if (tool.kind === "delete" || tool.kind === "move") return "edit";
+  if (/write|create/i.test(tool.name)) return "write";
+  if (tool.kind === "edit" || /edit|replace|^apply_patch$/i.test(tool.name)) return "edit";
+}
+
 export function extractToolExitCode(tool: ToolBlock): number | undefined {
-  if (typeof tool.exitCode === "number" && Number.isFinite(tool.exitCode)) {
-    return tool.exitCode;
-  }
-  const out = record(tool.rawOutput);
+  if (toolAction(tool) === "bash") return shellResult(tool).exitCode;
+  return structuredExitCode(tool, record(tool.rawOutput));
+}
+
+export function editRejection(tool: ToolBlock, out = record(tool.rawOutput)): string | undefined {
   if (!out) return;
-  for (const key of ["exitCode", "exit_code", "exitStatus", "exit_status", "code"]) {
-    // A bare code can just as easily be an HTTP or application code.
-    if (key === "code" && (!(tool.kind === "execute" || /command|bash|shell/i.test(tool.name)) || mcpCall(tool))) return;
-    const val = out[key];
-    if (typeof val === "number" && Number.isFinite(val)) return val;
-    if (typeof val === "string" && /^-?\d+$/.test(val) && Number.isSafeInteger(Number(val))) return Number(val);
-  }
+  const direct = typeof out.rejected === "string" && out.rejected.trim();
+  const nested = !direct && record(out.details)?.rejected;
+  const reason = direct || (typeof nested === "string" && nested.trim());
+  if (reason && toolAction(tool) === "edit") return reason;
 }
 
 export function toolDenied(tool: ToolBlock): boolean {
@@ -37,10 +47,11 @@ function failedOutput(out: Record<string, unknown> | undefined): boolean {
     (typeof out.status === "string" && /^(?:failed|failure|error|errored|timed[_ -]?out)$/i.test(out.status));
 }
 
-export function toolFailed(tool: ToolBlock): boolean {
-  if (tool.status === "failed" || toolDenied(tool) || extractToolExitCode(tool)) return true;
+export function toolFailed(tool: ToolBlock, exitCode = extractToolExitCode(tool)): boolean {
+  if (tool.status === "failed" || toolDenied(tool) || exitCode) return true;
   const out = record(tool.rawOutput);
-  return failedOutput(out) || (out?.result != null && !!mcpCall(tool) && failedOutput(record(out.result)));
+  return failedOutput(out) || !!editRejection(tool, out) ||
+    (out?.result != null && !!mcpCall(tool) && failedOutput(record(out.result)));
 }
 
 // ACP has no exploration kind. Only accept known read-only names for `other`;
