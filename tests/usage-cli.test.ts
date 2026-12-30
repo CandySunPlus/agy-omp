@@ -352,7 +352,8 @@ describe("Tern usage widget plugin files", () => {
     expect(host).toContain('tern.chrome.widget("usage"');
     expect(host).not.toContain('tern.chrome.widget("usage-5h"');
     expect(host).not.toContain('tern.chrome.widget("usage-weekly"');
-    expect(host).toContain('styles = { "bar" }');
+    expect(host).toContain('icon = "provider:google-antigravity"');
+    expect(host).toContain('styles = { "bar", "ring", "text" }');
     expect(host).toContain('tern.on("widget_action"');
     expect(host).toContain("tern.chrome.refresh()");
     expect(host).toContain('"agy-omp", "usage", "--json"');
@@ -360,13 +361,7 @@ describe("Tern usage widget plugin files", () => {
     expect(host).not.toContain('table.concat(parts, "  |  ")');
     expect(host).not.toContain("bucket.resetsInCompact");
     expect(css).toContain("[data-widget='agy-omp/usage']");
-    expect(css).not.toContain("data-style=");
-    expect(css).not.toContain("usage-5h");
-    expect(css).not.toContain("usage-weekly");
-    expect(css).toContain("color: var(--t2)");
-    expect(css).toContain("--wg-fill: var(--t2)");
-    expect(css).toContain("background: var(--l2)");
-    expect(css).toContain(".wg-ico");
-    expect(css).toContain("display: none");
+    expect(css).toContain("white-space: pre");
+    expect(css).not.toContain(".wg-ico");
   });
 });

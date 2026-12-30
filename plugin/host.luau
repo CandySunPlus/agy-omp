@@ -640,8 +640,8 @@ end
 tern.chrome.widget("usage", {
 	name = "Antigravity Usage",
 	description = "Antigravity 5h and 7d quota with local usage card",
-	icon = "sparkle",
-	styles = { "bar" },
+	icon = "provider:google-antigravity",
+	styles = { "bar", "ring", "text" },
 	render = render_usage_widget,
 })
 
