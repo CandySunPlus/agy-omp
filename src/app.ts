@@ -2866,7 +2866,6 @@ export class AgyOmpApp {
     }
 
     if (this.overlay.type !== "none" || this.pendingPermission) return;
-    this.prediction.cancel();
 
     if (raw) {
       const txt = await readClipboardText();
@@ -3516,6 +3515,10 @@ export class AgyOmpApp {
   }
 
   private canSuggest(): boolean {
+    return !this.editor.text && this.hasPredictionContext();
+  }
+
+  private hasPredictionContext(): boolean {
     if (this.sideTurns) {
       for (const thread of this.sideTurns.threads.values()) {
         if (thread.turns.at(-1)?.status === "running") return false;
@@ -3523,7 +3526,7 @@ export class AgyOmpApp {
     }
     return Boolean(this.settings.ompPrediction && this.settings.ompPredictionModel && !this.disposed &&
       this.sessionId && !this.connectionError && !this.connecting && !this.busy && !this.loadingSessionId &&
-      !this.editor.text && !this.attachedImages.length && !this.pastedTexts.length && !this.queuedPrompts.length &&
+      !this.attachedImages.length && !this.pastedTexts.length && !this.queuedPrompts.length &&
       !this.pendingPermission && !this.pendingSecretPaste && !this.hasPendingQuestion() &&
       !this.sideTurns?.focused && !this.sideTurns?.history && !this.fleet.to && !this.fleet.peek &&
       !this.fleet.thread && !this.fleet.sending && this.overlay.type === "none");
@@ -6412,7 +6415,6 @@ export class AgyOmpApp {
   // ---- Input & TSP Event Handling ----
 
   private handlePaste(text: string): void {
-    this.prediction.cancel();
     if (this.pendingSecretPaste) return;
     const reviewInput = this.overlay.type === "git-app" ? this.overlay.state.review?.edit?.input
       : this.overlay.type === "plan-review" ? this.overlay.state.savePath : undefined;
@@ -6864,7 +6866,9 @@ export class AgyOmpApp {
       if (key.alt && (key.name === "down" || key.name === "up") &&
           this.prediction.cycle(key.name === "down" ? 1 : -1)) return;
     }
-    if (key.text || key.name === "escape" || key.name === "enter") this.prediction.cancel();
+    if ((key.name === "escape" && !this.editor.text) || (key.name === "enter" && !key.shift)) {
+      this.prediction.cancel();
+    }
 
     // 5. Global Tern ACP shortcuts
     if (key.ctrl && key.name === "s") {
@@ -7647,7 +7651,6 @@ export class AgyOmpApp {
     ) {
       const wasEmpty = this.editor.text.trim().length === 0;
       if (this.editor.applyNativeEdit(ev.from, ev.to, ev.text, ev.cursor, ev.len)) {
-        this.prediction.cancel();
         this.pastedTexts = pruneUnusedPastes(this.editor.text, this.pastedTexts);
         this.completionDismissedAtText = null;
         if (
@@ -9653,8 +9656,10 @@ export class AgyOmpApp {
   // ---- Rendering ----
 
   private scheduleRender(): void {
-    // Check before coalescing: a draft or side turn can come and go in one frame.
-    if (this.prediction.active && !this.canSuggest()) this.prediction.cancel();
+    // Draft edits hide published choices but still abort pending work, even within one frame.
+    if (this.prediction.active && (!this.hasPredictionContext() || (this.editor.text && !this.prediction.text))) {
+      this.prediction.cancel();
+    }
     if (this.renderScheduled || this.disposed) return;
     this.renderScheduled = true;
     queueMicrotask(() => {

@@ -324,7 +324,7 @@ describe("optional follow-up suggestions", () => {
   });
 
   for (const kind of ["image", "text"] as const) {
-    test(`a delayed clipboard ${kind} invalidates suggestions even after removal`, async () => {
+    test(`a delayed clipboard ${kind} ${kind === "image" ? "discards" : "hides"} a published suggestion`, async () => {
       const app = createHarness(config);
       const content = Promise.withResolvers<clipboard.ClipboardReadResult>();
       using read = spyOn(clipboard, "readClipboard").mockReturnValue(content.promise);
@@ -339,13 +339,53 @@ describe("optional follow-up suggestions", () => {
         const id = h.internal.attachedImages[0].id;
         h.internal.handleTspEvent({ ev: "action", act: "remove", id: `dock.composer.chips.img:${id}` });
         expect(h.internal.attachedImages).toHaveLength(0);
+        h.checkDismissed();
       } else {
         expect(h.internal.editor.text).toBe("pasted");
         h.internal.handleTspEvent({ ev: "undo", id: "dock.composer.line.input" });
+        h.internal.handleKey(keyEvt("tab"));
+        expect(h.internal.editor.text).toBe("Run the tests");
       }
-      h.checkDismissed();
     });
   }
+
+  test("clearing a draft restores the selected alternative without another model request", async () => {
+    const { app, internal, publish } = await pendingPrediction();
+    await publish();
+    using request = spyOn(app["prediction"], "request");
+    const dock = () => JSON.stringify(internal.buildRegions().dock);
+    internal.handleKey(keyEvt("down", { alt: true }));
+    internal.handleKey(keyEvt("x", { text: "x" }));
+    internal.handleKey(keyEvt("y", { text: "y" }));
+    internal.handleKey(keyEvt("backspace"));
+    expect(internal.editor.text).toBe("x");
+    expect(dock()).not.toContain('"ghost":');
+    internal.handleKey(keyEvt("backspace"));
+    expect(dock()).toContain('"ghost":"Show me the changes"');
+    internal.handleKey(keyEvt("tab"));
+    expect(internal.editor.text).toBe("Show me the changes");
+    internal.handleKey(keyEvt("u", { ctrl: true }));
+    expect(internal.editor.text).toBe("");
+    expect(dock()).not.toContain('"ghost":');
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  test("native edits hide a suggestion until the draft is empty; Esc dismisses it permanently", async () => {
+    const h = await pendingPrediction();
+    await h.publish();
+    const replace = (text: string) => {
+      const len = h.internal.editor.text.length;
+      h.internal.handleTspEvent({ ev: "edit", id: "dock.composer.line.input", from: 0, to: len, text, cursor: text.length, len });
+    };
+    replace("试试");
+    expect(JSON.stringify(h.internal.buildRegions().dock)).not.toContain('"ghost":');
+    replace("");
+    expect(JSON.stringify(h.internal.buildRegions().dock)).toContain('"ghost":"Run the tests"');
+    h.internal.handleKey(keyEvt("escape"));
+    replace("别的内容");
+    replace("");
+    h.checkDismissed();
+  });
 
   test("returning from draft history cannot revive a pending prediction", async () => {
     const h = await pendingPrediction();
