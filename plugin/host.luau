@@ -493,9 +493,7 @@ local function format_bucket_inline(bucket: { [string]: any }): string?
 	return if win ~= "" then (win .. " " .. pct) else pct
 end
 
-local function format_combined_inline(snap: { [string]: any }): string
-	local b5h = find_bucket_by_window(snap, "5h")
-	local bwk = find_bucket_by_window(snap, "weekly")
+local function format_combined_inline(snap: { [string]: any }, b5h: { [string]: any }?, bwk: { [string]: any }?): string
 	local parts: { string } = {}
 	if b5h ~= nil then
 		local s = format_bucket_inline(b5h)
@@ -541,11 +539,17 @@ local function render_usage_widget(): { [string]: any }
 		}
 	end
 
+	local b5h = find_bucket_by_window(snap, "5h")
+	local bwk = find_bucket_by_window(snap, "weekly")
 	local view: { [string]: any } = {
-		text = format_combined_inline(snap),
+		text = format_combined_inline(snap, b5h, bwk),
 		card = build_card_rows(zh),
 	}
-	-- Tern draws one meter, so show the most used window.
+	-- Tern exposes custom tones as data-tone, even on host-rendered widgets.
+	if b5h and bwk and type(b5h.usedPct) == "number" and type(bwk.usedPct) == "number" then
+		view.tone = `h{b5h.usedPct}-w{bwk.usedPct}`
+	end
+	-- The bar and native single-ring fallback show the most used window.
 	local remaining = clamp01(snap.primaryRemainingFraction)
 	if remaining ~= nil then
 		view.value = 1 - remaining

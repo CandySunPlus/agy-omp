@@ -22,3 +22,34 @@
 #widgetbar .wg[data-widget='agy-omp/usage'] .wg-fill {
 	background: var(--t2);
 }
+
+/* Keep the native ring's slot and fall back to it without a window sheet. */
+#widgetbar .wg[data-widget='agy-omp/usage'][data-style='ring'] {
+	& .wg-ring {
+		width: 15px;
+		height: 15px;
+		visibility: var(--agy-native, visible);
+	}
+
+	&::before, &::after {
+		content: "";
+		display: var(--agy-rings, none);
+		position: absolute;
+		left: 18px;
+		top: 50%;
+		transform: translateY(-50%);
+		width: 15px;
+		height: 15px;
+		pointer-events: none;
+	}
+
+	&::before {
+		background: conic-gradient(var(--t2) var(--agy-5h), var(--l2) 0%);
+		mask-image: radial-gradient(circle, transparent 5.5px, black 6px 7px, transparent 7.5px);
+	}
+
+	&::after {
+		background: conic-gradient(var(--t2) var(--agy-7d), var(--l2) 0%);
+		mask-image: radial-gradient(circle, transparent 2.5px, black 3px 4px, transparent 4.5px);
+	}
+}

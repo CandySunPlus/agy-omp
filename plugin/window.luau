@@ -12,6 +12,16 @@ local pushed_surface_by_pane: { [number]: string } = {}
 local pane_probe_timers: { [number]: TimerHandle } = {}
 local startup_sync_timer: TimerHandle? = nil
 
+-- Map the two integer percentages independently, once per window.
+do
+	local rules: { string } = {}
+	for pct = 0, 100 do
+		table.insert(rules, `#widgetbar .wg[data-widget='agy-omp/usage'][data-tone^='h{pct}-']` .. "{--agy-5h:" .. pct .. "%;--agy-native:hidden;--agy-rings:block}")
+		table.insert(rules, `#widgetbar .wg[data-widget='agy-omp/usage'][data-tone$='-w{pct}']` .. "{--agy-7d:" .. pct .. "%}")
+	end
+	tern.css("quota-rings", table.concat(rules, "\n"))
+end
+
 local function normalize_locale_tag(raw: any): string?
 	if type(raw) ~= "string" then
 		return nil
