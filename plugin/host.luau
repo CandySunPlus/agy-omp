@@ -532,22 +532,18 @@ end
 local function render_usage_widget(): { [string]: any }
 	local zh = is_zh_ui()
 	local snap = usage_snapshot
-	if snap == nil then
-		return {
-			text = "—",
-			card = build_card_rows(zh),
-		}
-	end
-
-	local b5h = find_bucket_by_window(snap, "5h")
-	local bwk = find_bucket_by_window(snap, "weekly")
+	local b5h = snap and find_bucket_by_window(snap, "5h")
+	local bwk = snap and find_bucket_by_window(snap, "weekly")
+	-- Keep both tracks visible via data-tone without reporting missing usage as 0% in text.
+	local used5h = if b5h and type(b5h.usedPct) == "number" then b5h.usedPct else 0
+	local used7d = if bwk and type(bwk.usedPct) == "number" then bwk.usedPct else 0
 	local view: { [string]: any } = {
-		text = format_combined_inline(snap, b5h, bwk),
+		text = if snap then format_combined_inline(snap, b5h, bwk) else "—",
+		tone = `h{used5h}-w{used7d}`,
 		card = build_card_rows(zh),
 	}
-	-- Tern exposes custom tones as data-tone, even on host-rendered widgets.
-	if b5h and bwk and type(b5h.usedPct) == "number" and type(bwk.usedPct) == "number" then
-		view.tone = `h{b5h.usedPct}-w{bwk.usedPct}`
+	if snap == nil then
+		return view
 	end
 	-- The bar and native single-ring fallback show the most used window.
 	local remaining = clamp01(snap.primaryRemainingFraction)
