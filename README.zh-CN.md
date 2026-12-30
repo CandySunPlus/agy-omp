@@ -258,7 +258,7 @@ agy 自行选择是否调用 MCP。编辑、写入和命令执行仍由 agy 处�
 
 ### 系统架构与运行边界
 
-面向 Google Antigravity（`agy acp --process-per-session`）的双形态运行时架构：透明 ACP 代理（`agy-acp-omp`）与独立 TSP 富终端客户端（`agy-omp`）共用协议内核（`src/acp/*`、`src/commands/*`）；独立客户端内置本机 `agy_ask` HTTP MCP 回调，并在本地持久化配置、分支（`forks.sqlite`）、用量（`usage.sqlite`）与窗格恢复状态（`panes/*.json`）。
+面向 Google Antigravity（`agy acp --process-per-session`）的双形态运行时架构：透明 ACP 代理（`agy-acp-omp`）与独立 TSP 富终端客户端（`agy-omp`）共用 `src/acp/*`、`src/commands/*` 与 `src/tsp/resume.ts`（带签名的 OSC 7577 原生恢复协议）。独立客户端通过共享 `LocalMcp` 本机回环服务提供 `agy_ask` 表单与可选只读 `omp` 工具（依赖本机 `omp`、`rg`、`ast-grep`、`tsserver`），配合 Luau 插件（`host.luau` / `window.luau` / `widget.css` 轮询 `agy-omp usage --json` 并经 `tern-locale.json` 同步语言）以及本地 `settings.json`、`forks.sqlite` 与 `usage.sqlite` 存储。
 
 ![agy-omp 系统架构图](docs/diagrams/architecture.svg)
 
@@ -266,7 +266,7 @@ HTML 源文件：[docs/diagrams/architecture.html](docs/diagrams/architecture.ht
 
 ### 核心模块分层与依赖关系
 
-按运行时依赖深度划分为四层：`src/acp/*` 与 `src/editor/*` 并列为最高扇入枢纽（`3 IN`），`src/commands/registry.ts` 作为叶模块供双入口复用，同时 `src/git/client.ts` 反向导入 4 个 `src/ui/*` 文件构成跨层依赖环。
+按运行时依赖深度划分为四层（`7` 节点 / `14` 边）：合并后的共享叶层（`editor/*`、`tsp/*`、`commands/*`）以 `5 IN` 成为最高扇入汇聚点，`src/acp/*`（`3 IN`）衔接新增只读工具层 `src/tools/*`（`2 IN`），同时 `src/git/client.ts` 反向导入 4 个 `src/ui/*` 文件构成跨层依赖环。
 
 ![agy-omp 核心模块依赖图](docs/diagrams/modules.svg)
 
@@ -274,7 +274,7 @@ HTML 源文件：[docs/diagrams/modules.html](docs/diagrams/modules.html)
 
 ### 用户请求提交到 TSP 上屏主流程
 
-描述输入经 `submitComposer()` 与 `submitPromptText()` 后的完整决策链：本地面板与独立支线分流、忙碌态队列/引导、权限审批与 `agy_ask` 表单交互，以及 `tsp/differ` 流式增量渲染闭环。
+描述输入经 `submitComposer()` 与 `submitPromptText()` 后的完整决策链：本地面板与独立支线分流、忙碌态队列/引导（`pendingQuestion` 期间暂停自动出队）、权限审批与本机 `LocalMcp` 回调（`agy_ask` 与受限分页的只读 `omp` 工具）、`tsp/differ` 增量渲染、`/usage` 工具统计与可选 `omp/prediction` 下一轮提示预测闭环。
 
 ![agy-omp 核心交互流程图](docs/diagrams/flow.svg)
 

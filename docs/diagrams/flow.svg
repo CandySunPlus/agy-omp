@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg width="960" height="600" viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="agy-omp-flow-title agy-omp-flow-desc" id="flow-root">
         <title id="agy-omp-flow-title">agy-omp 核心交互流程图</title>
-        <desc id="agy-omp-flow-desc">展示从用户输入触发、本地命令与独立支线分流、队列与引导调度、权限审批与 agy_ask 表单交互到 TSP 增量渲染上屏的完整决策流程。</desc>
+        <desc id="agy-omp-flow-desc">展示从用户输入触发、本地命令与独立支线分流、队列与引导调度、权限审批与本机 HTTP MCP（agy_ask 表单及只读 omp 工具）回调到 TSP 增量渲染与提示预测的完整决策流程。</desc>
         <defs>
       <style>#flow-root { --color-paper:       #f5f5f5;
       --color-paper-2:     #ececec;
@@ -124,9 +124,9 @@
         <text x="532" y="428" fill="#4f5d75" font-size="12" font-weight="500"
               font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">否</text>
 
-        <rect x="680" y="440" width="52" height="16" rx="2" fill="#f5f5f5"/>
+        <rect x="684" y="440" width="44" height="16" rx="2" fill="#f5f5f5"/>
         <text x="706" y="452" fill="#4f5d75" font-size="12" font-weight="500"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">已回应</text>
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">已返回</text>
 
         <!-- Merge point -->
         <circle cx="216" cy="320" r="4" fill="#2d3142"/>
@@ -138,7 +138,7 @@
         <text x="216" y="60" fill="#2d3142" font-size="12" font-weight="600"
               font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">用户输入或快捷触发</text>
         <text x="216" y="76" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">Enter · /cmd · @file</text>
+              text-anchor="middle">submitComposer · @ · Tab</text>
 
         <!-- 2. Diamond 1: Builtin command or side turn? -->
         <polygon points="216,112 312,148 216,184 120,148" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
@@ -172,28 +172,28 @@
         <text x="216" y="368" fill="#2d3142" font-size="12" font-weight="600"
               font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">展开并发送 ACP 请求</text>
         <text x="216" y="384" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">prompt · skill · child</text>
+              text-anchor="middle">prompt · local-mcp · child</text>
 
-        <!-- 7. Diamond 3: Permission or Ask form? -->
+        <!-- 7. Diamond 3: Permission or MCP? -->
         <polygon points="512,336 608,372 512,408 416,372" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
         <text x="512" y="376" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">触发审批或提问？</text>
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">触发审批或 MCP？</text>
 
-        <!-- 8. Step Rect: Permission / Ask Form -->
+        <!-- 8. Step Rect: Permission / Local MCP -->
         <rect x="712" y="348" width="208" height="48" rx="6" fill="#f5f5f5"/>
         <rect x="712" y="348" width="208" height="48" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
         <text x="816" y="368" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">权限审批 / Ask 表单</text>
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">权限审批 / 本地 MCP</text>
         <text x="816" y="384" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">YOLO · overlay · agy_ask</text>
+              text-anchor="middle">YOLO · agy_ask · omp</text>
 
-        <!-- 9. End Oval: Streaming Render & TSP Diff (Coral #1) -->
+        <!-- 9. End Oval: Streaming Render & Turn Finish (Coral #1) -->
         <rect x="412" y="440" width="200" height="48" rx="20" fill="#f5f5f5"/>
         <rect x="412" y="440" width="200" height="48" rx="20" fill="#bf4520" stroke="#bf4520" stroke-width="1" fill-opacity="0.08"/>
         <text x="512" y="460" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">流式渲染与 TSP Diff</text>
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">流式渲染与轮次收尾</text>
         <text x="512" y="476" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">update · tasks · diff</text>
+              text-anchor="middle">diff · usage · predict</text>
 
         <!-- Legend strip -->
         <line x1="40" y1="524" x2="920" y2="524" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.10"/>

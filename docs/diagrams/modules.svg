@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg width="1280" height="720" viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="agy-omp-modules-title agy-omp-modules-desc" id="modules-root">
         <title id="agy-omp-modules-title">agy-omp 核心模块依赖图</title>
-        <desc id="agy-omp-modules-desc">按四层深度展示 agy-omp 核心源码模块的扇入汇聚关系，标出 acp 与 editor 的双 3 IN 枢纽地位及 git 到 ui 的双向依赖环。</desc>
+        <desc id="agy-omp-modules-desc">按四层深度展示 agy-omp 核心源码模块的扇入汇聚关系，标出共享叶层（5 IN）与 ACP 协议层（3 IN）的枢纽地位、新增只读工具层及 git 到 ui 的跨层依赖环。</desc>
         <defs>
       <style>#modules-root { --color-paper:       #f5f5f5;
       --color-paper-2:     #ececec;
@@ -67,163 +67,152 @@
 
         <!-- Rank labels (left margin) -->
         <text x="48" y="112" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace" letter-spacing="0.18em">RANK 0</text>
-        <text x="48" y="240" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace" letter-spacing="0.18em">RANK 1</text>
-        <text x="48" y="368" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace" letter-spacing="0.18em">RANK 2</text>
-        <text x="48" y="496" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace" letter-spacing="0.18em">RANK 3</text>
+        <text x="48" y="232" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace" letter-spacing="0.18em">RANK 1</text>
+        <text x="48" y="352" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace" letter-spacing="0.18em">RANK 2</text>
+        <text x="48" y="472" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace" letter-spacing="0.18em">RANK 3</text>
 
         <!-- Connectors (drawn before boxes) -->
-        <!-- 1. Standalone App -> Git (hops right over CYCLE at y=236) -->
-        <path d="M 408,112 H 264 Q 256,112 256,120 V 228 a 8,8 0 0,1 0,16 V 336"
+        <!-- 1. App -> Git (hops right over CYCLE at y=232) -->
+        <path d="M 340,112 H 236 Q 228,112 228,120 V 224 a 8,8 0 0,1 0,16 V 320"
               fill="none" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
-        <!-- 2. Standalone App -> UI & Render -->
-        <line x1="468" y1="140" x2="468" y2="208" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
-        <!-- 3. Standalone App -> Commands & Skills -->
-        <path d="M 648,100 H 844 Q 852,100 852,108 V 220 Q 852,228 860,228 H 880"
+        <!-- 2. App -> UI+OMP -->
+        <line x1="420" y1="140" x2="420" y2="200" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
+        <!-- 3. App -> SharedLeaves -->
+        <path d="M 548,140 V 404 Q 548,412 556,412 H 608 Q 616,412 616,420 V 440"
               fill="none" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
-        <!-- 4. Standalone App -> ACP Protocol & Config -->
-        <path d="M 648,120 H 820 Q 828,120 828,128 V 348 Q 828,356 836,356 H 880"
+        <!-- 4. App -> ACP -->
+        <path d="M 580,112 H 704 Q 712,112 712,120 V 320"
               fill="none" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
-        <!-- 5. Standalone App -> TSP Terminal Protocol -->
-        <line x1="528" y1="140" x2="528" y2="336" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
-        <!-- 6. Standalone App -> Editor & Redaction -->
-        <path d="M 588,140 V 172 Q 588,180 596,180 H 764 Q 772,180 772,188 V 464"
+        <!-- 5. Proxy -> ACP -->
+        <path d="M 860,112 H 800 Q 792,112 792,120 V 320"
               fill="none" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
-        <!-- 7. Transparent ACP Proxy -> Commands & Skills -->
-        <line x1="976" y1="140" x2="976" y2="208" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
-        <!-- 8. Transparent ACP Proxy -> ACP Protocol & Config -->
-        <path d="M 1072,112 H 1128 Q 1136,112 1136,120 V 360 Q 1136,368 1128,368 H 1072"
+        <!-- 6. Proxy -> SharedLeaves -->
+        <path d="M 1068,112 H 1176 Q 1184,112 1184,120 V 464 Q 1184,472 1176,472 H 880"
               fill="none" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
-        <!-- 9. UI & Render -> Git -->
-        <line x1="352" y1="268" x2="352" y2="336" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
-        <!-- 10. UI & Render -> ACP Protocol & Config (hops over edges 5 & 6) -->
-        <path d="M 496,248 H 520 a 8,8 0 0,1 16,0 H 764 a 8,8 0 0,1 16,0 H 796 Q 804,248 804,256 V 368 Q 804,376 812,376 H 880"
+        <!-- 7. UI+OMP -> Git -->
+        <line x1="324" y1="260" x2="324" y2="320" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
+        <!-- 8. UI+OMP -> SharedLeaves -->
+        <path d="M 444,260 V 464 Q 444,472 452,472 H 560"
               fill="none" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
-        <!-- 11. UI & Render -> Editor & Redaction -->
-        <path d="M 448,268 V 416 Q 448,424 456,424 H 720 Q 728,424 728,432 V 464"
+        <!-- 9. UI+OMP -> ACP (hops over Edge 3 at x=548) -->
+        <path d="M 504,240 H 540 a 8,8 0 0,1 16,0 H 624 Q 632,240 632,248 V 320"
               fill="none" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
-        <!-- 12. ACP Protocol & Config -> Editor & Redaction -->
-        <path d="M 976,396 V 416 Q 976,424 968,424 H 856 Q 848,424 848,432 V 464"
+        <!-- 10. UI+OMP -> Tools (hops over Edges 3, 4, 5 at x=548, 712, 792) -->
+        <path d="M 504,216 H 540 a 8,8 0 0,1 16,0 H 704 a 8,8 0 0,1 16,0 H 784 a 8,8 0 0,1 16,0 H 1024 Q 1032,216 1032,224 V 320"
+              fill="none" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
+        <!-- 11. ACP -> Tools -->
+        <line x1="824" y1="352" x2="920" y2="352" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
+        <!-- 12. ACP -> SharedLeaves -->
+        <line x1="712" y1="380" x2="712" y2="440" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
+        <!-- 13. Tools -> SharedLeaves -->
+        <path d="M 1032,380 V 404 Q 1032,412 1024,412 H 824 Q 816,412 816,420 V 440"
               fill="none" stroke="#4f5d75" stroke-width="1" marker-end="url(#modules-arrow)"/>
 
-        <!-- 13. CYCLE: git/ -> ui/ (Coral element #1 + #2) -->
-        <path d="M 208,368 H 168 Q 160,368 160,360 V 244 Q 160,236 168,236 H 304"
+        <!-- 14. CYCLE: git/ -> ui/ (Coral element #1 + #2) -->
+        <path d="M 180,352 H 148 Q 140,352 140,344 V 240 Q 140,232 148,232 H 280"
               fill="none" stroke="#bf4520" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#modules-arrow-accent)"/>
-        <rect x="184" y="216" width="44" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="206" y="225" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+        <rect x="160" y="212" width="44" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="182" y="221" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle" letter-spacing="0.06em">CYCLE</text>
 
         <!-- Nodes (Rank 0..3) -->
         <!-- 1. Standalone TSP App (Rank 0) -->
-        <rect x="408" y="80" width="240" height="60" rx="6" fill="#f5f5f5"/>
-        <rect x="408" y="80" width="240" height="60" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <rect x="416" y="88" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="434" y="97" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+        <rect x="340" y="80" width="240" height="60" rx="6" fill="#f5f5f5"/>
+        <rect x="340" y="80" width="240" height="60" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="348" y="88" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="366" y="97" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle" letter-spacing="0.08em">APP</text>
-        <rect x="604" y="88" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="622" y="97" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+        <rect x="536" y="88" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="554" y="97" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle">0 IN</text>
-        <text x="528" y="116" fill="#2d3142" font-size="12" font-weight="600"
+        <text x="460" y="116" fill="#2d3142" font-size="12" font-weight="600"
               font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">独立 TSP 应用</text>
-        <text x="528" y="132" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">src/index.ts · app.ts</text>
+        <text x="460" y="132" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+              text-anchor="middle">src/index · app · usage-cli</text>
 
         <!-- 2. Transparent ACP Proxy (Rank 0) -->
-        <rect x="880" y="80" width="192" height="60" rx="6" fill="#f5f5f5"/>
-        <rect x="880" y="80" width="192" height="60" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <rect x="888" y="88" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="906" y="97" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle" letter-spacing="0.08em">APP</text>
-        <rect x="1028" y="88" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="1046" y="97" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+        <rect x="860" y="80" width="208" height="60" rx="6" fill="#f5f5f5"/>
+        <rect x="860" y="80" width="208" height="60" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="868" y="88" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="886" y="97" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+              text-anchor="middle" letter-spacing="0.08em">BIN</text>
+        <rect x="1024" y="88" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="1042" y="97" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle">0 IN</text>
-        <text x="976" y="116" fill="#2d3142" font-size="12" font-weight="600"
+        <text x="964" y="116" fill="#2d3142" font-size="12" font-weight="600"
               font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">透明 ACP 代理</text>
-        <text x="976" y="132" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+        <text x="964" y="132" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle">src/acp-proxy.ts</text>
 
-        <!-- 3. UI & Render Engine (Rank 1) -->
-        <rect x="304" y="208" width="192" height="60" rx="6" fill="#f5f5f5"/>
-        <rect x="304" y="208" width="192" height="60" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <rect x="312" y="216" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="330" y="225" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+        <!-- 3. UI & OMP Engine (Rank 1) -->
+        <rect x="280" y="200" width="224" height="60" rx="6" fill="#f5f5f5"/>
+        <rect x="280" y="200" width="224" height="60" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="288" y="208" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="306" y="217" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle" letter-spacing="0.08em">PKG</text>
-        <rect x="452" y="216" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="470" y="225" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+        <rect x="460" y="208" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="478" y="217" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle">2 IN</text>
-        <text x="400" y="244" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">UI 与渲染引擎</text>
-        <text x="400" y="260" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">src/ui/* + src/omp/*</text>
+        <text x="392" y="236" fill="#2d3142" font-size="12" font-weight="600"
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">UI 与 OMP 引擎</text>
+        <text x="392" y="252" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+              text-anchor="middle">src/ui/* · omp/*</text>
 
-        <!-- 4. Commands & Skills (Rank 1 — Leaf) -->
-        <rect x="880" y="208" width="192" height="60" rx="6" fill="#f5f5f5"/>
-        <rect x="880" y="208" width="192" height="60" rx="6" fill="#2d3142" stroke="#4f5d75" stroke-width="0.8" fill-opacity="0.05"/>
-        <rect x="888" y="216" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="906" y="225" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle" letter-spacing="0.08em">LEAF</text>
-        <rect x="1028" y="216" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="1046" y="225" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">2 IN</text>
-        <text x="976" y="244" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">命令与技能</text>
-        <text x="976" y="260" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">src/commands/registry</text>
-
-        <!-- 5. Git View & Review (Rank 2 — holds outgoing cycle edge) -->
-        <rect x="208" y="336" width="192" height="60" rx="6" fill="#f5f5f5"/>
-        <rect x="208" y="336" width="192" height="60" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <rect x="216" y="344" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="234" y="353" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+        <!-- 4. Git Review Client (Rank 2 — holds outgoing cycle edge) -->
+        <rect x="180" y="320" width="192" height="60" rx="6" fill="#f5f5f5"/>
+        <rect x="180" y="320" width="192" height="60" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="188" y="328" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="206" y="337" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle" letter-spacing="0.08em">PKG</text>
-        <rect x="356" y="344" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="374" y="353" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+        <rect x="328" y="328" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="346" y="337" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle">2 IN</text>
-        <text x="304" y="372" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">Git 视图与审阅</text>
-        <text x="304" y="388" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+        <text x="276" y="356" fill="#2d3142" font-size="12" font-weight="600"
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">Git 审阅客户端</text>
+        <text x="276" y="372" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle">src/git/client.ts</text>
 
-        <!-- 6. TSP Terminal Protocol (Rank 2 — Leaf) -->
-        <rect x="480" y="336" width="192" height="60" rx="6" fill="#f5f5f5"/>
-        <rect x="480" y="336" width="192" height="60" rx="6" fill="#2d3142" stroke="#4f5d75" stroke-width="0.8" fill-opacity="0.05"/>
-        <rect x="488" y="344" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="506" y="353" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle" letter-spacing="0.08em">LEAF</text>
-        <rect x="628" y="344" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="646" y="353" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">1 IN</text>
-        <text x="576" y="372" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">TSP 终端协议</text>
-        <text x="576" y="388" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">src/tsp/* · differ</text>
-
-        <!-- 7. ACP Protocol & Config (Rank 2 — Dual Hub: 3 IN) -->
-        <rect x="880" y="336" width="192" height="60" rx="6" fill="#f5f5f5"/>
-        <rect x="880" y="336" width="192" height="60" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <rect x="888" y="344" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="906" y="353" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+        <!-- 5. ACP & Local MCP (Rank 2 — Hub: 3 IN) -->
+        <rect x="600" y="320" width="224" height="60" rx="6" fill="#f5f5f5"/>
+        <rect x="600" y="320" width="224" height="60" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="608" y="328" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="626" y="337" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle" letter-spacing="0.08em">PKG</text>
-        <rect x="1028" y="344" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="1046" y="353" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+        <rect x="780" y="328" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="798" y="337" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle">3 IN</text>
-        <text x="976" y="372" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">ACP 协议与配置</text>
-        <text x="976" y="388" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">src/acp/* · ask · jobs</text>
+        <text x="712" y="356" fill="#2d3142" font-size="12" font-weight="600"
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">ACP 与本地 MCP</text>
+        <text x="712" y="372" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+              text-anchor="middle">src/acp/* · local-mcp</text>
 
-        <!-- 8. Editor & Redaction (Rank 3 — Leaf & Dual Hub: 3 IN) -->
-        <rect x="688" y="464" width="208" height="60" rx="6" fill="#f5f5f5"/>
-        <rect x="688" y="464" width="208" height="60" rx="6" fill="#2d3142" stroke="#4f5d75" stroke-width="0.8" fill-opacity="0.05"/>
-        <rect x="696" y="472" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="714" y="481" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+        <!-- 6. Read-only Workspace Tools (Rank 2) -->
+        <rect x="920" y="320" width="224" height="60" rx="6" fill="#f5f5f5"/>
+        <rect x="920" y="320" width="224" height="60" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="928" y="328" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="946" y="337" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+              text-anchor="middle" letter-spacing="0.08em">PKG</text>
+        <rect x="1100" y="328" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="1118" y="337" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+              text-anchor="middle">2 IN</text>
+        <text x="1032" y="356" fill="#2d3142" font-size="12" font-weight="600"
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">只读工作区工具</text>
+        <text x="1032" y="372" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+              text-anchor="middle">src/tools/* · read · search</text>
+
+        <!-- 7. Shared Leaves (Rank 3 — Leaf & Top Hub: 5 IN) -->
+        <rect x="560" y="440" width="320" height="60" rx="6" fill="#f5f5f5"/>
+        <rect x="560" y="440" width="320" height="60" rx="6" fill="#2d3142" stroke="#4f5d75" stroke-width="0.8" fill-opacity="0.05"/>
+        <rect x="568" y="448" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="586" y="457" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle" letter-spacing="0.08em">LEAF</text>
-        <rect x="852" y="472" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="870" y="481" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">3 IN</text>
-        <text x="792" y="500" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">编辑器与脱敏</text>
-        <text x="792" y="516" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">src/editor/* · secrets</text>
+        <rect x="836" y="448" width="36" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="854" y="457" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+              text-anchor="middle">5 IN</text>
+        <text x="720" y="476" fill="#2d3142" font-size="12" font-weight="600"
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">共享叶层（+3 叶模块）</text>
+        <text x="720" y="492" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
+              text-anchor="middle">editor/* · tsp/* · commands/*</text>
 
         <!-- Legend strip -->
         <line x1="40" y1="608" x2="1240" y2="608" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.10"/>

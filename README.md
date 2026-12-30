@@ -258,7 +258,7 @@ Visual overviews of the runtime boundaries, module dependency layers, and reques
 
 ### System Architecture & Runtime Boundaries
 
-Dual-runtime architecture for Google Antigravity (`agy acp --process-per-session`): the transparent ACP proxy (`agy-acp-omp`) and standalone TSP client (`agy-omp`) share `src/acp/*` and `src/commands/*`, while standalone mode embeds the loopback `agy_ask` HTTP MCP server and persists local state (`settings`, `forks.sqlite`, `usage.sqlite`, and `panes/*.json` for the Luau recovery plugin).
+Dual-runtime architecture for Google Antigravity (`agy acp --process-per-session`): the transparent ACP proxy (`agy-acp-omp`) and standalone TSP client (`agy-omp`) share `src/acp/*`, `src/commands/*`, and `src/tsp/resume.ts` (signed OSC 7577 native recovery). Standalone mode hosts the shared loopback `LocalMcp` HTTP server (`agy_ask` forms and opt-in read-only `omp` tools backed by local `omp`, `rg`, `ast-grep`, and `tsserver`), pairs with the Luau plugin (`host.luau` / `window.luau` / `widget.css` polling `agy-omp usage --json` and syncing `tern-locale.json`), and persists `settings.json`, `forks.sqlite`, and `usage.sqlite`.
 
 ![agy-omp System Architecture](docs/diagrams/architecture.svg)
 
@@ -266,7 +266,7 @@ Source HTML: [docs/diagrams/architecture.html](docs/diagrams/architecture.html)
 
 ### Core Module Layers & Dependencies
 
-Four dependency ranks showing `src/acp/*` and `src/editor/*` as shared fan-in hubs (`3 IN`), `src/commands/registry.ts` as a shared leaf module, and the cross-layer cycle where `src/git/client.ts` imports four `src/ui/*` helpers (`diff-util.ts`, `media.ts`, `review-path.ts`, `transcript.ts`).
+Four dependency ranks (`7` nodes, `14` edges) showing the collapsed shared leaf layer (`editor/*`, `tsp/*`, `commands/*`, `5 IN`), `src/acp/*` (`3 IN`) connecting to the new read-only `src/tools/*` layer (`2 IN`), and the cross-layer cycle where `src/git/client.ts` imports four `src/ui/*` helpers (`diff-util.ts`, `media.ts`, `review-path.ts`, `transcript.ts`).
 
 ![agy-omp Core Module Dependency Graph](docs/diagrams/modules.svg)
 
@@ -274,7 +274,7 @@ Source HTML: [docs/diagrams/modules.html](docs/diagrams/modules.html)
 
 ### User Request to TSP Render Flow
 
-End-to-end decision flow from composer submission (`submitComposer()` / `submitPromptText()`): local overlays and isolated `/btw` / `/tan` side turns, `Queue` vs `Steer` handling while busy, `session/request_permission` and loopback `agy_ask` callbacks, and incremental `tsp/differ` terminal rendering.
+End-to-end decision flow from composer submission (`submitComposer()` / `submitPromptText()`): local overlays and isolated `/btw` / `/tan` side turns, `Queue` vs `Steer` handling while busy (paused while `pendingQuestion` is active), `session/request_permission` and loopback `LocalMcp` callbacks (`agy_ask` and paginated read-only `omp` tools), incremental `tsp/differ` rendering, per-tool `/usage` accounting, and optional `omp/prediction` follow-up previews.
 
 ![agy-omp Core Interaction Flow](docs/diagrams/flow.svg)
 
