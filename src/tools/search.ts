@@ -1,8 +1,8 @@
 import { basename, dirname, isAbsolute, posix } from "node:path";
 import { detectSecretsInText, redactSecretsInText } from "../editor/secrets.ts";
 import { ompBinary, runOmp } from "../omp/runtime.ts";
-import { allowedPath, displayPath, trustedCommands, type Tool, type ToolContext, workspacePath } from "./contract.ts";
-import type { FindHit, Match, ToolDetails } from "./results.ts";
+import { allowedPath, displayPath, MAX_TOOL_BYTES, toolJSON, trustedCommands, type Tool, type ToolContext, workspacePath } from "./contract.ts";
+import type { FindHit, Match, ToolDetails, ToolName } from "./results.ts";
 
 const pathSchema = { type: "string", description: "Workspace-relative file or directory (default: workspace root)" };
 const pageSchema = {
@@ -11,7 +11,26 @@ const pageSchema = {
   hidden: { type: "boolean", description: "Include hidden files, still honoring ignore rules and excluding credentials" },
 };
 const globSchema = { type: "string", description: "Glob relative to the search directory, e.g. **/*.{ts,tsx}. Bare names match at any depth." };
-const textLimit = 32_768;
+
+// Charge the envelope once, then only the new array entries and separators.
+function room<N extends ToolName>(name: N, details: ToolDetails[N]) {
+  return MAX_TOOL_BYTES - Buffer.byteLength(toolJSON(name, { details }));
+}
+
+function entryBytes(value: unknown, index: number) {
+  return Buffer.byteLength(JSON.stringify(value)) + (index ? 1 : 0);
+}
+
+function clip(text: string, bytes: number) {
+  if (text.length <= bytes && Buffer.byteLength(JSON.stringify(text)) - 2 <= bytes) return text;
+  let lo = 0, hi = Math.min(text.length, bytes - 3);
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (Buffer.byteLength(JSON.stringify(text.slice(0, mid) + "…")) - 2 <= bytes) lo = mid;
+    else hi = mid - 1;
+  }
+  return text.slice(0, lo).replace(/[\uD800-\uDBFF]$/, "") + "…";
+}
 
 function argument(value: unknown, name: string): string {
   if (typeof value !== "string" || !value || value.includes("\0")) throw new Error(`Invalid ${name}`);
@@ -33,6 +52,71 @@ type FindOutput = Pick<ToolDetails["omp_find"], "hits" | "keywords" | "threshold
   stats: Record<string, unknown>;
 };
 
+// Try the full ranked results first. If they overflow, repack the same CLI
+// response with short excerpts, never re-running the billable search.
+function fillFind(details: ToolDetails["omp_find"], result: FindOutput) {
+  const { scopePath, hits, lexicalFallback, keywords } = details;
+  // Both sets of paths are relative to the CLI's cwd, not its search root.
+  const visible = (rel: string) => allowedPath(rel) &&
+    (scopePath === "." || rel === scopePath || rel.startsWith(`${scopePath}/`));
+  let remaining = room("omp_find", details);
+  if (remaining < 0) {
+    if (!details.truncated) return false;
+    throw new Error("Find metadata too large; narrow the search");
+  }
+  function append<T>(rows: T[], row: T) {
+    const bytes = entryBytes(row, rows.length);
+    if (bytes > remaining) return false;
+    remaining -= bytes;
+    rows.push(row);
+    return true;
+  }
+  // Reserve a useful preview for each passage before spending the spare
+  // bytes on longer ones in rank order. Keep only page-sized candidates.
+  const previews: { row: { snippet: string }; full: string }[] = [];
+  function passage<T extends { snippet: string }>(rows: T[], row: T) {
+    const full = clean(row.snippet);
+    row.snippet = details.truncated ? clip(full, 256) : full;
+    if (row.snippet.length > remaining || !append(rows, row)) return false;
+    if (row.snippet !== full && full.length <= MAX_TOOL_BYTES) previews.push({ row, full });
+    return true;
+  }
+  function pack() {
+    for (const source of result.hits) {
+      const rel = displayPath(source.rel);
+      if (!visible(rel)) continue;
+      const { contentScore, nameScore, linesSeen, truncated, ranges } = source;
+      const hit: FindHit = { rel, contentScore, nameScore, linesSeen, truncated, ranges: [] };
+      if (rel.length > remaining || !append(hits, hit)) return false;
+      for (const { start, end, p, snippet } of ranges) {
+        if (!passage(hit.ranges, { start, end, p, snippet })) {
+          if (!hit.ranges.length) hits.pop();
+          return false;
+        }
+      }
+    }
+    for (const { rel: path, line, snippet } of result.lexicalFallback ?? []) {
+      const rel = displayPath(path);
+      if (visible(rel) && (rel.length > remaining || !passage(lexicalFallback, { rel, line, snippet }))) return false;
+    }
+    return true;
+  }
+  let complete = pack();
+  for (const word of result.keywords ?? []) {
+    if (word.length > remaining || !append(keywords, word)) {
+      complete = false;
+      break;
+    }
+  }
+  for (const { row, full } of previews) {
+    const extra = entryBytes(full, 0) - entryBytes(row.snippet, 0);
+    if (extra > remaining) continue;
+    row.snippet = full;
+    remaining -= extra;
+  }
+  return complete;
+}
+
 const find: Tool<"omp_find"> = {
   name: "omp_find",
   description: "Find code by describing its behavior in plain language. Uses OMP's configured model and may incur provider charges. For literal or regex searches prefer omp_grep.",
@@ -43,6 +127,7 @@ const find: Tool<"omp_find"> = {
     },
   },
   async run(args, ctx) {
+    if (args.offset !== undefined) throw new Error("Find does not paginate; use omp_read on matching ranges or narrow the path");
     const query = argument(args.query, "query").trim();
     if (!query) throw new Error("A search query is required");
     const keywords = args.grep_keywords === undefined ? [] : args.grep_keywords;
@@ -60,31 +145,23 @@ const find: Tool<"omp_find"> = {
     if (!Array.isArray(result?.hits) || !result.stats || !["complete", "partial", "unavailable"].includes(result.coverage)) {
       throw new Error("Unsupported OMP find result");
     }
-    // The CLI already rebases both sets of paths to its cwd, not its search root.
-    const visible = (rel: string) => allowedPath(rel) &&
-      (scopePath === "." || rel === scopePath || rel.startsWith(`${scopePath}/`));
-    const hits: FindHit[] = [];
-    for (const hit of result.hits) {
-      const rel = displayPath(hit.rel);
-      if (!visible(rel)) continue;
-      const { contentScore, nameScore, linesSeen, truncated, ranges } = hit;
-      hits.push({ rel, contentScore, nameScore, linesSeen, truncated,
-        ranges: ranges.map(({ start, end, p, snippet }) => ({ start, end, p, snippet: clean(snippet) })) });
-    }
-    const lexicalFallback: ToolDetails["omp_find"]["lexicalFallback"] = [];
-    for (const match of result.lexicalFallback ?? []) {
-      const rel = displayPath(match.rel);
-      if (visible(rel)) lexicalFallback.push({ rel, line: match.line, snippet: clean(match.snippet) });
-    }
-    // Keep the actual counters, not raw provider diagnostics, the absolute root or internal rankings.
+    // Keep the actual counters, not provider diagnostics or internal rankings.
     const stats = Object.fromEntries(Object.entries(result.stats).filter((entry): entry is [string, number] => typeof entry[1] === "number"));
     const { threshold, coverage, timeout, elapsedMs } = result;
-    const lines = [`${hits.length} hits · coverage: ${coverage}${timeout ? ` · timed out (${timeout.verified}/${timeout.passages} verified)` : ""}`];
-    for (const { rel, ranges } of hits) {
-      for (const { start, end, p, snippet } of ranges) lines.push(`${rel}:${start}-${end} ${p.toFixed(2)} ${snippet}`);
+    const warning = coverage === "unavailable" ? "Ranking unavailable. " : coverage === "partial" ? "Partial coverage. " : "";
+    const hint = warning + (result.lexicalFallback?.length ? "Unranked literal matches: lexicalFallback. " : "");
+    const details: ToolDetails["omp_find"] = {
+      query, scopePath, hits: [], lexicalFallback: [], keywords: [], threshold, coverage, timeout, stats, elapsedMs,
+      hint: hint.trim() || undefined,
+    };
+    if (query.length > MAX_TOOL_BYTES || !fillFind(details, result)) {
+      details.hits.length = details.lexicalFallback.length = details.keywords.length = 0;
+      details.query = clip(query, 1024);
+      details.truncated = true;
+      details.hint = hint + "Results shortened; some matches or excerpts may be omitted. Use omp_read on matching ranges or narrow the search path.";
+      fillFind(details, result);
     }
-    if (lexicalFallback.length) lines.push("Unranked literal matches:", ...lexicalFallback.map(m => `${m.rel}:${m.line} ${m.snippet}`));
-    return { text: lines.join("\n"), details: { query, scopePath, hits, lexicalFallback, keywords: result.keywords, threshold, coverage, timeout, stats, elapsedMs } };
+    return { details };
   },
 };
 
@@ -117,24 +194,14 @@ async function* records(rg: string, ctx: ToolContext & { flags: string[] }, deli
   }
 }
 
-function pagination(args: Record<string, unknown>) {
+function searchOptions(args: Record<string, unknown>) {
+  const pattern = argument(args.pattern, "pattern");
+  if (pattern.length > MAX_TOOL_BYTES) throw new Error("Search pattern too long");
   const { limit = 100, offset = 0, hidden = false } = args;
   if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 200 ||
       typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 ||
       typeof hidden !== "boolean") throw new Error("Invalid search options");
-  let seen = 0, remaining = textLimit;
-  return {
-    limit, offset, hidden,
-    next() {
-      if (seen++ < offset) return "skip";
-      return seen - offset > limit ? "stop" : "take";
-    },
-    reserve(width: number) {
-      if (width > remaining) return false;
-      remaining -= width;
-      return true;
-    },
-  };
+  return { pattern, limit, offset, hidden };
 }
 
 async function localScope(ctx: ToolContext, path: unknown, kind: "directory" | "either", filter: unknown, hidden: boolean) {
@@ -173,22 +240,28 @@ function glob(rg: string): Tool<"omp_glob"> {
       },
     },
     async run(args, ctx) {
-      const pattern = argument(args.pattern, "pattern");
-      const page = pagination(args);
-      const local = await localScope(ctx, args.path, "directory", pattern, page.hidden);
+      const { pattern, limit, offset, hidden } = searchOptions(args);
+      const local = await localScope(ctx, args.path, "directory", pattern, hidden);
       local.flags.push("--files", "--null");
       const files: string[] = [];
-      let truncated = false;
+      const base = { pattern, scopePath: local.scopePath, offset, limit, files };
+      // Reserve the widest counts and cursor before accepting any files.
+      let remaining = room("omp_glob", { ...base, fileCount: limit, truncated: false, next: { offset: offset + limit } });
+      if (remaining < 0) throw new Error("Search pattern or path too long");
+      let seen = 0, next;
       for await (const record of records(rg, local, "\0")) {
         const path = local.pathFor(record);
-        if (!path) continue;
-        const step = page.next();
-        if (step === "skip") continue;
-        if (step === "stop" || !page.reserve(path.length + 1)) { truncated = true; break; }
+        if (!path || seen++ < offset) continue;
+        const bytes = entryBytes(path, files.length);
+        if (files.length === limit || bytes > remaining) {
+          if (!files.length) throw new Error("File path too long; shorten the search pattern");
+          next = { offset: offset + files.length };
+          break;
+        }
+        remaining -= bytes;
         files.push(path);
       }
-      return { text: files.join("\n"), details: { pattern, scopePath: local.scopePath, offset: page.offset, limit: page.limit,
-        truncated, files, fileCount: files.length } };
+      return { details: { ...base, fileCount: files.length, truncated: !!next, next } };
     },
   };
 }
@@ -205,54 +278,75 @@ function grep(rg: string): Tool<"omp_grep"> {
       },
     },
     async run(args, ctx) {
-      const pattern = argument(args.pattern, "pattern");
-      const page = pagination(args);
+      const { pattern, limit, offset, hidden } = searchOptions(args);
       const { context = 0, caseSensitive = true } = args;
       if (typeof context !== "number" || !Number.isInteger(context) || context < 0 || context > 10 ||
           typeof caseSensitive !== "boolean") throw new Error("Invalid search options");
-      const local = await localScope(ctx, args.path, "either", args.glob, page.hidden);
+      const local = await localScope(ctx, args.path, "either", args.glob, hidden);
       local.flags.push("--json", `--context=${context}`, `--regexp=${pattern}`);
       if (!caseSensitive) local.flags.push("--ignore-case");
-      const matches: Match[] = [], surrounding: Match[] = [], pending: Match[] = [];
-      const lines: string[] = [];
-      let truncated = false;
+      const matches: Match[] = [], surrounding: Match[] = [];
+      const pending: (Match | Pick<Match, "path" | "line">)[] = [];
+      const base = { pattern, scopePath: local.scopePath, offset, limit, caseSensitive, matches, context: surrounding };
+      const hint = "Some lines or context shortened. Use omp_read at the matching line numbers.";
+      let remaining = room("omp_grep", { ...base, matchCount: limit, fileCount: limit, truncated: false,
+        next: { offset: offset + limit }, hint });
+      if (remaining < 0) throw new Error("Search pattern or path too long");
+      let seen = 0, fileCount = 0, clipped = false, next;
+      function add(rows: Match[], row: Match) {
+        if (row.text.length > remaining) return false;
+        const bytes = entryBytes(row, rows.length);
+        if (bytes > remaining) return false;
+        remaining -= bytes;
+        rows.push(row);
+        return true;
+      }
       for await (const record of records(rg, local, "\n")) {
         const event = JSON.parse(record);
         if (event.type !== "match" && event.type !== "context") continue;
         const path = local.pathFor(event.data.path.text);
         if (!path) continue;
         const isContext = event.type === "context";
-        if (!isContext) {
-          const step = page.next();
-          if (step === "skip") { pending.length = 0; continue; }
-          if (step === "stop") { truncated = true; break; }
-        }
-        const line: number = event.data.line_number;
-        const raw: string = event.data.lines.text ?? Buffer.from(event.data.lines.bytes, "base64").toString("utf8");
-        const text = clean(raw.replace(/\r?\n$/, ""));
-        const row = { path, line, text: text.length > 2000 ? `${text.slice(0, 2000)}…` : text };
-        const previous = matches.at(-1);
-        if (isContext && (path !== previous?.path || line > previous.line + context)) {
-          if (pending.at(-1)?.path !== path) pending.length = 0;
-          pending.push(row);
-          if (pending.length > context) pending.shift();
+        if (seen < offset) {
+          if (!isContext) seen++;
           continue;
         }
-        // Do not emit orphaned leading context if the next match won't fit this page.
-        if (!page.reserve(path.length + row.text.length + 12)) { truncated = true; break; }
+        if (!isContext && matches.length === limit) { next = { offset: offset + matches.length }; break; }
+        const line: number = event.data.line_number;
+        const raw: string = event.data.lines.text ?? Buffer.from(event.data.lines.bytes, "base64").toString("utf8");
+        const row = { path, line, text: clean(raw.replace(/\r?\n$/, "")) };
+        const previous = matches.at(-1);
+        if (isContext) {
+          if (path === previous?.path && line <= previous.line + context) {
+            if (!add(surrounding, row)) clipped = true;
+          } else {
+            if (pending.at(-1)?.path !== path) pending.length = 0;
+            // Remember oversized context only by location until we know
+            // whether its match belongs on this page.
+            pending.push(row.text.length > remaining ? { path, line } : row);
+            if (pending.length > context) pending.shift();
+          }
+          continue;
+        }
+        if (!add(matches, row)) {
+          // Defer whole matches to the next page. Only a match that cannot
+          // fit by itself needs clipping, and it still advances the cursor.
+          if (matches.length) { next = { offset: offset + matches.length }; break; }
+          const space = remaining - entryBytes({ path, line, text: "" }, 0);
+          if (space < 3) throw new Error("Match path too long; shorten the search pattern");
+          row.text = clip(row.text, space);
+          add(matches, row);
+          clipped = true;
+        }
+        if (path !== previous?.path) fileCount++;
         for (const before of pending) {
           if (before.path !== path || line - before.line > context) continue;
-          if (!page.reserve(path.length + before.text.length + 12)) { truncated = true; continue; }
-          surrounding.push(before);
-          lines.push(`${path}-${before.line}-${before.text}`);
+          if (!("text" in before) || !add(surrounding, before)) clipped = true;
         }
         pending.length = 0;
-        if (row.text !== text) truncated = true;
-        (isContext ? surrounding : matches).push(row);
-        lines.push(isContext ? `${path}-${line}-${row.text}` : `${path}:${line}:${row.text}`);
       }
-      return { text: lines.join("\n"), details: { pattern, scopePath: local.scopePath, offset: page.offset, limit: page.limit,
-        truncated, caseSensitive, matches, context: surrounding, matchCount: matches.length, fileCount: new Set(matches.map(m => m.path)).size } };
+      return { details: { ...base, matchCount: matches.length, fileCount, truncated: clipped || !!next, next,
+        hint: clipped ? hint : undefined } };
     },
   };
 }

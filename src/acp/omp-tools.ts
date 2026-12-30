@@ -1,5 +1,5 @@
 import { advancedTools } from "../tools/advanced.ts";
-import type { Tool } from "../tools/contract.ts";
+import { MAX_TOOL_BYTES, toolJSON, type Tool } from "../tools/contract.ts";
 import type { ToolName } from "../tools/results.ts";
 import { readTool } from "../tools/read.ts";
 import { searchTools } from "../tools/search.ts";
@@ -49,12 +49,13 @@ export class OmpTools extends LocalMcp {
     if (!handler) return null;
     if (!this.allowed(name)) throw new Error("Tool disabled in settings");
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(name === "omp_find" ? 60000 : 20000)]);
-    const { text, details } = await handler.run(args, { cwd: this.cwd, signal: deadline });
+    const result = await handler.run(args, { cwd: this.cwd, signal: deadline });
     deadline.throwIfAborted();
     if (!this.allowed(name)) throw new Error("Tool disabled in settings");
-    // ACP clients can replay only the text block. Preserve one self-contained snapshot there,
-    // not a separate history keyed by the query or the order concurrent calls completed in.
-    const snapshot = { ...details, tool: name, text };
-    return { content: [{ type: "text", text: JSON.stringify(snapshot) }], structuredContent: snapshot };
+    // agy keeps the text block for both live tools and replay. Send one complete
+    // JSON page; never let an oversized argument turn it into a clipped preview.
+    const text = toolJSON(handler.name, result);
+    if (Buffer.byteLength(text) > MAX_TOOL_BYTES) throw new Error("Result exceeds the page budget; narrow the query or path.");
+    return { content: [{ type: "text", text }] };
   }
 }

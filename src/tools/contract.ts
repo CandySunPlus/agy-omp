@@ -4,7 +4,24 @@ import { delimiter, dirname, isAbsolute, relative, resolve, sep } from "node:pat
 import { spawn } from "node:child_process";
 import type { ToolDetails, ToolName } from "./results.ts";
 
-export type ToolResult<N extends ToolName = ToolName> = { text: string; details: ToolDetails[N] };
+// Only plain excerpts need a text field. Lists already carry their content
+// in structured rows; the UI formats those rows on demand for the clipboard.
+export type ToolResult<N extends ToolName = ToolName> = {
+  details: ToolDetails[N];
+} & (N extends "omp_read" | "omp_lsp" ? { text: string } : { text?: never });
+
+// agy replaces MCP text over ~10 KB with an incomplete preview. Budget the
+// actual UTF-8 JSON, including escaping, metadata and continuation arguments.
+export const MAX_TOOL_BYTES = 9000;
+
+export function toolJSON(name: ToolName, { details, text }: ToolResult): string {
+  return JSON.stringify({ tool: name, ...details, text });
+}
+
+export function fitsTool(name: ToolName, result: ToolResult): boolean {
+  return Buffer.byteLength(toolJSON(name, result)) <= MAX_TOOL_BYTES;
+}
+
 export type ToolContext = { cwd: string; signal: AbortSignal };
 export type Tool<N extends ToolName = ToolName> = {
   [K in N]: {

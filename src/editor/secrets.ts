@@ -30,6 +30,27 @@ function isPlausiblePlaceholder(value: string): boolean {
   return false;
 }
 
+// An identifier-shaped value alone is not evidence of code: env files and
+// pasted credentials can look exactly the same. Require source syntax too.
+function isSourceReference(text: string, key: string, keyStart: number, op: string, value: string, end: number): boolean {
+  const before = text.slice(Math.max(0, keyStart - 64), keyStart);
+  const after = text.slice(end, end + 32);
+  const declaration = /\b(?:const|let|var)\s+$/.test(before) || key.startsWith("this.");
+  if (/^[ \t]*\(/.test(after) && /^[A-Za-z_]\w*$/.test(value)) {
+    return declaration || (after.startsWith("(") && /[a-z]/.test(key));
+  }
+
+  if (!/^[A-Za-z]+$/.test(value) || !/[a-z][A-Z]/.test(value)) return false;
+  if (op === "=") return declaration && /^[ \t]*;/.test(after);
+
+  // Type annotations and object literals passed to functions.
+  if (/^[A-Z]/.test(value)) {
+    if (/^[ \t]*[|&<\[]/.test(after)) return true;
+    if (key.length === value.length && key === value[0]!.toLowerCase() + value.slice(1)) return true;
+  }
+  return /\(\s*\{\s*$/.test(before) && /^\s*[,}]/.test(after);
+}
+
 function makePreviewEdges(raw: string): { head: string; tail: string } {
   const edge = raw.length >= 12 ? 4 : raw.length >= 6 ? 2 : 1;
   return {
@@ -103,19 +124,23 @@ export function detectSecretsInText(text: string): DetectedSecret[] {
     });
   }
 
-  // 5. Key/value credential assignments
-  const assignRe =
-    /(?:^|[\s,{;])(?:export\s+)?[A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|password|passwd|private[_-]?key)[A-Za-z0-9_.-]*\s*[:=]\s*(["']?)([A-Za-z0-9_/+=-]{16,})\1/gi;
-  for (const match of text.matchAll(assignRe)) {
-    const full = match[0];
-    const quote = match[1] ?? "";
-    const val = match[2];
-    const baseIdx = match.index ?? -1;
-    if (!full || !val || baseIdx < 0 || isPlausiblePlaceholder(val)) continue;
-    const suffix = quote ? `${val}${quote}` : val;
-    const relOffset = full.lastIndexOf(suffix);
-    if (relOffset === -1) continue;
-    const start = baseIdx + relOffset;
+  // 5. Inspect a value only after a credential key. A non-secret key
+  // must not consume a subsequent assignment as its value.
+  const keyRe = /(?:^|[\s,{;])(["']?)([\w.-]+)\1\s*([:=])/g;
+  const valueRe = /\s*(["'`]?)([\w/+=-]{16,})\1/y;
+  for (const match of text.matchAll(keyRe)) {
+    const key = match[2]!;
+    if (!/(?:api[_-]?key|secret|token|password|passwd|private[_-]?key)/i.test(key)) continue;
+    valueRe.lastIndex = match.index + match[0].length;
+    const value = valueRe.exec(text);
+    const val = value?.[2];
+    if (!val || isPlausiblePlaceholder(val)) continue;
+    const quote = value![1]!;
+    const start = valueRe.lastIndex - quote.length - val.length;
+    if (!match[1] && !quote) {
+      const keyStart = match.index + match[0].indexOf(key);
+      if (isSourceReference(text, key, keyStart, match[3]!, val, start + val.length)) continue;
+    }
     candidates.push({
       kind: "Credential",
       raw: val,

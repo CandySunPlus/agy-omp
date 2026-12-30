@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MAX_TOOL_BYTES, toolJSON } from "../src/tools/contract.ts";
 import { readTool } from "../src/tools/read.ts";
 
 const dirs: string[] = [];
@@ -33,22 +34,68 @@ test("reads inclusive Markdown ranges without fences or line numbers added", asy
 test("counts all lines after the cap and resumes at the first omitted line", async () => {
   const { read } = fixture("a\n".repeat(500) + "last");
   const first = await read();
-  expect(first.details).toMatchObject({ end: 500, totalLines: 501, truncated: true });
-  expect(await read({ start: 501 })).toEqual({
+  expect(first.details).toMatchObject({ end: 500, totalLines: 501, truncated: true, next: { start: 501 } });
+  expect(await read(first.details.next)).toEqual({
     text: "last",
     details: { path: "notes.md", start: 501, end: 501, totalLines: 501, truncated: false },
   });
 });
 
-test("byte cap preserves complete lines or a valid code point prefix of an oversized line", async () => {
-  const prefix = "a".repeat(32 * 1024 - 3);
-  const { read } = fixture(`first\n${prefix}𠮷\nthird`);
-  const first = await read();
+test("fits the serialized path, escapes and complete lines while retaining the requested end", async () => {
+  const { cwd, read } = fixture("");
+  const path = '中文"'.repeat(30) + ".md";
+  const lines = Array.from({ length: 100 }, (_, i) => `${i} ${'\\\t"中𠮷'.repeat(20)}`);
+  writeFileSync(join(cwd, path), lines.join("\r\n"));
+  let start = 3;
+  while (start <= 90) {
+    const result = await read({ path, start, end: 90 });
+    expect(Buffer.byteLength(toolJSON("omp_read", result))).toBeLessThanOrEqual(MAX_TOOL_BYTES);
+    const { end, truncated, next } = result.details;
+    expect(end).toBeGreaterThanOrEqual(start);
+    expect(end).toBeLessThanOrEqual(90);
+    expect(result.text).toBe(lines.slice(start - 1, end).join("\n"));
+    expect(truncated).toBe(end < 90);
+    expect(next).toEqual(truncated ? { start: end + 1 } : undefined);
+    start = end + 1;
+  }
+});
+
+test("resumes an oversized line without splitting a scalar or leaking the column into the next line", async () => {
+  const long = '𠮷中"\\\t'.repeat(2100);
+  const following = "b".repeat(8700);
+  const { read } = fixture(`first\n${long}\n${following}\nnot requested`);
+  const args = { start: 1, column: 1, end: 3 };
+  const first = await read(args);
   expect(first.text).toBe("first");
-  expect(first.details).toMatchObject({ end: 1, totalLines: 3, truncated: true });
-  const second = await read({ start: 2 });
-  expect(second.text === prefix).toBe(true);
-  expect(second.details).toMatchObject({ end: 2, totalLines: 3, truncated: true });
+  expect(first.details.next).toEqual({ start: 2 });
+  Object.assign(args, first.details.next);
+  let collected = "";
+  while (args.start === 2) {
+    const result = await read(args);
+    expect(Buffer.byteLength(toolJSON("omp_read", result))).toBeLessThanOrEqual(MAX_TOOL_BYTES);
+    expect(result.details).toMatchObject({ start: 2, end: 2, truncated: true, totalLines: 4 });
+    expect(result.text).toBeTruthy();
+    expect(result.text).not.toMatch(/[\ud800-\udfff]/u);
+    collected += result.text;
+    const next = result.details.next;
+    expect(next).toEqual(collected.length < long.length
+      ? { start: 2, column: collected.length + 1 }
+      : { start: 3, column: 1 });
+    Object.assign(args, next);
+  }
+  expect(collected).toBe(long);
+  expect(await read(args)).toEqual({
+    text: following,
+    details: { path: "notes.md", start: 3, end: 3, totalLines: 4, truncated: false },
+  });
+});
+
+test("validates 1-based UTF-16 columns on the first requested line", async () => {
+  const { read } = fixture("𠮷x\nok");
+  expect((await read({ column: 3 })).text).toBe("x\nok");
+  for (const column of [0, 1.5, "3", 2, 4]) {
+    await expect(read({ column })).rejects.toThrow(/column/i);
+  }
 });
 
 test("distinguishes an empty file from an invalid range", async () => {
@@ -92,9 +139,23 @@ test("rejects invalid UTF-8 and binary data even beyond requested lines", async 
   }
 });
 
-test("detects credentials before extracting ranges", async () => {
-  const { read } = fixture("-----BEGIN PRIVATE KEY-----\nbody\n-----END PRIVATE KEY-----");
-  await expect(read({ start: 2, end: 2 })).rejects.toThrow("potential credentials");
+test("allows ordinary TypeScript but blocks credentials anywhere before extracting ranges", async () => {
+  const source = [
+    "private pendingSecretPaste: PendingSecretPaste | null = null;",
+    "this.resumeToken = captureAndScrubResumeToken(process.env);",
+    "const secrets = detectSecretsInText(normalized);",
+    "const token = formatPasteToken(n, lineCount, charCount);",
+  ].join("\n");
+  expect((await fixture(source).read({ end: 1 })).text).toBe(source.split("\n")[0]);
+  for (const secret of [
+    "-----BEGIN PRIVATE KEY-----\nbody\n-----END PRIVATE KEY-----",
+    "SERVICE_TOKEN=ABCDEF0123456789",
+    'const token = "ABCDEF0123456789";',
+    "https://alice:Sup3rSecretPass99@host",
+  ]) {
+    const { read } = fixture(`${source}\n${secret}`);
+    await expect(read({ start: 2, end: 2 })).rejects.toThrow("potential credentials");
+  }
 });
 
 test("honors cancellation before accessing the workspace", async () => {

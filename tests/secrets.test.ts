@@ -57,6 +57,36 @@ describe("Secret paste detection & redaction", () => {
     expect(detectSecretsInText(sample)).toEqual([]);
   });
 
+  test("recognizes source references without exempting the same strings as credentials", () => {
+    const source = [
+      "private pendingSecretPaste: PendingSecretPaste | null = null;",
+      "this.resumeToken = captureAndScrubResumeToken(process.env);",
+      "const secrets = detectSecretsInText(normalized);",
+      "const token = formatPasteToken(n, lineCount, charCount);",
+      "capture({ token: currentSessionToken })",
+    ].join("\n");
+    expect(detectSecretsInText(source)).toEqual([]);
+    expect(detectSecretsInText("pendingSecretPaste: PendingSecretPaste")).toEqual([]);
+
+    for (const assignment of [
+      "export API_TOKEN=currentSessionToken",
+      "API_TOKEN=currentSessionToken (production)",
+      "token = currentSessionToken",
+      "token: currentSessionToken",
+      'const token = "currentSessionToken";',
+      "capture({ token: 'currentSessionToken' })",
+      '{"token":"currentSessionToken"}',
+      "const password = `currentSessionToken`;",
+    ]) {
+      const input = `${source}\n${assignment}`;
+      expect(redactSecretsInText(input, detectSecretsInText(input))).toBe(
+        `${source}\n${assignment.replace("currentSessionToken", "[REDACTED:credential]")}`,
+      );
+    }
+    expect(detectSecretsInText("capture({ token: A9bF23cD4eF5aB6c7D })").map(s => s.raw))
+      .toEqual(["A9bF23cD4eF5aB6c7D"]);
+  });
+
   test("redacts multiple secret spans cleanly without offset drift and masks preview edges", () => {
     const input =
       "export OPENAI_KEY=sk-proj-1234567890abcdefghijklmnop\nDB=postgres://admin:S3cr3tDbPass88@localhost:5432/app\n";

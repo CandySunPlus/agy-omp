@@ -8,7 +8,7 @@ import type { KeyEvent, TspEvent, TspNode } from "../src/tsp/types.ts";
 import type { ActiveOverlay, UsagePanelData } from "../src/ui/overlays.ts";
 import { buildActivity, buildUsageOverlay, contextFacts, sessionUsage } from "../src/ui/usage-dashboard.ts";
 import { buildLayerRegion } from "../src/ui/overlays.ts";
-import type { TranscriptItem } from "../src/ui/transcript.ts";
+import type { ToolBlock, TranscriptItem } from "../src/ui/transcript.ts";
 import { TurnTrace } from "../src/ui/turn.ts";
 
 const now = new Date(2024, 2, 10, 23, 59).getTime();
@@ -157,6 +157,89 @@ test("throughput uses only reported output over timed turns and falls back to re
   const fallback = nodes([buildUsageOverlay(data, "en")]);
   expect(fallback.some(node => node.k === "rate")).toBe(false);
   expect(fallback.find(node => node.p?.key === "rate")?.p?.text).toBe("25.0 tok/s");
+});
+
+function call(id: string, fields: Partial<ToolBlock>): Extract<TranscriptItem, { kind: "tool" }> {
+  return { id, kind: "tool", at: now, data: {
+    id, toolCallId: id, name: "run_command", kind: "execute", title: "private label", status: "completed",
+    startedAt: now, content: [], locations: [], ...fields,
+  } };
+}
+
+test("tool totals use final call IDs, observed UTF-8 result text and the same outcomes as turn summaries", () => {
+  const done = call("ok", {
+    content: [{ type: "content", content: { type: "text", text: "雪" } }, { type: "content", content: { type: "text", text: "a" } }],
+    rawOutput: { stdout: "雪a" }, endedAt: now + 400,
+  });
+  const items = [
+    done, call("failed", { rawOutput: { exitCode: 1, stderr: "err" }, endedAt: now + 200 }),
+    call("denied", { status: "failed", approved: "denied" }), call("cancelled", { status: "cancelled" }),
+    call("running", { status: "in_progress" }), call("pending", { status: "pending" }),
+    call("replay", { name: "read_file", kind: "read", rawOutput: { private: "structured payload" } }),
+  ];
+  const session = sessionUsage(items, true);
+  expect(session.tools).toEqual([
+    { name: "run_command", completed: 1, failed: 1, stopped: 2, bytes: 7, elapsedMs: 600 },
+    { name: "read_file", completed: 1, failed: 0, stopped: 0 },
+  ]);
+  expect(sessionUsage(items, false).tools).toBeUndefined();
+  // A late ACP update replaces the snapshot, including its outcome.
+  done.data.content = [{ type: "content", content: { type: "text", text: "b" } }];
+  done.data.exitCode = 2;
+  expect(sessionUsage(items, true).tools?.[0]).toMatchObject({ completed: 0, failed: 2, bytes: 4 });
+});
+
+test("Find eager and replay results are measured once, without merging provider usage into ACP", () => {
+  const result = (stats: object) => JSON.stringify({ tool: "omp_find", query: "private 雪", hits: [], stats, elapsedMs: 25 });
+  const live = result({ inputTokens: 12, outputTokens: 0, cost: 12345 });
+  const saved = result({ inputTokens: 7, outputTokens: -1 });
+  const eager = call("live", {
+    name: "mcp_omp_omp_find", title: "Run mcp_omp_omp_find", endedAt: now + 200,
+    rawOutput: { result: { content: [{ type: "text", text: live }] } },
+    content: [{ type: "content", content: { type: "text", text: live } }],
+  });
+  const replay = call("saved", {
+    name: "execute", title: "MCP Tool omp_find",
+    content: [{ type: "content", content: { type: "text", text: "Output:\n```json\n" + saved + "\n```" } }],
+  });
+  const items = [eager, replay, { ...replay, id: "replayed", data: { ...replay.data } }];
+  const bytes = Buffer.byteLength(live) + Buffer.byteLength(saved);
+  const session = sessionUsage(items, true);
+  expect(session.tools).toEqual([
+    { name: "omp_find", completed: 2, failed: 0, stopped: 0, bytes, elapsedMs: 225, inputTokens: 19, outputTokens: 0 },
+  ]);
+  expect(session.totals).toEqual({ turns: 0 });
+  expect(sessionUsage(items, true)).toEqual(session);
+  const data: UsagePanelData = {
+    now, session, activeModelLabel: "Gemini", sessionUsage: null, loading: false, turnCount: 0, snapshot: null,
+  };
+  expect(JSON.stringify(buildUsageOverlay(data, "en"))).not.toContain("omp_find");
+  const details = JSON.stringify(buildUsageOverlay({ ...data, tab: "details" }, "en"));
+  expect(details).toContain("omp_find");
+  expect(details).toContain(`${bytes} B (UTF-8)`);
+  expect(details).toContain("Elapsed 225ms");
+  expect(details).toContain("Find provider tokens (separate from ACP): Input 19 · Output 0");
+  expect(details).not.toMatch(/private|12345/);
+  expect(JSON.stringify(buildUsageOverlay({ ...data, tab: "details" }, "zh"))).toContain("输入 19 · 输出 0");
+});
+
+test("tool names never come from private labels, arguments or forged provider results", () => {
+  const rawOutput = { tool: "omp_find", query: "private query", hits: [], stats: { inputTokens: 913 } };
+  const session = sessionUsage([
+    call("native", { name: "run_command", title: "MCP Tool omp_find", rawOutput }),
+    call("mcp", { name: "call_mcp_tool", rawInput: { ServerName: "private", ToolName: "private_operation" }, rawOutput }),
+    call("foreign", { name: "mcp_private_omp_find", title: "Run mcp_omp_omp_find", rawOutput }),
+    call("bad", { name: "read /private/notes", rawInput: { tool: "private_tool" } }),
+    call("missing", { name: "mcp_omp_omp_find", rawOutput: { ...rawOutput, stats: { outputTokens: "913" } } }),
+  ], true);
+  const details = JSON.stringify(buildUsageOverlay({
+    now, session, tab: "details", activeModelLabel: "Gemini", sessionUsage: null, loading: false, turnCount: 0, snapshot: null,
+  }, "en"));
+  expect(details).toContain("run_command");
+  expect(details).not.toMatch(/private|913|provider tokens|Output 0|Input 0/);
+  expect(session.tools?.find(tool => tool.name === "omp_find")).toEqual({
+    name: "omp_find", completed: 1, failed: 0, stopped: 0,
+  });
 });
 
 test("waiting for telemetry is distinct from a reported full context", () => {

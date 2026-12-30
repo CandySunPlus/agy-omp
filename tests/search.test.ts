@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { MAX_TOOL_BYTES, toolJSON } from "../src/tools/contract.ts";
 import { searchTools } from "../src/tools/search.ts";
 
 const dirs: string[] = [];
@@ -30,7 +31,7 @@ local("grep preserves UTF-8, line numbers and overlapping context; pagination co
   const first = { path, line: 2, text: "--Hidden 1" }, second = { path, line: 4, text: "--hidden 2" };
   const before = { path, line: 1, text: "first" }, shared = { path, line: 3, text: "shared" }, after = { path, line: 5, text: "last" };
   expect((await grep.run(args, ctx)).details).toMatchObject({ matches: [first, second], context: [before, shared, after], fileCount: 1, matchCount: 2, truncated: false });
-  expect((await grep.run({ ...args, limit: 1 }, ctx)).details).toMatchObject({ matches: [first], context: [before, shared], truncated: true });
+  expect((await grep.run({ ...args, limit: 1 }, ctx)).details).toMatchObject({ matches: [first], context: [before, shared], truncated: true, next: { offset: 1 } });
   expect((await grep.run({ ...args, limit: 1, offset: 1 }, ctx)).details).toMatchObject({ matches: [second], context: [shared, after], truncated: false });
   expect((await grep.run({ ...args, path, caseSensitive: true }, ctx)).details.matches).toEqual([second]);
 });
@@ -83,9 +84,80 @@ local("bare and directory globs paginate deterministically and never interpret f
   const ctx = workspace();
   for (const f of ["--help.ts", "src/a.tsx", "src/b.ts", "src/c.txt"]) writeFileSync(join(ctx.cwd, f), "");
   const pattern = "*.{ts,tsx}";
-  expect((await glob.run({ pattern, limit: 2 }, ctx)).details).toMatchObject({ files: ["--help.ts", "src/a.tsx"], truncated: true });
+  expect((await glob.run({ pattern, limit: 2 }, ctx)).details).toMatchObject({ files: ["--help.ts", "src/a.tsx"], truncated: true, next: { offset: 2 } });
   expect((await glob.run({ pattern, limit: 2, offset: 2 }, ctx)).details).toMatchObject({ files: ["src/b.ts"], truncated: false });
   expect((await glob.run({ pattern: "src/**/*.ts" }, ctx)).details.files).toEqual(["src/b.ts"]);
+});
+
+local("glob's byte-limited pages preserve sorted, escaped Unicode paths exactly once", async () => {
+  const ctx = workspace();
+  const paths = Array.from({ length: 80 }, (_, i) => `src/${String(i).padStart(2, "0")}-${'字"'.repeat(45)}.ts`);
+  for (const path of paths) writeFileSync(join(ctx.cwd, path), "");
+  const files: string[] = [];
+  do {
+    const result = await glob.run({ pattern: "*.ts", offset: files.length }, ctx);
+    const { details } = result;
+    expect(result.text).toBeUndefined();
+    expect(Buffer.byteLength(toolJSON("omp_glob", result))).toBeLessThanOrEqual(MAX_TOOL_BYTES);
+    expect(details.fileCount).toBeGreaterThan(0);
+    files.push(...details.files);
+    if (!details.next) {
+      expect(details.truncated).toBe(false);
+      break;
+    }
+    expect(details).toMatchObject({ truncated: true, next: { offset: files.length } });
+  } while (files.length <= paths.length);
+  expect(files).toEqual(paths);
+});
+
+local("grep defers whole matches when a page fills and never advances for context", async () => {
+  const ctx = workspace();
+  const path = "src/unicode.ts";
+  const matches = Array.from({ length: 16 }, (_, i) => `needle ${i}: ${'𐐀字"\\\t'.repeat(90)}`);
+  writeFileSync(join(ctx.cwd, path), matches.map((text, i) => `before ${i}\n${text}\nafter ${i}\n`).join(""));
+  const found: string[] = [];
+  do {
+    const result = await grep.run({ pattern: "needle", context: 1, offset: found.length }, ctx);
+    const { details } = result;
+    expect(result.text).toBeUndefined();
+    expect(Buffer.byteLength(toolJSON("omp_grep", result))).toBeLessThanOrEqual(MAX_TOOL_BYTES);
+    expect(details.matchCount).toBeGreaterThan(0);
+    expect(details.fileCount).toBe(1);
+    expect(details.context.map(row => row.text)).toEqual(details.matches.flatMap(row => {
+      const i = (row.line - 2) / 3;
+      return [`before ${i}`, `after ${i}`];
+    }));
+    found.push(...details.matches.map(row => row.text));
+    if (!details.next) {
+      expect(details.truncated).toBe(false);
+      break;
+    }
+    expect(details).toMatchObject({ truncated: true, next: { offset: found.length } });
+  } while (found.length <= matches.length);
+  expect(found).toEqual(matches);
+});
+
+local("oversized matches still advance and a clipped final line or missing context has no phantom page", async () => {
+  const ctx = workspace();
+  const large = '𐐀"\\字\t'.repeat(10_000);
+  writeFileSync(join(ctx.cwd, "src/long"), `needle ${large}\nneedle ${large}\nsmall\n`);
+  const args = { pattern: "needle" };
+  const first = await grep.run(args, ctx);
+  expect(first.details.next).toEqual({ offset: 1 });
+  const last = await grep.run({ ...args, ...first.details.next }, ctx);
+  expect(last.details.next).toBeUndefined();
+  for (const [i, result] of [first, last].entries()) {
+    expect(Buffer.byteLength(toolJSON("omp_grep", result))).toBeLessThanOrEqual(MAX_TOOL_BYTES);
+    expect(result.details).toMatchObject({ matchCount: 1, truncated: true, matches: [{ line: i + 1 }] });
+    expect(result.details.hint).toContain("omp_read");
+    const { text } = result.details.matches[0];
+    expect(text).toMatch(/^needle .+…$/);
+    expect(text).not.toMatch(/[\uD800-\uDFFF]/u);
+  }
+  const small = await grep.run({ pattern: "small", context: 1 }, ctx);
+  expect(small.details).toMatchObject({ matches: [{ line: 3, text: "small" }], truncated: true });
+  expect(small.details.hint).toContain("context");
+  expect(small.details.next).toBeUndefined();
 });
 
 local("grep distinguishes no matches from invalid regex, redacts tokens, and stops large results early", async () => {
@@ -107,7 +179,7 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
   symlinkSync("src", join(cwd, "linked"), "dir");
   const hit = { rel, contentScore: 0.9, linesSeen: 1, truncated: false, ranges: [{ start: 1, end: 1, p: 0.9, snippet: "const needle = 1;" }] };
   const fallback = { rel, line: 1, snippet: "const needle = 1;" };
-  const stats = { listed: 3, judged: 2, inputTokens: 13, cost: 0.04, failed: 1 };
+  const stats = { listed: 3, judged: 2, inputTokens: 13, outputTokens: 5, requests: 3, cost: 0.04, failed: 1 };
   const reply = { coverage: "partial", elapsedMs: 128, threshold: 0.2, keywords: ["needle"], stats: { ...stats, failures: ["sensitive provider error"] },
     hits: [hit, { ...hit, rel: "src/.env" }, { ...hit, rel: "../outside" }], timeout: { verified: 1, passages: 2 } };
   // An isolated PATH guarantees this test cannot invoke an installed, billable provider.
@@ -120,6 +192,20 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
       Object.assign(reply, { coverage: 'unavailable', hits: [], lexicalFallback: [${JSON.stringify(fallback)}, {rel:'src/.env',line:2,snippet:'sensitive'}] });
       process.exitCode = 1;
     }
+    if (args.at(-2) === 'many') {
+      const range = reply.hits[0].ranges[0];
+      const snippet = '𐐀字"\\\\\\t'.repeat(2500);
+      reply.hits = Array.from({length: 70}, (_, i) => ({
+        ...reply.hits[0], rel: 'src/' + i + '.ts', ranges: [{...range, snippet: i === 1 ? range.snippet : snippet}]
+      }));
+    }
+    if (args.at(-2) === 'literal') {
+      reply.coverage = 'unavailable';
+      reply.hits = [];
+      reply.lexicalFallback = Array.from({length: 100}, (_, i) => ({
+        rel:'src/a.ts', line:i+1, snippet:'字'.repeat(1000)
+      }));
+    }
     reply.keywords = args;
     console.log(JSON.stringify(reply));`, { mode: 0o755 });
   const module = new URL("../src/tools/search.ts", import.meta.url).href;
@@ -131,17 +217,37 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
     const [tool] = searchTools({ find:true, tools:false }, cwd);
     const run = (query, path = 'src') => tool.run({ query, path, grep_keywords:['--hidden', 'two words'] }, {cwd, signal:AbortSignal.timeout(3000)});
     console.log(JSON.stringify([await run('--offline'), await run('unavailable'), await run('empty').catch(e => e.message),
-      await run('failure').catch(e => e.message), await run('linked scope', 'linked').catch(e => e.message)]));`],
+      await run('failure').catch(e => e.message), await run('linked scope', 'linked').catch(e => e.message),
+      await run('many'), await run('literal'),
+      await tool.run({query:'empty', offset:1}, {cwd, signal:AbortSignal.timeout(3000)}).catch(e => e.message)]));`],
     { cwd, env: { PATH: bin }, stdout: "pipe", stderr: "inherit" });
   const output = await new Response(child.stdout).text();
   expect(await child.exited).toBe(0);
-  const [partial, unavailable, empty, failure, linked] = JSON.parse(output);
+  const [partial, unavailable, empty, failure, linked, many, literal, continuation] = JSON.parse(output);
   expect(empty).toBe("Command failed (1)");
   expect(failure).toBe("Command failed (2)");
   expect(linked).toContain("Symlinks");
   expect(partial.details).toMatchObject({ query: "--offline", scopePath: "src", hits: [hit], stats, elapsedMs: 128, timeout: reply.timeout, coverage: "partial" });
   expect(partial.details.keywords).toEqual(["find", "--json", "--quiet", "--keyword=--hidden", "--keyword=two words", "--", "--offline", join(cwd, "src")]);
   expect(unavailable.details).toMatchObject({ hits: [], coverage: "unavailable", lexicalFallback: [fallback] });
-  expect(unavailable.text).toContain("Unranked");
+  expect(unavailable.details.hint).toContain("Unranked");
+  expect(continuation).toContain("does not paginate");
+  for (const result of [partial, unavailable, many, literal]) {
+    expect(result.text).toBeUndefined();
+    expect(result.details.next).toBeUndefined();
+    expect(Buffer.byteLength(toolJSON("omp_find", result))).toBeLessThanOrEqual(MAX_TOOL_BYTES);
+  }
+  expect(many.details).toMatchObject({ truncated: true, stats, timeout: reply.timeout, coverage: "partial" });
+  expect(many.details.hint).toMatch(/Partial.*omp_read.*narrow/);
+  expect(many.details.hits.length).toBeGreaterThan(2);
+  for (const [i, ranked] of many.details.hits.entries()) {
+    expect(ranked.rel).toBe(`src/${i}.ts`);
+    expect(ranked.ranges[0]).toMatchObject({ start: 1, end: 1, p: 0.9 });
+    if (i === 1) expect(ranked.ranges[0].snippet).toBe(hit.ranges[0].snippet);
+    else expect(ranked.ranges[0].snippet).toMatch(/^𐐀字.*…$/);
+  }
+  expect(literal.details).toMatchObject({ truncated: true, stats, coverage: "unavailable", hits: [] });
+  expect(literal.details.hint).toMatch(/Unranked.*omp_read/);
+  expect(literal.details.lexicalFallback[0]).toMatchObject({ rel, line: 1 });
   expect(output).not.toContain("sensitive");
 });

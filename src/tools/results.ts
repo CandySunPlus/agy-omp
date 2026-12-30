@@ -18,7 +18,12 @@ type SearchPage = {
   fileCount: number;
 };
 
-// The MCP envelope adds tool and text alongside these details, not inside them.
+// Merge next into the original arguments. A clipped single line can resume
+// at a column; result lists resume at a zero-based item offset.
+export type PageInfo = {
+  next?: { start: number; column?: number } | { offset: number };
+  hint?: string;
+};
 export type ToolDetails = {
   omp_find: {
     query: string;
@@ -31,12 +36,13 @@ export type ToolDetails = {
     timeout?: { verified: number; passages: number };
     stats: Record<string, number>;
     elapsedMs: number;
-  };
-  omp_read: { path: string; start: number; end: number; totalLines: number; truncated: boolean };
-  omp_grep: SearchPage & { caseSensitive: boolean; matches: Match[]; context: Match[]; matchCount: number };
-  omp_glob: SearchPage & { files: string[] };
-  omp_ast_grep: { pattern: string; matches: Match[]; truncated: boolean };
-  omp_lsp: { operation: string; path: string };
+    truncated?: boolean;
+  } & PageInfo;
+  omp_read: { path: string; start: number; end: number; totalLines: number; truncated: boolean } & PageInfo;
+  omp_grep: SearchPage & { caseSensitive: boolean; matches: Match[]; context: Match[]; matchCount: number } & PageInfo;
+  omp_glob: SearchPage & { files: string[] } & PageInfo;
+  omp_ast_grep: { pattern: string; matches: Match[]; truncated: boolean } & PageInfo;
+  omp_lsp: { operation: string; path: string; truncated?: boolean } & PageInfo;
 };
 
 export type ToolName = keyof ToolDetails;

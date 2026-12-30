@@ -1,11 +1,16 @@
 import { type AgyQuotaBucket, type AgyQuotaGroup, formatResetCountdown, selectActiveQuotaGroup } from "../acp/agy-usage.ts";
 import type { AcpTurnUsage, AcpUsageUpdate } from "../acp/types.ts";
 import { type Locale, type MessageKey, t } from "../i18n/index.ts";
+import { isToolName } from "../tools/results.ts";
 import type { TspNode, TspScrollBy } from "../tsp/types.ts";
 import { calendarStart, counters, type DailyUsage, daysAgo, localDay, modelName, reported } from "../usage-history.ts";
+import { toolCancelled, toolDenied, toolFailed } from "./activity.ts";
 import { buildActionButton, formatCompact, formatDuration, wrapButtonsGroup } from "./composer.ts";
+import { ompToolUsage } from "./omp-tools.ts";
 import type { ContextPanelData, FileTreeNode, UsagePanelData } from "./overlays.ts";
-import type { TranscriptItem } from "./transcript.ts";
+import { record } from "./tool-input.ts";
+import { outputValue } from "./tool-results.ts";
+import type { ToolBlock, TranscriptItem } from "./transcript.ts";
 
 export const usageScroll: Readonly<Record<string, TspScrollBy>> = {
   up: "line-up", down: "line-down", pageup: "page-up", pagedown: "page-down", home: "start", end: "end",
@@ -36,9 +41,96 @@ function describe(usage: AcpTurnUsage | undefined, locale: Locale): string {
   return parts.join(" · ") || t(locale, "usage.unreported");
 }
 
+interface ToolUsage {
+  name: string;
+  completed: number;
+  failed: number;
+  stopped: number;
+  bytes?: number;
+  elapsedMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+}
+
+// Only the ACP identifier is a native name. Titles, arguments and MCP server
+// names may contain private text; only the OMP presenter can identify OMP.
+function nativeName(name: string) {
+  if (/^(?:mcp(?:$|[._:/-])|(?:call_|execute_)mcp_tool$)/i.test(name)) return "mcp";
+  return /^[a-zA-Z][\w.-]{0,63}$/.test(name) && !isToolName(name) ? modelName(name) : "";
+}
+
+function resultBytes(tool: ToolBlock) {
+  let bytes: number | undefined;
+  for (const part of tool.content) {
+    if (part.type === "content" && part.content.type === "text" && typeof part.content.text === "string") {
+      bytes = (bytes ?? 0) + Buffer.byteLength(part.content.text);
+    }
+  }
+  // ACP often mirrors the same output in both fields. Never re-serialize a
+  // structured object: its original encoding and byte length are unknown.
+  if (bytes !== undefined) return bytes;
+  const raw = outputValue(tool.rawOutput, "mcp");
+  if (typeof raw === "string") return Buffer.byteLength(raw);
+  const out = record(tool.rawOutput);
+  if (typeof out?.stdout === "string") bytes = Buffer.byteLength(out.stdout);
+  if (typeof out?.stderr === "string") bytes = (bytes ?? 0) + Buffer.byteLength(out.stderr);
+  return bytes;
+}
+
+type ToolMeasurement = Pick<ToolBlock, "name" | "title" | "kind" | "content" | "media" | "rawInput" |
+  "rawOutput" | "status" | "approved" | "exitCode"> & Pick<ToolUsage, "bytes" | "elapsedMs" | "inputTokens" | "outputTokens"> & {
+  label: string;
+  outcome: "completed" | "stopped" | "failed";
+};
+
+// The panel refreshes while open. ACP mutates the block but replaces content
+// and raw snapshots, so reuse the measurement until a relevant field changes.
+const measurements = new WeakMap<ToolBlock, ToolMeasurement>();
+
+function measureTool(tool: ToolBlock): ToolMeasurement {
+  const { name, title, kind, content, media, rawInput, rawOutput, status, approved, exitCode } = tool;
+  const m = measurements.get(tool);
+  if (m && m.content === content && m.rawOutput === rawOutput && m.rawInput === rawInput &&
+    m.status === status && m.approved === approved && m.exitCode === exitCode &&
+    m.name === name && m.title === title && m.kind === kind && m.media === media) return m;
+  const omp = ompToolUsage(tool);
+  const stats = omp?.stats;
+  const result: ToolMeasurement = {
+    name, title, kind, content, media, rawInput, rawOutput, status, approved, exitCode,
+    label: omp?.method ?? nativeName(name),
+    outcome: toolDenied(tool) || toolCancelled(tool) ? "stopped" : toolFailed(tool) ? "failed" : "completed",
+    bytes: omp?.bytes ?? resultBytes(tool), elapsedMs: omp?.elapsedMs,
+    inputTokens: typeof stats?.inputTokens === "number" ? stats.inputTokens : undefined,
+    outputTokens: typeof stats?.outputTokens === "number" ? stats.outputTokens : undefined,
+  };
+  measurements.set(tool, result);
+  return result;
+}
+
+function toolUsage(calls: Map<string, ToolBlock>) {
+  const tools = new Map<string, ToolUsage>();
+  for (const tool of calls.values()) {
+    if (tool.status === "pending" || tool.status === "in_progress" || tool.pendingApproval) continue;
+    const m = measureTool(tool);
+    let row = tools.get(m.label);
+    if (!row) {
+      row = { name: m.label, completed: 0, failed: 0, stopped: 0 };
+      tools.set(m.label, row);
+    }
+    row[m.outcome]++;
+    const elapsed = tool.endedAt == null ? m.elapsedMs : tool.endedAt - tool.startedAt;
+    if (reported(elapsed)) row.elapsedMs = (row.elapsedMs ?? 0) + elapsed;
+    if (reported(m.bytes)) row.bytes = (row.bytes ?? 0) + m.bytes;
+    if (reported(m.inputTokens)) row.inputTokens = (row.inputTokens ?? 0) + m.inputTokens;
+    if (reported(m.outputTokens)) row.outputTokens = (row.outputTokens ?? 0) + m.outputTokens;
+  }
+  return [...tools.values()];
+}
+
 export interface SessionUsage {
   turnCount: number;
   totals: Totals;
+  tools?: ToolUsage[];
   turns: Array<{
     model: string;
     at: number;
@@ -50,12 +142,14 @@ export interface SessionUsage {
   }>;
 }
 
-// Replayed prompts count toward conversation length, never toward measured
-// usage. Only the terminal reply/standalone turn has a finalized snapshot.
+// Only finalized local turns supply ACP counters. Replayed tool results can
+// still supply their own measurements, independent of the turn summary.
 export function sessionUsage(items: readonly TranscriptItem[], enabled: boolean): SessionUsage {
+  let calls: Map<string, ToolBlock> | undefined;
   const session: SessionUsage = { turnCount: 0, totals: { turns: 0 }, turns: [] };
   for (const item of items) {
     if (item.kind === "prompt" && !item.isSteer) session.turnCount++;
+    if (enabled && item.kind === "tool") (calls ??= new Map()).set(item.data.toolCallId, item.data);
     if (!enabled || (item.kind !== "reply" && item.kind !== "turn") || !item.turn) continue;
     const { model, usage, done, failed, stopped, contextPct } = item.turn;
     add(session.totals, 1, usage);
@@ -64,6 +158,7 @@ export function sessionUsage(items: readonly TranscriptItem[], enabled: boolean)
       usage, tools: done + failed + stopped, contextPct,
     });
   }
+  if (calls) session.tools = toolUsage(calls);
   return session;
 }
 
@@ -169,6 +264,17 @@ function turnRow(turn: SessionUsage["turns"][number], index: number, locale: Loc
   };
 }
 
+function toolRow(tool: ToolUsage, locale: Locale) {
+  const { name, completed, failed, stopped, bytes, elapsedMs, inputTokens, outputTokens } = tool;
+  const parts = [t(locale, "usage.toolOutcomes", { completed, failed, stopped })];
+  if (bytes != null) parts.push(t(locale, "usage.toolBytes", { bytes: bytes.toLocaleString(locale) }));
+  if (elapsedMs != null) parts.push(t(locale, "usage.toolTime", { time: formatDuration(elapsedMs) }));
+  if (inputTokens != null || outputTokens != null) {
+    parts.push(t(locale, "usage.findTokens", { tokens: describe({ inputTokens, outputTokens }, locale) }));
+  }
+  return { k: name || t(locale, "common.unknown"), v: parts.join(" · ") };
+}
+
 function sessionNodes(data: UsagePanelData, locale: Locale): TspNode[] {
   const { session, sessionUsage: usage } = data;
   const facts = contextFacts(usage, session, locale);
@@ -178,6 +284,13 @@ function sessionNodes(data: UsagePanelData, locale: Locale): TspNode[] {
     id: `${base}.session`, k: "kv", p: { key: "session", role: "omp.usage.facts", layout: "grid", items: facts },
   }] : [];
   if (!session || data.tab !== "details") return nodes;
+  if (session.tools?.length) {
+    nodes.push(text(`${base}.toolsTitle`, t(locale, "usage.tools"), "omp.usage.section.title", "strong"), {
+      id: `${base}.tools`, k: "kv", p: {
+        key: "tools", role: "omp.usage.facts", layout: "grid", items: session.tools.map(tool => toolRow(tool, locale)),
+      },
+    });
+  }
   if (!session.turns.length) return [...nodes, text(`${base}.noTurns`, t(locale, "usage.noTurns"), "omp.usage.none")];
   nodes.push(text(`${base}.reported`, t(locale, "usage.reported"), "omp.usage.footnote"));
   for (let i = session.turns.length - 1; i >= 0; i--) {

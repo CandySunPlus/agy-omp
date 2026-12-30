@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { advancedTools } from "../src/tools/advanced.ts";
-import { runLocal } from "../src/tools/contract.ts";
+import { MAX_TOOL_BYTES, runLocal, toolJSON } from "../src/tools/contract.ts";
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "agy-advanced-")));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -73,14 +73,41 @@ describe.skipIf(!ast)("omp_ast_grep", () => {
     ] });
     const capped = await ast.run({ ...args, limit: 1 }, ctx);
     expect(capped.details.truncated).toBe(true);
-    expect(capped.text).toBe("calls.ts:2: report(1)");
+    expect(capped.text).toBeUndefined();
+    expect(capped.details.next).toEqual({ offset: 1 });
+    const rest = await ast.run({ ...args, ...capped.details.next }, ctx);
+    expect([...capped.details.matches, ...rest.details.matches]).toEqual(details.matches);
+    expect(rest.details.next).toBeUndefined();
     expect(readFileSync(join(cwd, "calls.ts"), "utf8")).toBe(code);
+  });
+
+  test("orders visible matches across files, clips a giant match once and resumes after it", async () => {
+    const huge = `capture("${'字\\"'.repeat(3000)}")`;
+    const expression = "capture({ token: currentSessionToken })";
+    writeFileSync(join(cwd, "z.ts"), `${expression};`);
+    writeFileSync(join(cwd, "a.ts"), `capture("ghp_123456789012345678901234");\n${huge};`);
+    const args = { pattern: "capture($ARG)", lang: "ts" };
+    const first = await ast.run(args, ctx);
+    const json = toolJSON(ast.name, first);
+    expect(Buffer.byteLength(json)).toBeLessThanOrEqual(MAX_TOOL_BYTES);
+    expect(JSON.parse(json)).not.toHaveProperty("text");
+    expect(first.details.hint).toContain("omp_read");
+    expect(first.details.next).toEqual({ offset: 1 });
+    const [match] = first.details.matches;
+    expect(match).toMatchObject({ path: "a.ts", line: 2 });
+    expect(match.text).toStartWith('capture("字');
+    expect(huge.startsWith(match.text)).toBe(true);
+    const last = await ast.run({ ...args, ...first.details.next }, ctx);
+    expect(last.details.matches).toEqual([{ path: "z.ts", line: 1, text: expression }]);
+    expect(last.details.next).toBeUndefined();
+    expect(last.details.truncated).toBe(false);
   });
 
   test("no matches is an empty search, and language cannot supply flags", async () => {
     const args = { pattern: "absent($A)", lang: "ts" };
     expect((await ast.run(args, ctx)).details.matches).toEqual([]);
     await expect(ast.run({ ...args, lang: "ts --update-all" }, ctx)).rejects.toThrow("language");
+    await expect(ast.run({ ...args, offset: -1 }, ctx)).rejects.toThrow("offset");
   });
 });
 
@@ -101,12 +128,41 @@ describe.skipIf(!lsp)("omp_lsp", () => {
     expect(outside.text).toBe("caller.js:3:10");
   });
 
+  test("resumes long workspace references at a whole location inside the wire budget", async () => {
+    const path = `${"module".repeat(20)}.ts`;
+    writeFileSync(join(cwd, path), `export const value = 1;\n${"value;\n".repeat(101)}`);
+    const args = { operation: "references", path, line: 1, column: 14 };
+    const first = await lsp.run(args, ctx);
+    expect(Buffer.byteLength(toolJSON(lsp.name, first))).toBeLessThanOrEqual(MAX_TOOL_BYTES);
+    const lines = first.text!.split("\n");
+    expect(first.details.next).toEqual({ offset: lines.length });
+    const last = await lsp.run({ ...args, ...first.details.next }, ctx);
+    expect(last.details.next).toBeUndefined();
+    expect([...lines, ...last.text!.split("\n")]).toEqual([
+      `${path}:1:14`, ...Array.from({ length: 101 }, (_, i) => `${path}:${i + 2}:1`),
+    ]);
+  });
+
+  test("reassembles escaped Unicode hover documentation without splitting characters", async () => {
+    const documentation = '𐐀"\\'.repeat(1800);
+    const args = { operation: "hover", path: "docs.ts", line: 2, column: 14 };
+    writeFileSync(join(cwd, args.path), `/** ${documentation} */\nexport const annotated = 1;`);
+    const first = await lsp.run(args, ctx);
+    expect(Buffer.byteLength(toolJSON(lsp.name, first))).toBeLessThanOrEqual(MAX_TOOL_BYTES);
+    expect(first.details.next).toEqual({ offset: first.text!.length });
+    expect(first.text).not.toMatch(/[\uD800-\uDBFF]$/);
+    const last = await lsp.run({ ...args, ...first.details.next }, ctx);
+    expect(last.details.next).toBeUndefined();
+    expect(first.text! + last.text!).toEndWith(documentation);
+  });
+
   test("rejects out-of-scope files, invalid operations and out-of-range positions", async () => {
     const args = { operation: "hover", path: "math.ts", line: 1, column: 1 };
     for (const path of ["ignored.ts", "link.ts", "internal.ts", "../outside.ts", "lib/../math.ts", "tsconfig.json"]) {
       await expect(lsp.run({ ...args, path }, ctx)).rejects.toThrow();
     }
     await expect(lsp.run({ ...args, operation: "rename" }, ctx)).rejects.toThrow("operation");
+    await expect(lsp.run({ ...args, offset: 0.1 }, ctx)).rejects.toThrow("offset");
     await expect(lsp.run({ ...args, column: 500 }, ctx)).rejects.toThrow("outside file");
   });
 });

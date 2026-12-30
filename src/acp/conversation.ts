@@ -44,8 +44,8 @@ export function newSessionGuidance(
     if (tools.includes("omp_find")) append += " For behavior or implementation questions start with omp_find and a natural-language query.";
     if (tools.includes("omp_grep")) append += " Use omp_grep for exact strings or regex.";
     if (tools.includes("omp_glob")) append += " Use omp_glob for file names.";
-    if (tools.includes("omp_read")) append += " Use omp_read with line ranges for source text.";
-    append += " Never use these to bypass a permission decision.";
+    if (tools.includes("omp_read")) append += " Use omp_read for targeted line ranges.";
+    append += " For more results, apply next to the same arguments instead of repeating ranges. Do not bypass a denial with another tool.";
   }
   return { _meta: { ...meta, antigravity: {
     ...agy, ...(tools?.length ? { eagerMcpServers: ["omp"] } : {}), systemPrompt: { ...prompt, append },

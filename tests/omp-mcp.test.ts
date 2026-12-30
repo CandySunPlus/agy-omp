@@ -8,7 +8,8 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OmpTools, registeredTools } from "../src/acp/omp-tools.ts";
-import { ompToolNode } from "../src/ui/omp-tools.ts";
+import { ompCopyText, ompToolNode } from "../src/ui/omp-tools.ts";
+import type { ToolBlock } from "../src/ui/transcript.ts";
 
 async function call(url: string, id: number, name: string, args: Record<string, unknown>) {
   const res = await fetch(url, {
@@ -16,6 +17,10 @@ async function call(url: string, id: number, name: string, args: Record<string, 
     body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
   });
   return JSON.parse(await res.text()).result;
+}
+
+function page(result: { content: { text: string }[] }) {
+  return JSON.parse(result.content[0].text);
 }
 
 function read(url: string, path = "sample.ts") {
@@ -78,7 +83,7 @@ test("only a successful session switch retires the previous capability, includin
     expect(candidates).toHaveLength(3);
     for (const url of candidates) await expect(read(url)).rejects.toThrow();
     app["ompServer"]!.beginTurn();
-    expect((await read(original)).structuredContent.text).toBe("const price = 321;");
+    expect(page(await read(original)).text).toBe("const price = 321;");
     app["ompServer"]!.cancelTurn();
 
     client.newSession = async () => ({ sessionId: "replacement" });
@@ -121,7 +126,7 @@ test("same-id MCP reload restores the old registration on failure without duplic
     expect(app["items"].filter(item => item.kind === "prompt")).toHaveLength(1);
     await expect(read(restored[0])).rejects.toThrow();
     app["ompServer"]!.beginTurn();
-    expect((await read(active)).structuredContent.text).toBe("const price = 321;");
+    expect(page(await read(active)).text).toBe("const price = 321;");
   });
 });
 
@@ -161,14 +166,47 @@ test("disabling one tool group cancels its in-flight requests, not the other gro
     expect(findSignal.aborted).toBeTrue();
     expect(readSignal.aborted).toBeFalse();
     expect((await active).isError).toBeTrue();
-    expect((await other).structuredContent.text).toBe("const price = 321;");
+    expect(page(await other).text).toBe("const price = 321;");
     expect((await runFind()).isError).toBeTrue();
-    expect((await read(url)).structuredContent.path).toBe("sample.ts");
+    expect(page(await read(url)).path).toBe("sample.ts");
 
     app["updateOmpPrefs"]({ ompFind: true, ompTools: false });
     expect((await read(url)).isError).toBeTrue();
-    expect((await runFind()).structuredContent.coverage).toBe("complete");
+    expect(page(await runFind()).coverage).toBe("complete");
     expect(find.mock.calls[1][1].workspace).toBe(await realpath(cwd));
+  });
+});
+
+test("large escaped source pages survive agy replay and copy without duplicated payloads or skipped lines", async () => {
+  await withWorkspace(async (app, cwd) => {
+    const source = Array.from({ length: 500 }, (_, i) => `const row${i} = "中文\\\\${i}";`).join("\n");
+    await writeFile(join(cwd, "sample.ts"), source);
+    const server = app["ompServer"]!;
+    const { url } = server.start();
+    server.beginTurn();
+    const pages: string[] = [];
+    let start = 1;
+    for (;;) {
+      const result = await call(url, start, "omp_read", { path: "sample.ts", start, end: 500 });
+      const snapshot = page(result);
+      expect(Buffer.byteLength(result.content[0].text)).toBeLessThan(10_000);
+      expect(JSON.stringify(result).split(`const row${start - 1} =`)).toHaveLength(2);
+      expect(snapshot.start).toBe(start);
+      const tool: ToolBlock = {
+        id: "read", toolCallId: String(start), name: "mcp_omp_omp_read", title: "Run mcp_omp_omp_read",
+        kind: "read", status: "completed", startedAt: 0, locations: [],
+        content: [{ type: "content", content: result.content[0] }],
+      };
+      const card = ompToolNode("read", tool, cwd, false, "en");
+      expect(card?.c?.[0]?.p?.start).toBe(start);
+      const text = ompCopyText(tool);
+      expect(card?.c?.[0]?.p?.text).toBe(text);
+      pages.push(text!);
+      if (!snapshot.next) break;
+      expect(snapshot.next.start).toBeGreaterThan(start);
+      start = snapshot.next.start;
+    }
+    expect(pages.join("\n")).toBe(source);
   });
 });
 
@@ -190,8 +228,8 @@ test("only the active workspace can answer its own tool calls; disabling revokes
     first.beginTurn();
     second.beginTurn();
     const [left, right] = await Promise.all([read(one.url), read(two.url)]);
-    expect(left.structuredContent).toMatchObject({ tool: "omp_read", text: "const a = 1;", start: 2, totalLines: 2 });
-    expect(right.structuredContent.text).toBe("const b = 2;");
+    expect(page(left)).toMatchObject({ tool: "omp_read", text: "const a = 1;", start: 2, totalLines: 2 });
+    expect(page(right).text).toBe("const b = 2;");
     expect((await read(one.url, join(b, "sample.ts"))).isError).toBeTrue();
     first.cancelTurn();
     expect((await read(one.url)).isError).toBeTrue();

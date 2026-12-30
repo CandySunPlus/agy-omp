@@ -215,7 +215,9 @@ Open `/settings omp`. Each feature is off by default. Start a new session to reg
 - **Semantic Find**: `omp_find` uses the separately installed OMP CLI and its own search configuration. Queries and code snippets may be sent to its provider. Result cards show scores, locations, snippets and coverage.
 - **Read-only workspace tools**: `omp_read` takes 1-based inclusive line ranges. `rg` enables `omp_grep` and `omp_glob`, and `ast-grep` enables `omp_ast_grep`. `omp_lsp` requires `rg` and a `tsserver` installation with the classic TypeScript language service. It supports TS/JS definitions, references and hover without project plugins or `tsconfig`. Tools are limited to the current workspace and omitted when dependencies are absent.
 
-agy chooses whether to call MCP. Editing, writing and commands still use agy's execution and approval flow. `Ctrl+O` expands tool results.
+agy chooses whether to call MCP. Editing, writing and commands still use agy's execution and approval flow. `Ctrl+O` expands tool results. Large results show where to continue: apply `next` to the original arguments to read the next range or page. For broad Find results, narrow the directory or read the indicated lines.
+
+In `/usage` → Details, compare tool calls and returned text sizes. Find's reported model tokens are separate from the main conversation. A tool's result size is not a token count.
 
 ## Slash Commands & Shortcuts (`agy-omp`)
 

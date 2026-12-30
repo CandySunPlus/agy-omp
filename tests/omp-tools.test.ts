@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ompCopyText, ompToolNode } from "../src/ui/omp-tools.ts";
+import { ompCopyText, ompToolNode, ompToolUsage } from "../src/ui/omp-tools.ts";
 import type { ToolBlock } from "../src/ui/transcript.ts";
 
 const cwd = resolve("/project");
@@ -23,7 +23,7 @@ const hit = {
   ranges: [5, 10, 15, 20].map(start => ({ start, end: start + 1, p: 0.853, snippet: `line ${start}\n  next` })),
 };
 
-test("collapsed Find previews retain every ranked hit and up to three scored passages for local expansion", () => {
+test("collapsed Find previews retain every ranked hit and passage for local expansion", () => {
   const details = {
     query: "retry budget", hits: [hit, ...[0.4, 0.39, 0.3, 0.2, 0.1].map((contentScore, i) => ({ ...hit, contentScore, rel: `src/${i}.ts` }))],
     keywords: ["retries"], elapsedMs: 2300, threshold: 0.1,
@@ -39,7 +39,7 @@ test("collapsed Find previews retain every ranked hit and up to three scored pas
   expect(row[0]).toMatchObject({ k: "progress", p: { value: 0.718, title: "score 0.72" } });
   expect(row[1].p?.spans).toContainEqual({ t: "a #1.ts", s: "strong", href: pathToFileURL(resolve(cwd, hit.rel)).href });
   expect(row[2].p?.spans).toContainEqual({ t: " · 38 lines judged, partial", s: "muted" });
-  for (const result of hits) expect(result.c!.filter(n => n.k === "code").map(n => n.p?.start)).toEqual([5, 10, 15]);
+  for (const result of hits) expect(result.c!.filter(n => n.k === "code").map(n => n.p?.start)).toEqual([5, 10, 15, 20]);
   expect(hits[0].c![1].p).toMatchObject({ path: hit.rel, text: "line 5\n  next", numbers: true, title: "0.85" });
   expect(folded.c!.at(-1)?.p?.text).toContain("$0.0200");
   expect(folded.c!.at(-1)?.p?.text).toContain("retries");
@@ -101,6 +101,101 @@ test("untrusted calls, pending decisions, errors and incompatible details are le
   for (const broken of [{ contentScore: "0.7" }, { ranges: [null] }, { rel: "../other.ts" }, { rel: ".env" }]) {
     expect(render("omp_find", { query: "read", hits: [{ ...hit, ...broken }] })).toBeUndefined();
   }
+});
+
+function compact(method: string, details: Record<string, unknown>) {
+  const text = JSON.stringify({ tool: method, ...details });
+  return tool(method, {}, { rawOutput: { result: { content: [{ type: "text", text }] } } });
+}
+
+test("live and saved content-only Grep pages copy ordered context without envelopes or credentials", () => {
+  const secret = "ghp_" + "Ab12".repeat(9);
+  const text = JSON.stringify({
+    tool: "omp_grep", pattern: "save", truncated: true, next: { offset: 8 }, hint: `Read ${secret}`,
+    matches: [{ path: "a.ts", line: 3, text: "save(文)" }, { path: "b.ts", line: 1, text: "password=Ab12Cd34Ef56Gh78; save()" }],
+    context: [{ path: "a.ts", line: 4, text: "end" }, { path: "a.ts", line: 2, text: secret }],
+    headers: { hidden: "private" },
+  });
+  const content = [{ type: "text", text }];
+  for (const overrides of [
+    { rawOutput: { result: { content } } },
+    { rawOutput: JSON.stringify({ content }) },
+    { rawOutput: undefined, name: "execute", kind: "execute", title: "MCP Tool omp_grep",
+      content: [{ type: "content", content: { type: "text", text: "Output:\n```json\n" + text + "\n```" } }] },
+    { rawOutput: undefined, name: "other", content: [
+      { type: "content", content: { type: "text", text: JSON.stringify({ result: { content } }) } },
+    ] },
+  ] satisfies Partial<ToolBlock>[]) {
+    const block = tool("omp_grep", {}, overrides);
+    const card = ompToolNode("t", block, cwd, false, "zh");
+    expect(card?.p?.target).toBe("save");
+    expect(JSON.stringify(card?.p?.meta)).toContain("下一页：offset=8");
+    expect(JSON.stringify(card?.p?.meta)).toContain("提示：Read [REDACTED:github-token]");
+    expect(JSON.stringify(card)).not.toContain("private");
+    expect(JSON.stringify(card)).not.toContain(secret);
+    expect(ompCopyText(block)).toBe("a.ts-2-[REDACTED:github-token]\na.ts:3:save(文)\na.ts-4-end\nb.ts:1:password=[REDACTED:credential]; save()");
+    expect(ompToolUsage(block)).toMatchObject({ method: "omp_grep", bytes: Buffer.byteLength(text) });
+  }
+});
+
+test("compact Find copies every scored range and separates unranked matches", () => {
+  const stats = { requests: 3, inputTokens: 12 };
+  const ranked = compact("omp_find", { query: "click", hits: [hit], stats, elapsedMs: 900 });
+  expect(ompToolUsage(ranked)).toMatchObject({ method: "omp_find", stats, elapsedMs: 900 });
+  const copied = ompCopyText(ranked);
+  expect(copied).toContain("src/a #1.ts · score 0.72");
+  expect(copied).toContain("src/a #1.ts:20-21 0.85 line 20\n  next");
+  const literal = compact("omp_find", { query: "click", hits: [], lexicalFallback: [
+    { rel: "a.ts", line: 3, snippet: "click()" },
+  ] });
+  expect(ompCopyText(literal)).toBe("Unranked literal matches:\na.ts:3 click()");
+  expect(ompToolNode("t", literal, cwd, false, "en")?.c?.[1].c?.[1].p?.text).toBe("click()");
+});
+
+test("compact Glob and multiline AST copy only the result, preserving repeated locations", () => {
+  expect(ompCopyText(compact("omp_glob", { pattern: "*", files: ["a.ts", "b.ts"], truncated: false }))).toBe("a.ts\nb.ts");
+  const ast = compact("omp_ast_grep", { pattern: "f($X)", truncated: true, hint: "Read the matching line.", matches: [
+    { path: "a.ts", line: 7, text: "f(x)" }, { path: "a.ts", line: 7, text: "f(\n  y)" },
+  ] });
+  expect(ompCopyText(ast)).toBe("a.ts:7: f(x)\na.ts:7: f(\n  y)");
+  expect(JSON.stringify(ompToolNode("t", ast, cwd, false, "en")?.p?.meta)).toContain("Hint: Read the matching line.");
+});
+
+test("Read and LSP keep the original text separate from their continuation arguments", () => {
+  for (const [block, next] of [
+    [compact("omp_read", { path: "a.ts", start: 2, end: 2, totalLines: 3, text: "  分段", truncated: true,
+      next: { start: 2, column: 5 } }), "start=2, column=5"],
+    [compact("omp_read", { path: "a.ts", start: 2, end: 2, totalLines: 3, text: "  分段", truncated: true,
+      next: { start: 3 } }), "start=3"],
+    [compact("omp_lsp", { path: "a.ts", operation: "references", text: "  分段", truncated: true,
+      next: { offset: 4 } }), "offset=4"],
+  ] as const) {
+    const card = ompToolNode("t", block, cwd, false, "en");
+    expect(card?.p?.tone).toBe("warning");
+    expect(JSON.stringify(card?.p?.meta)).toContain(`Next page: ${next}`);
+    expect(card?.c?.[0].p?.text).toBe("  分段");
+    expect(ompCopyText(block)).toBe("  分段");
+  }
+});
+
+test("untrusted compact rows, mixed methods and malformed paging data never supply clipboard or card fields", () => {
+  for (const block of [
+    compact("omp_glob", { pattern: "*", files: [".env"], truncated: false }),
+    compact("omp_grep", { pattern: "*", matches: [], context: [{ path: "a", line: "1", text: "private" }], truncated: false }),
+    compact("omp_find", { query: "q", hits: [], lexicalFallback: [{ rel: "../a", line: 1, snippet: "private" }], stats: { requests: 3 } }),
+    compact("omp_read", { path: "../a", start: 1, end: 1, totalLines: 1, truncated: false, text: "private" }),
+    compact("omp_lsp", { operation: "hover", path: "a", text: { value: "private" } }),
+  ]) {
+    expect(ompToolNode("t", block, cwd, false, "en")).toBeUndefined();
+    expect(ompCopyText(block)).toBe("");
+    expect(ompToolUsage(block)?.stats).toBeUndefined();
+  }
+  const block = compact("omp_find", { query: "q", hits: [], stats: { requests: 3 }, next: { offset: "private" }, hint: ["private"] });
+  expect(JSON.stringify(ompToolNode("t", block, cwd, false, "en"))).not.toContain("private");
+  expect(ompToolUsage({ ...block, status: "failed" })).toEqual({ method: "omp_find" });
+  expect(ompToolUsage({ ...block, status: "cancelled" })).toEqual({ method: "omp_find" });
+  expect(ompToolUsage({ ...block, name: "mcp_other_omp_find" })).toBeUndefined();
+  expect(ompCopyText(tool("omp_glob", {}, { rawOutput: block.rawOutput }))).toBeUndefined();
 });
 
 test("Glob switches from linked path rows to wrapped chips above six files", () => {
