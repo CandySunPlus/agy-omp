@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { runLocal, trustedCommands } from "../tools/contract.ts";
+import { LocalCommandError, runLocal, trustedCommands } from "../tools/contract.ts";
 
 export function ompBinary(workspace: string): string | undefined {
   return trustedCommands(workspace)("omp");
@@ -11,7 +11,7 @@ export function isOmpSelector(value: unknown): value is string {
 
 export async function runOmp(args: string[], opts: Parameters<typeof runLocal>[2] & { workspace: string; maxBytes?: number }): Promise<string> {
   const command = ompBinary(opts.workspace);
-  if (!command) throw new Error("OMP is not installed");
+  if (!command) throw new LocalCommandError("OMP is not installed");
   return runLocal(command, args, opts, opts.maxBytes);
 }
 

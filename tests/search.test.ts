@@ -18,7 +18,7 @@ function workspace() {
   return { cwd, signal: AbortSignal.timeout(5000) };
 }
 
-const tools = searchTools({ find: false, tools: true }, process.cwd());
+const tools = searchTools(() => ({ ompTools: true }), process.cwd());
 const grep = tools.find(t => t.name === "omp_grep")!;
 const glob = tools.find(t => t.name === "omp_glob")!;
 const local = test.skipIf(!Bun.which("rg"));
@@ -220,7 +220,7 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
     import { ompBinary } from ${JSON.stringify(new URL("../src/omp/runtime.ts", import.meta.url).href)};
     const cwd = process.cwd();
     if (ompBinary(cwd) !== ${JSON.stringify(join(bin, "omp"))}) throw new Error('Expected isolated CLI');
-    const [tool] = searchTools({ find:true, tools:false }, cwd);
+    const [tool] = searchTools(() => ({ ompFind: true }), cwd);
     const run = (query, path = 'src') => tool.run({ query, path, grep_keywords:['--hidden', 'two words'] }, {cwd, signal:AbortSignal.timeout(3000)});
     console.log(JSON.stringify([await run('--offline'), await run('unavailable'), await run('empty').catch(e => e.message),
       await run('failure').catch(e => e.message), await run('linked scope', 'linked').catch(e => e.message),
@@ -230,8 +230,10 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
   const output = await new Response(child.stdout).text();
   expect(await child.exited).toBe(0);
   const [partial, unavailable, empty, failure, linked, many, literal, filtered, continuation] = JSON.parse(output);
-  expect(empty).toBe("Command failed (1)");
-  expect(failure).toBe("Command failed (2)");
+  for (const error of [empty, failure]) {
+    expect(error).toContain("native text or filename search");
+    expect(error).not.toMatch(/omp_grep|omp_glob/);
+  }
   expect(linked).toContain("Symlinks");
   expect(partial.details).toMatchObject({ query: "--offline", scopePath: "src", hits: [hit], stats, elapsedMs: 128, timeout: reply.timeout, coverage: "partial" });
   expect(partial.details.keywords).toEqual(["find", "--json", "--quiet", "--keyword=--hidden", "--keyword=two words", "--", "--offline", join(cwd, "src")]);
@@ -244,13 +246,13 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
     expect(Buffer.byteLength(toolJSON("omp_find", result))).toBeLessThanOrEqual(MAX_TOOL_BYTES);
   }
   expect(filtered.details).toMatchObject({ hits: [], stats, coverage: "unavailable" });
-  expect(filtered.details.hint).toBe("Ranking unavailable.");
+  expect(filtered.details.hint).toMatch(/Ranking unavailable.*native text or filename search/);
   for (const result of [filtered, many]) {
     expect(result.details.lexicalFallback).toEqual([]);
     expect(result.details.hint).not.toMatch(/Unranked|lexicalFallback/);
   }
   expect(many.details).toMatchObject({ truncated: true, stats, timeout: reply.timeout, coverage: "partial" });
-  expect(many.details.hint).toMatch(/Partial.*omp_read.*narrow/);
+  expect(many.details.hint).toMatch(/Partial.*native text or filename search.*narrow/);
   expect(many.details.hits.length).toBeGreaterThan(2);
   for (const [i, ranked] of many.details.hits.entries()) {
     expect(ranked.rel).toBe(`src/${i}.ts`);
@@ -259,7 +261,7 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
     else expect(ranked.ranges[0].snippet).toMatch(/^𐐀字.*…$/);
   }
   expect(literal.details).toMatchObject({ truncated: true, stats, coverage: "unavailable", hits: [] });
-  expect(literal.details.hint).toMatch(/Unranked.*omp_read/);
+  expect(literal.details.hint).toMatch(/Unranked.*read matching ranges/);
   expect(literal.details.lexicalFallback[0]).toMatchObject({ rel, line: 1 });
   expect(output).not.toContain("sensitive");
 });

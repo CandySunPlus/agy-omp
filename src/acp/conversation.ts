@@ -18,6 +18,29 @@ interface SessionMeta extends Record<string, unknown> {
   antigravity?: { systemPrompt?: { append?: string } };
 }
 
+function workspaceGuidance(tools: readonly ToolName[]): string {
+  const routes = [
+    "Workspace lookup: use these read-only MCP tools (server omp) instead of native lookups or shell (cat, rg, find) when available.",
+  ];
+  if (tools.includes("omp_find")) {
+    const grep = tools.includes("omp_grep") ? "omp_grep" : "native text search";
+    const glob = tools.includes("omp_glob") ? "omp_glob" : "native file search";
+    routes.push(
+      "Locating behavior, architecture or cross-file flows: call omp_find FIRST, before listing files. Describe behavior; pass likely identifiers as grep_keywords. Skip for known locations or exact lookups.",
+      `Find unavailable, timeout, failure or no useful hits: switch to ${grep} for identifiers or ${glob} for filenames in scope. Use hits and lexicalFallback first; only fill gaps in partial results. Never repeat the same Find.`,
+    );
+  }
+  if (tools.includes("omp_grep")) routes.push("Exact text, symbol names or regex: omp_grep.");
+  if (tools.includes("omp_glob")) routes.push("File names and path patterns: omp_glob.");
+  if (tools.includes("omp_read")) routes.push("Known files: omp_read on targeted line ranges.");
+  if (tools.includes("omp_lsp")) routes.push("TS/JS definitions, references or hover at a known position: omp_lsp.");
+  if (tools.includes("omp_ast_grep")) routes.push("Structural code patterns: omp_ast_grep.");
+  routes.push(
+    "Merge next into the original arguments to continue. Never bypass a denial, cancellation or workspace restriction. Use native edits/writes and shell for Git, builds and tests.",
+  );
+  return "\n- " + routes.join("\n- ");
+}
+
 // agy persists the append. Send it only on session/new, never on replay or user turns.
 export function newSessionGuidance(
   capabilities: AcpInitializeResult["agentCapabilities"],
@@ -39,14 +62,7 @@ export function newSessionGuidance(
   let append = interactiveForms
     ? `${base}\n- For a consequential choice only the user can make, use the agy_ask MCP tool ask with {html: "<form>…</form>"}. Use labelled inputs, fieldset/legend, select, textarea or a booldeck of cards. Never ask for secrets. Respect cancellation.`
     : base;
-  if (tools?.length) {
-    append += `\n- Prefer these read-only workspace MCP tools to shell commands when available: ${tools.join(", ")}.`;
-    if (tools.includes("omp_find")) append += " For behavior or implementation questions start with omp_find and a natural-language query.";
-    if (tools.includes("omp_grep")) append += " Use omp_grep for exact strings or regex.";
-    if (tools.includes("omp_glob")) append += " Use omp_glob for file names.";
-    if (tools.includes("omp_read")) append += " Use omp_read for targeted line ranges.";
-    append += " For more results, apply next to the same arguments instead of repeating ranges. Do not bypass a denial with another tool.";
-  }
+  if (tools?.length) append += workspaceGuidance(tools);
   return { _meta: { ...meta, antigravity: {
     ...agy, ...(tools?.length ? { eagerMcpServers: ["omp"] } : {}), systemPrompt: { ...prompt, append },
   } } };

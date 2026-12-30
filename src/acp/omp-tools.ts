@@ -1,12 +1,11 @@
 import { advancedTools } from "../tools/advanced.ts";
-import { MAX_TOOL_BYTES, toolJSON, type Tool } from "../tools/contract.ts";
+import { MAX_TOOL_BYTES, toolJSON, type Tool, type ToolAccess } from "../tools/contract.ts";
 import type { ToolName } from "../tools/results.ts";
 import { readTool } from "../tools/read.ts";
 import { searchTools } from "../tools/search.ts";
 import { LocalMcp } from "./local-mcp.ts";
 import type { AcpMcpServer } from "./types.ts";
 
-type Access = { ompFind?: boolean; ompTools?: boolean };
 const registered = new WeakMap<AcpMcpServer, ToolName[]>();
 
 // Don't enable eager loading or provide trusted instructions for an unrelated project MCP named omp.
@@ -16,16 +15,14 @@ export function registeredTools(servers?: AcpMcpServer[]): ToolName[] | undefine
 }
 
 export class OmpTools extends LocalMcp {
-  static create(cwd: string, access: () => Access): OmpTools | undefined {
-    const { ompFind, ompTools } = access();
-    if (!ompFind && !ompTools) return;
-    const tools = searchTools({ find: !!ompFind, tools: !!ompTools }, cwd);
-    if (ompTools) tools.push(readTool, ...advancedTools(cwd));
+  static create(cwd: string, access: ToolAccess): OmpTools | undefined {
+    const tools = searchTools(access, cwd);
+    if (access().ompTools) tools.push(readTool, ...advancedTools(cwd));
     if (!tools.length) return;
     return new OmpTools(cwd, access, tools);
   }
 
-  private constructor(private readonly cwd: string, private readonly access: () => Access, private readonly handlers: Tool[]) {
+  private constructor(private readonly cwd: string, private readonly access: ToolAccess, private readonly handlers: Tool[]) {
     super("omp", handlers.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })));
   }
 

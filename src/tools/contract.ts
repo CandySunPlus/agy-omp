@@ -49,6 +49,7 @@ export function fitPage<N extends ToolName>(
   return best;
 }
 
+export type ToolAccess = () => { ompFind?: boolean; ompTools?: boolean };
 export type ToolContext = { cwd: string; signal: AbortSignal };
 export type Tool<N extends ToolName = ToolName> = {
   [K in N]: {
@@ -104,6 +105,9 @@ export async function workspacePath(cwd: string, path: unknown, kind: "directory
   return { root, target, rel: displayPath(rel) || ".", isFile };
 }
 
+// Distinguish unavailable/failed executables from access errors and cancellation.
+export class LocalCommandError extends Error {}
+
 // No shell. Drain diagnostics without returning private configuration or provider errors to a model.
 export async function runLocal(command: string, args: string[], ctx: ToolContext & { input?: string; allowExit1?: "always" | "nonempty" }, maxBytes = 4 * 1024 * 1024): Promise<string> {
   ctx.signal.throwIfAborted();
@@ -131,14 +135,14 @@ export async function runLocal(command: string, args: string[], ctx: ToolContext
   child.stdout!.on("data", (data: Buffer) => {
     if (failure) return;
     size += data.length;
-    if (size > maxBytes) stop(new Error("Output limit exceeded; narrow the search"));
+    if (size > maxBytes) stop(new LocalCommandError("Output limit exceeded; narrow the search"));
     else chunks.push(data);
   });
   child.on("close", code => {
     ctx.signal.removeEventListener("abort", abort);
     const accepted = code === 1 && (ctx.allowExit1 === "always" || (ctx.allowExit1 === "nonempty" && size > 0));
     if (failure) reject(failure);
-    else if (code !== 0 && !accepted) reject(new Error(`Command failed (${code})`));
+    else if (code !== 0 && !accepted) reject(new LocalCommandError(`Command failed (${code})`));
     else resolve((chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size)).toString("utf8"));
   });
   if (child.stdin) {

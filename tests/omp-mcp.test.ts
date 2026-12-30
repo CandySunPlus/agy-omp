@@ -177,6 +177,52 @@ test("disabling one tool group cancels its in-flight requests, not the other gro
   });
 });
 
+test.skipIf(!Bun.which("rg"))("Find routes only missing information to registered, still enabled search tools", async () => {
+  using binary = spyOn(runtime, "ompBinary").mockReturnValue(process.execPath);
+  const settings = { ompFind: true, ompTools: true };
+  const server = OmpTools.create(process.cwd(), () => settings)!;
+  const { url } = server.start();
+  const hit = { rel: "src/app.ts", contentScore: 0.9, linesSeen: 1, truncated: false, ranges: [] };
+  const stats = { requests: 1, inputTokens: 42 };
+  const reply = (coverage: string, hits: typeof hit[]) => JSON.stringify({ coverage, hits, stats });
+  using cli = spyOn(runtime, "runOmp")
+    .mockResolvedValueOnce(reply("unavailable", []))
+    .mockResolvedValueOnce(reply("partial", [hit]))
+    .mockResolvedValueOnce(reply("complete", [hit]))
+    .mockResolvedValueOnce(reply("complete", []))
+    .mockResolvedValueOnce("invalid JSON")
+    .mockRejectedValueOnce(Object.assign(new Error("private path"), { code: "EACCES" }))
+    .mockResolvedValueOnce(reply("unavailable", []));
+  const find = (path = "src") => call(url, 1, "omp_find", { query: "session reload", path });
+  try {
+    server.beginTurn();
+    const denied = await find("../outside");
+    expect(denied.isError).toBeTrue();
+    expect(denied.content[0].text).not.toMatch(/omp_grep|omp_glob|native search/);
+    expect(cli).not.toHaveBeenCalled();
+    const unavailable = page(await find());
+    expect(unavailable.hint).toMatch(/omp_grep.*omp_glob/);
+    const partial = page(await find());
+    expect(partial).toMatchObject({ coverage: "partial", stats, hits: [hit] });
+    expect(partial.hint).toMatch(/gaps.*omp_grep.*omp_glob/);
+    expect(page(await find()).hint).toBeUndefined();
+    expect(page(await find()).hint).toMatch(/omp_grep.*omp_glob/);
+    const invalid = await find();
+    expect(invalid.isError).toBeTrue();
+    expect(invalid.content[0].text).toMatch(/omp_grep.*omp_glob/);
+    const forbidden = await find();
+    expect(forbidden.isError).toBeTrue();
+    expect(forbidden.content[0].text).not.toMatch(/private path|omp_grep|omp_glob|native text/);
+    settings.ompTools = false;
+    const afterDisable = page(await find());
+    expect(afterDisable.hint).not.toMatch(/omp_grep|omp_glob/);
+    expect(afterDisable.hint).toContain("native text or filename search");
+    expect(cli).toHaveBeenCalledTimes(7);
+  } finally {
+    server.dispose();
+  }
+});
+
 test("large escaped source pages survive agy replay and copy without duplicated payloads or skipped lines", async () => {
   await withWorkspace(async (app, cwd) => {
     const source = Array.from({ length: 500 }, (_, i) => `const row${i} = "中文\\\\${i}";`).join("\n");

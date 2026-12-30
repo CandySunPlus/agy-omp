@@ -1,7 +1,7 @@
 import { basename, dirname, isAbsolute, posix } from "node:path";
 import { detectSecretsInText, redactSecretsInText } from "../editor/secrets.ts";
 import { ompBinary, runOmp } from "../omp/runtime.ts";
-import { allowedPath, displayPath, MAX_TOOL_BYTES, toolJSON, trustedCommands, type Tool, type ToolContext, utf16Boundary, workspacePath } from "./contract.ts";
+import { allowedPath, displayPath, LocalCommandError, MAX_TOOL_BYTES, toolJSON, trustedCommands, type Tool, type ToolAccess, type ToolContext, utf16Boundary, workspacePath } from "./contract.ts";
 import type { FindHit, Match, ToolDetails, ToolName } from "./results.ts";
 
 const pathSchema = { type: "string", description: "Workspace-relative file or directory (default: workspace root)" };
@@ -56,22 +56,24 @@ type FindOutput = Pick<ToolDetails["omp_find"], "hits" | "keywords" | "threshold
 // Try the full ranked results first. If they overflow, repack the same CLI
 // response with short excerpts, never re-running the billable search.
 function packFind(query: string, scopePath: string, result: FindOutput, stats: Record<string, number>,
-  compact = query.length > MAX_TOOL_BYTES): ToolDetails["omp_find"] {
+  fallback: string, compact = query.length > MAX_TOOL_BYTES): ToolDetails["omp_find"] {
   const { threshold, coverage, timeout, elapsedMs } = result;
   const warning = coverage === "unavailable" ? "Ranking unavailable. " : coverage === "partial" ? "Partial coverage. " : "";
-  const shortened = compact ? "Results shortened; some matches or excerpts may be omitted. Use omp_read on matching ranges or narrow the search path." : "";
-  const details: ToolDetails["omp_find"] = {
-    query: compact ? clip(query, 1024) : query, scopePath, hits: [], lexicalFallback: [], keywords: [],
-    threshold, coverage, timeout, stats, elapsedMs, truncated: compact || undefined,
-    hint: (warning + shortened).trim() || undefined,
-  };
-  const { hits, lexicalFallback, keywords } = details;
   // Both sets of paths are relative to the CLI's cwd, not its search root.
   const visible = (rel: string) => allowedPath(rel) &&
     (scopePath === "." || rel === scopePath || rel.startsWith(`${scopePath}/`));
+  const followup = warning || !result.hits.some(hit => visible(displayPath(hit.rel)))
+    ? `For gaps after checking available matches, ${fallback} ` : "";
+  const shortened = compact ? "Results shortened; read matching ranges or narrow the scope." : "";
+  const details: ToolDetails["omp_find"] = {
+    query: compact ? clip(query, 1024) : query, scopePath, hits: [], lexicalFallback: [], keywords: [],
+    threshold, coverage, timeout, stats, elapsedMs, truncated: compact || undefined,
+    hint: (warning + followup + shortened).trim() || undefined,
+  };
+  const { hits, lexicalFallback, keywords } = details;
   let remaining = room("omp_find", details);
   if (remaining < 0) {
-    if (!compact) return packFind(query, scopePath, result, stats, true);
+    if (!compact) return packFind(query, scopePath, result, stats, fallback, true);
     throw new Error("Find metadata too large; narrow the search");
   }
   function append<T>(rows: T[], row: T) {
@@ -112,7 +114,7 @@ function packFind(query: string, scopePath: string, result: FindOutput, stats: R
       // Charge the label only with the first visible row, including the
       // hint field itself when coverage was complete.
       if (!lexicalFallback.length) {
-        const hint = (warning + "Unranked literal matches: lexicalFallback. " + shortened).trim();
+        const hint = (warning + "Unranked literal matches: lexicalFallback. " + followup + shortened).trim();
         const cost = details.hint ? entryBytes(hint, 0) - entryBytes(details.hint, 0) : entryBytes({ hint }, 1) - 2;
         remaining -= cost;
         if (!passage(lexicalFallback, { rel, line, snippet })) {
@@ -137,42 +139,54 @@ function packFind(query: string, scopePath: string, result: FindOutput, stats: R
     row.snippet = full;
     remaining -= extra;
   }
-  return complete || compact ? details : packFind(query, scopePath, result, stats, true);
+  return complete || compact ? details : packFind(query, scopePath, result, stats, fallback, true);
 }
 
-const find: Tool<"omp_find"> = {
-  name: "omp_find",
-  description: "Find code by describing its behavior in plain language. Uses OMP's configured model and may incur provider charges. For literal or regex searches prefer omp_grep.",
-  inputSchema: {
-    type: "object", additionalProperties: false, required: ["query"], properties: {
-      query: { type: "string", description: "Behavior or implementation to locate" }, path: pathSchema,
-      grep_keywords: { type: "array", items: { type: "string" }, description: "Optional lexical keywords, e.g. identifiers" },
+function findTool(localSearch: () => boolean): Tool<"omp_find"> {
+  const fallback = () => localSearch()
+    ? "use omp_grep for identifiers or omp_glob for filenames in the same scope; do not repeat Find."
+    : "use native text or filename search in the same scope; do not repeat Find.";
+  return {
+    name: "omp_find",
+    description: "First lookup for behavior, architecture or implementation at unknown locations. Describe the behavior, not an exact string or filename. Uses OMP's configured model and may incur provider charges. Use partial hits before switching to literal search.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["query"], properties: {
+        query: { type: "string", description: "Behavior or implementation to locate" }, path: pathSchema,
+        grep_keywords: { type: "array", items: { type: "string" }, description: "Likely literal identifiers for lexical search; omit if unknown." },
+      },
     },
-  },
-  async run(args, ctx) {
-    if (args.offset !== undefined) throw new Error("Find does not paginate; use omp_read on matching ranges or narrow the path");
-    const query = argument(args.query, "query").trim();
-    if (!query) throw new Error("A search query is required");
-    const keywords = args.grep_keywords === undefined ? [] : args.grep_keywords;
-    if (!Array.isArray(keywords)) throw new Error("Expected an array of keywords");
-    const flags = keywords.map(word => `--keyword=${argument(word, "keyword")}`);
-    const { root: cwd, target, rel: scopePath } = await scope(ctx, args.path, "either");
-    const raw = await runOmp(["find", "--json", "--quiet", ...flags, "--", query, target],
-      { cwd, workspace: cwd, signal: ctx.signal, allowExit1: "nonempty" });
-    let result: FindOutput;
-    try {
-      result = JSON.parse(raw);
-    } catch {
-      throw new Error("OMP find did not return JSON");
-    }
-    if (!Array.isArray(result?.hits) || !result.stats || !["complete", "partial", "unavailable"].includes(result.coverage)) {
-      throw new Error("Unsupported OMP find result");
-    }
-    // Keep the actual counters, not provider diagnostics or internal rankings.
-    const stats = Object.fromEntries(Object.entries(result.stats).filter((entry): entry is [string, number] => typeof entry[1] === "number"));
-    return { details: packFind(query, scopePath, result, stats) };
-  },
-};
+    async run(args, ctx) {
+      if (args.offset !== undefined) throw new Error("Find does not paginate; read matching ranges or narrow the path");
+      const query = argument(args.query, "query").trim();
+      if (!query) throw new Error("A search query is required");
+      const keywords = args.grep_keywords === undefined ? [] : args.grep_keywords;
+      if (!Array.isArray(keywords)) throw new Error("Expected an array of keywords");
+      const flags = keywords.map(word => `--keyword=${argument(word, "keyword")}`);
+      // Validate before invoking the provider. A denied scope is not a search failure.
+      const { root: cwd, target, rel: scopePath } = await scope(ctx, args.path, "either");
+      let result: FindOutput;
+      try {
+        const raw = await runOmp(["find", "--json", "--quiet", ...flags, "--", query, target],
+          { cwd, workspace: cwd, signal: ctx.signal, allowExit1: "nonempty" });
+        result = JSON.parse(raw);
+      } catch (error) {
+        if (ctx.signal.reason?.name === "TimeoutError") throw new Error(`Find timed out; ${fallback()}`);
+        ctx.signal.throwIfAborted();
+        if (error instanceof SyntaxError) throw new Error(`Invalid Find response; ${fallback()}`);
+        if (error instanceof LocalCommandError || (error instanceof Error && "code" in error && error.code === "ENOENT")) {
+          throw new Error(`Find unavailable; ${fallback()}`);
+        }
+        throw error;
+      }
+      if (!Array.isArray(result?.hits) || !result.stats || !["complete", "partial", "unavailable"].includes(result.coverage)) {
+        throw new Error(`Unsupported Find result; ${fallback()}`);
+      }
+      // Keep actual counters, not provider diagnostics or internal rankings.
+      const stats = Object.fromEntries(Object.entries(result.stats).filter((entry): entry is [string, number] => typeof entry[1] === "number"));
+      return { details: packFind(query, scopePath, result, stats, fallback()) };
+    },
+  };
+}
 
 // Stream records so a broad query can stop at its page limit without buffering the whole repository.
 async function* records(rg: string, ctx: ToolContext & { flags: string[] }, delimiter: string) {
@@ -360,10 +374,11 @@ function grep(rg: string): Tool<"omp_grep"> {
   };
 }
 
-export function searchTools(options: { find: boolean; tools: boolean }, cwd: string): Tool[] {
+export function searchTools(access: ToolAccess, cwd: string): Tool[] {
   const tools: Tool[] = [];
-  if (options.find && ompBinary(cwd)) tools.push(find);
-  const rg = options.tools && trustedCommands(cwd)("rg");
+  const { ompFind, ompTools } = access();
+  const rg = ompTools && trustedCommands(cwd)("rg");
+  if (ompFind && ompBinary(cwd)) tools.push(findTool(() => !!rg && !!access().ompTools));
   if (rg) tools.push(grep(rg), glob(rg));
   return tools;
 }

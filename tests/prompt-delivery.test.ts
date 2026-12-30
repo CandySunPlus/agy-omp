@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpClient } from "../src/acp/client.ts";
+import { newSessionGuidance } from "../src/acp/conversation.ts";
 import type { AcpContentBlock, AcpPromptResult, AcpSessionUpdate } from "../src/acp/types.ts";
 import { AgyOmpApp } from "../src/app.ts";
 import * as clipboard from "../src/editor/clipboard.ts";
@@ -220,6 +221,21 @@ test("only new, capable ACP sessions receive guidance; user turns and replay sta
       "_meta.antigravity.systemPrompt.append",
       expect.stringContaining("progress message"),
     );
+    const caps = { _meta: { antigravity: { systemPrompt: { append: true } } } };
+    const routes = (tools: Parameters<typeof newSessionGuidance>[3]) =>
+      newSessionGuidance(caps, undefined, false, tools)._meta?.antigravity?.systemPrompt?.append;
+    const findOnly = routes(["omp_find"]);
+    expect(findOnly).toContain("native text search");
+    expect(findOnly).not.toMatch(/omp_grep|omp_glob|omp_read|omp_lsp/);
+    const localOnly = routes(["omp_grep", "omp_glob", "omp_read"]);
+    expect(localOnly).not.toMatch(/omp_find|omp_lsp|omp_ast_grep/);
+    expect(localOnly).toContain("omp_read");
+    const both = routes(["omp_find", "omp_read", "omp_glob", "omp_grep", "omp_lsp", "omp_ast_grep"]);
+    expect(both).toMatch(/omp_find.*before listing/);
+    expect(both).toMatch(/timeout.*omp_grep.*omp_glob/);
+    expect(both).toMatch(/definitions.*omp_lsp/);
+    expect(both).toMatch(/Structural.*omp_ast_grep/);
+    expect(both).toMatch(/Never bypass a denial/);
     const prompt: AcpContentBlock[] = [{ type: "text", text: "/review changes" }];
     await client.prompt("s", prompt);
     expect(calls[2]).toEqual({ sessionId: "s", prompt: [{ type: "text", text: "/review changes" }] });
