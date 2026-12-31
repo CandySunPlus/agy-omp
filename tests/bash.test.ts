@@ -14,6 +14,29 @@ function context() {
   return { ctx, controller, updates };
 }
 
+// Drive the pipe and process exit independently, without changing global signal
+// handlers or relying on the test user lacking permission to kill a real child.
+function deniedGroup(code = "EPERM", cancel?: () => void) {
+  const exit = Promise.withResolvers<number>();
+  let pipe!: Bun.ReadableStreamController<Uint8Array<ArrayBuffer>>;
+  const child = {
+    pid: 2147483647,
+    stdout: new ReadableStream<Uint8Array<ArrayBuffer>>({ start(controller) { pipe = controller; }, cancel }),
+    exited: exit.promise,
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    kill() {
+      child.signalCode = "SIGKILL";
+      exit.resolve(137);
+    },
+  };
+  const host = {
+    spawn: () => child,
+    killGroup() { throw Object.assign(new Error("private group details"), { code }); },
+  };
+  return { host, child, pipe, succeed() { child.exitCode = 0; exit.resolve(0); } };
+}
+
 function expectStopped(pid: number) {
   expect(pid).toBeGreaterThan(1);
   // An orphan may still be waiting for init to reap it. It must not be live.
@@ -84,7 +107,56 @@ describe.skipIf(process.platform === "win32")("omp_bash", () => {
     });
     expect(result.status).toBe("cancelled");
     expect(result.elapsedMs).toBeLessThan(2000);
-    expectStopped(Number(result.output));
+    expect(result.output).toEndWith("\nCommand cancelled.");
+    expectStopped(Number(result.output.split("\n")[0]));
+  });
+
+  test("timeout survives group kill failure, child fallback and clipping", async () => {
+    const { host, pipe } = deniedGroup();
+    pipe.enqueue(new TextEncoder().encode('"'.repeat(9000) + "waiting"));
+    pipe.close();
+    const result = await runBash("wait", { ...context().ctx, timeout: 0.001 }, host);
+    expect(result).toMatchObject({ status: "failed", truncated: true });
+    expect(result.output).toEndWith("waiting\nCommand timed out after 0.001s.\nCould not stop the command group.");
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(8800);
+  });
+
+  test("cancellation survives failed group and child signals and a broken output pipe", async () => {
+    const { ctx, controller } = context();
+    const { host, child, pipe, succeed } = deniedGroup();
+    child.kill = () => { throw Object.assign(new Error("private child details"), { code: "EPERM" }); };
+    const done = runBash("wait", ctx, host);
+    controller.abort();
+    pipe.error(new Error("private pipe details"));
+    succeed();
+    expect(await done).toMatchObject({
+      status: "cancelled",
+      output: "Command cancelled.\nCould not stop the command group.\nCould not stop the child process.\nCould not collect command output.",
+    });
+  });
+
+  test("group cleanup failure cannot turn a zero exit into success", async () => {
+    const { host, pipe, succeed } = deniedGroup();
+    pipe.close();
+    succeed();
+    const result = await runBash("true", context().ctx, host);
+    expect(result).toMatchObject({ status: "failed", output: "Could not stop the command group." });
+    expect(result.exitCode).toBeUndefined();
+  });
+
+  test("a broken pipe is not reported as a signal failure for an already gone group", async () => {
+    const { host, pipe, succeed } = deniedGroup("ESRCH");
+    const done = runBash("true", context().ctx, host);
+    succeed();
+    pipe.error(new Error("private pipe details"));
+    expect(await done).toMatchObject({ status: "failed", output: "Could not collect command output." });
+  });
+
+  test("a failed drain on an inherited pipe cannot report a zero exit as success", async () => {
+    const { host, succeed } = deniedGroup("ESRCH", () => { throw new Error("private drain details"); });
+    succeed();
+    const result = await runBash("true", context().ctx, host);
+    expect(result).toMatchObject({ status: "failed", truncated: true, output: "Could not collect command output." });
   });
 
   test("timeout is in seconds, stops a TERM-ignoring process and preserves diagnostics", async () => {

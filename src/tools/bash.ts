@@ -79,19 +79,32 @@ class Capture {
   }
 }
 
-export async function runBash(command: string, { cwd, signal, timeout, onUpdate }: BashContext): Promise<BashSnapshot> {
+type BashChild = Pick<Bun.Subprocess<"ignore", "pipe", "ignore">, "pid" | "stdout" | "exited" | "exitCode" | "signalCode" | "kill">;
+
+const posix = {
+  spawn(command: string, cwd: string): BashChild {
+    // Merge in the shell, not by racing two readers. The command remains
+    // literal shell source (no quoting, eval, or additional argument parsing).
+    return Bun.spawn(["/bin/bash", "--noprofile", "--norc", "-c", `exec 2>&1\n${command}`], {
+      cwd, env: environment(), detached: true, stdin: "ignore", stdout: "pipe", stderr: "ignore",
+    });
+  },
+  killGroup(pid: number) { process.kill(-pid, "SIGKILL"); },
+};
+
+function alreadyGone(error: unknown) {
+  return (error as NodeJS.ErrnoException | null)?.code === "ESRCH";
+}
+
+export async function runBash(command: string, { cwd, signal, timeout, onUpdate }: BashContext, host = posix): Promise<BashSnapshot> {
   const start = performance.now();
   const elapsed = () => Math.round(performance.now() - start);
   if (signal.aborted) return { tool: "omp_bash", status: "cancelled", output: "", elapsedMs: 0 };
   if (process.platform === "win32") return { tool: "omp_bash", status: "failed", output: "omp_bash requires POSIX.", elapsedMs: 0 };
 
-  let child: Bun.Subprocess<"ignore", "pipe", "ignore">;
+  let child: BashChild;
   try {
-    // Merge in the shell, not by racing two readers. The command remains
-    // literal shell source (no quoting, eval, or additional argument parsing).
-    child = Bun.spawn(["/bin/bash", "--noprofile", "--norc", "-c", `exec 2>&1\n${command}`], {
-      cwd, env: environment(), detached: true, stdin: "ignore", stdout: "pipe", stderr: "ignore",
-    });
+    child = host.spawn(command, cwd);
   } catch {
     // Spawn errors can include the full command and environment.
     return { tool: "omp_bash", status: "failed", output: "Could not start /bin/bash in the working directory.", elapsedMs: elapsed() };
@@ -100,29 +113,38 @@ export async function runBash(command: string, { cwd, signal, timeout, onUpdate 
   const { pid } = child;
   const reader = child.stdout.getReader();
   const capture = new Capture();
-  let stopped: "cancelled" | "timeout" | "error" | undefined;
+  // Cleanup may fail both at the deadline and after exit. Keep each failure
+  // once, independently of what caused the command to stop.
+  let stopped: "cancelled" | "timeout" | undefined;
+  let groupFailed = false, childFailed = false, outputFailed = false;
   let update: NodeJS.Timeout | undefined;
   let drain: NodeJS.Timeout | undefined;
+  let cancelling: Promise<void> | undefined;
   let eof = false;
   let nextUpdate = 0;
 
   function killGroup() {
     try {
-      process.kill(-pid, "SIGKILL");
+      host.killGroup(pid);
     } catch (error) {
       // Normal completion generally leaves no members in the group.
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") stopped = "error";
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      if (!alreadyGone(error)) groupFailed = true;
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      try {
+        child.kill("SIGKILL");
+      } catch (error) {
+        if (!alreadyGone(error)) childFailed = true;
+      }
     }
   }
   function stop(reason: NonNullable<typeof stopped>) {
-    if (stopped) return;
+    if (stopped || outputFailed) return;
     stopped = reason;
     killGroup();
   }
   function publish() {
     update = undefined;
-    if (stopped) return;
+    if (stopped || outputFailed) return;
     nextUpdate = performance.now() + UPDATE_MS;
     onUpdate({ tool: "omp_bash", status: "running", pid, elapsedMs: elapsed(), ...capture.snapshot(false, "") });
   }
@@ -154,7 +176,10 @@ export async function runBash(command: string, { cwd, signal, timeout, onUpdate 
   const deadline = setTimeout(() => stop("timeout"), timeout * 1000);
   try {
     onUpdate({ tool: "omp_bash", status: "running", pid, elapsedMs: elapsed(), output: "" });
-    const reading = collect().catch(() => stop("error"));
+    const reading = collect().catch(() => {
+      outputFailed = true;
+      if (!stopped) killGroup();
+    });
     const code = await child.exited;
     // A shell can exit with background children still holding its output
     // pipe. Stop the group *before* waiting for EOF, even on success.
@@ -164,16 +189,21 @@ export async function runBash(command: string, { cwd, signal, timeout, onUpdate 
     // A process that created its own session could retain a duplicate fd.
     if (!eof) drain = setTimeout(() => {
       capture.truncated = true;
-      void reader.cancel();
+      cancelling = reader.cancel().catch(() => { outputFailed = true; });
     }, 250);
     await reading;
-    const status = stopped === "cancelled" ? "cancelled" : stopped || code !== 0 ? "failed" : "completed";
-    const note = stopped === "timeout" ? `Command timed out after ${timeout}s.`
-      : stopped === "error" ? "Could not collect output or stop the command group."
-      : !stopped && child.signalCode ? `Command terminated by ${child.signalCode}.` : "";
+    if (cancelling) await cancelling;
+    const failed = groupFailed || childFailed || outputFailed;
+    const status = stopped === "cancelled" ? "cancelled" : stopped || failed || code !== 0 ? "failed" : "completed";
+    let note = stopped === "timeout" ? `Command timed out after ${timeout}s.`
+      : stopped === "cancelled" ? "Command cancelled."
+      : !outputFailed && child.signalCode ? `Command terminated by ${child.signalCode}.` : "";
+    if (groupFailed) note += "\nCould not stop the command group.";
+    if (childFailed) note += "\nCould not stop the child process.";
+    if (outputFailed) note += "\nCould not collect command output.";
     return {
-      tool: "omp_bash", status, pid, elapsedMs: elapsed(), ...capture.snapshot(true, note),
-      ...(!stopped && child.exitCode !== null ? { exitCode: child.exitCode } : {}),
+      tool: "omp_bash", status, pid, elapsedMs: elapsed(), ...capture.snapshot(true, note.trimStart()),
+      ...(!stopped && !failed && child.exitCode !== null ? { exitCode: child.exitCode } : {}),
     };
   } finally {
     clearTimeout(deadline);

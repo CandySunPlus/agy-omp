@@ -23,6 +23,18 @@ const grep = tools.find(t => t.name === "omp_grep")!;
 const glob = tools.find(t => t.name === "omp_glob")!;
 const local = test.skipIf(!Bun.which("rg"));
 
+local("grep returns ten lines on either side and tells callers how to correct excessive context", async () => {
+  const ctx = workspace();
+  const path = "src/example.ts";
+  writeFileSync(join(ctx.cwd, path), Array.from({ length: 23 }, (_, i) => i === 11 ? "needle" : `line ${i + 1}`).join("\n"));
+  const args = { path, pattern: "needle" };
+  const result = await grep.run({ ...args, context: 10 }, ctx);
+  expect(result.details.context.map(row => row.line)).toEqual([
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+  ]);
+  await expect(grep.run({ ...args, context: 12 }, ctx)).rejects.toThrow(/context.*0.*10/i);
+});
+
 local("grep preserves UTF-8, line numbers and overlapping context; pagination counts only matching lines", async () => {
   const ctx = workspace();
   const path = "src/-文件 : a.ts";

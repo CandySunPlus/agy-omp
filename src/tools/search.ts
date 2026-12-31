@@ -290,21 +290,24 @@ function glob(rg: string): Tool<"omp_glob"> {
 }
 
 function grep(rg: string): Tool<"omp_grep"> {
+  const maxContext = 10;
   return {
     name: "omp_grep",
-    description: "Search workspace text with a ripgrep regular expression. Returns line numbers and optional context.",
+    description: `Search workspace text with a ripgrep regular expression. Returns line numbers. context: 0–${maxContext} lines per side; use omp_read for more.`,
     inputSchema: {
       type: "object", additionalProperties: false, required: ["pattern"], properties: {
         ...pageSchema, pattern: { type: "string", description: "ripgrep regular expression" }, path: pathSchema, glob: globSchema,
         caseSensitive: { type: "boolean", description: "Match case (default true)" },
-        context: { type: "integer", minimum: 0, maximum: 10, description: "Lines before and after each match" },
+        context: { type: "integer", minimum: 0, maximum: maxContext, description: `Lines before and after each match (0–${maxContext})` },
       },
     },
     async run(args, ctx) {
       const { pattern, limit, offset, hidden } = searchOptions(args);
       const { context = 0, caseSensitive = true } = args;
-      if (typeof context !== "number" || !Number.isInteger(context) || context < 0 || context > 10 ||
-          typeof caseSensitive !== "boolean") throw new Error("Invalid search options");
+      if (typeof context !== "number" || !Number.isInteger(context) || context < 0 || context > maxContext) {
+        throw new Error(`context must be an integer from 0 to ${maxContext}. Use omp_read for a wider range.`);
+      }
+      if (typeof caseSensitive !== "boolean") throw new Error("Invalid search options");
       const local = await localScope(ctx, args.path, "either", args.glob, hidden);
       local.flags.push("--json", `--context=${context}`, `--regexp=${pattern}`);
       if (!caseSensitive) local.flags.push("--ignore-case");
