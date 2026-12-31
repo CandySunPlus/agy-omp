@@ -89,20 +89,22 @@
     <p class="mode-note" data-zh="代理可加载受信任的项目 MCP 配置，并在本地执行 /usage 和 /mcp，不消耗模型令牌。选择 YOLO 时，代理会自动批准权限请求。">The proxy loads trusted project MCP settings and runs /usage and /mcp locally without spending model tokens. In YOLO mode the proxy approves permission requests automatically.</p>
     <div class="links">
       <a href="#demos" data-zh="工具演示 ↓">Watch demos ↓</a>
-      <a href="#capabilities" data-zh="开发版指南 ↓">Dev guide ↓</a>
+      <a href="#capabilities" data-zh="OMP 工具指南 ↓">OMP guide ↓</a>
+      <a href="#architecture" data-zh="原理架构 ↓">Architecture ↓</a>
       <a href="#install" data-zh="安装稳定版 ↓">Install stable ↓</a>
     </div>
   </section>
   <section id="demos">
     <div class="section-title">
       <h2 data-zh="工具演示">Tools in action.</h2>
-      <a href="#unreleased" data-zh="开发版预览 · 未发布">Dev preview · Unreleased</a>
+      <a href="#v1.6.0" data-zh="v1.6.0 更新日志 ↓">What’s new in v1.6.0 ↓</a>
     </div>
     <div class="bar">
       <button aria-pressed="true" data-demo="edit" data-zh="编辑">Edit</button>
       <button aria-pressed="false" data-demo="write" data-zh="写入">Write</button>
       <button aria-pressed="false" data-demo="bash">Bash</button>
       <button aria-pressed="false" data-demo="tasks" data-zh="搜索与任务">Search &amp; Todo</button>
+      <button aria-pressed="false" data-demo="usage" data-zh="用量">Usage</button>
     </div>
     <figure id="edit">
       <figcaption>
@@ -136,7 +138,15 @@
       </figcaption>
       <img loading="lazy" src="media/mcp-tools.webp" alt="MCP tool calls and completed Todo list" data-alt="MCP 工具调用列表与已完成的任务清单" width="1200" height="431">
     </figure>
-    <p class="source" data-zh="Tern 1.0.8 · agy-omp 开发版 988cac7 · 中文测试会话的实际界面，画面经过裁切。">Tern 1.0.8 · agy-omp dev 988cac7 · Cropped captures from Chinese-language test sessions.</p>
+    <figure id="usage" hidden>
+      <figcaption>
+        <h3 data-zh="查看工具用量">Inspect tool usage.</h3>
+        <p data-zh="在 /usage 详情中，工具用量默认收起，只显示调用总数。点击「OMP Tools 用量」或按 T 展开，查看各工具的完成、失败、停止次数、结果大小和耗时。">In /usage details, tool usage starts collapsed with a call count. Click “OMP Tools usage” or press T to see completions, failures, stops, result size and time by tool.</p>
+        <a href="media/tool-usage-en.png" data-zh="查看原图 ↗">Full image ↗</a>
+      </figcaption>
+      <img loading="lazy" src="media/tool-usage-en.png" alt="Test session with 57 OMP tool calls and a separate Find token count" data-alt="测试会话中的 57 次 OMP 工具调用，Find 令牌单独统计" width="1440" height="510">
+    </figure>
+    <p class="source" data-zh="Tern 1.0.8 · 开发版验收画面经裁切。工具演示来自 988cac7，用量表来自 b6b46a6，使用测试数据，不含账户配额。">Tern 1.0.8 · Cropped pre-release captures from 988cac7 and b6b46a6 (Usage). The table shows test data and contains no account quotas.</p>
   </section>
   <section id="install">
     <h2 data-zh="安装稳定版">Install the stable release.</h2>
@@ -150,11 +160,11 @@
     <pre id="ps" hidden>irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1 | iex</pre>
     <p data-zh="安装脚本会配置两条启动命令和 Tern 插件。在项目目录运行 agy-omp，使用 agy-omp --continue 继续上次会话，或用 agy-omp --resume &lt;id&gt; 打开指定会话。运行 agy-omp update 更新。">Both installers set up the two launchers and the Tern plugin. Run agy-omp in your project. Continue with agy-omp --continue or reopen a session with agy-omp --resume &lt;id&gt;. Run agy-omp update to upgrade.</p>
     <p data-zh="在 Tern 小组件栏中，以圆环、条形或文字跟踪 5 小时和每周配额。运行 agy-omp usage --json 可导出配额与本地用量摘要。">Track 5-hour and weekly quotas as rings, a bar or text in Tern’s widget bar. Export a quota and local usage summary with agy-omp usage --json.</p>
-    <a href="https://github.com/CandySunPlus/agy-omp/releases/latest" data-zh="下载最新稳定版 ↗">Download latest release ↗</a>
+    <a href="https://github.com/CandySunPlus/agy-omp/releases/tag/v1.6.0" data-zh="下载稳定版 v1.6.0 ↗">Download v1.6.0 ↗</a>
   </section>
   <section id="capabilities">
-    <h2 data-zh="开发版工具预览">Tools in development.</h2>
-    <p data-zh="以下为尚未发布的功能。独立面板的 OMP 工具默认关闭，在 agy 终端沙箱外运行。请仅在可信项目中通过 /settings omp 启用，再新建会话。">These features are unreleased. Optional OMP tools in the dedicated pane run outside the agy terminal sandbox and are off by default. Enable them with /settings omp only in trusted projects, then start a new session.</p>
+    <h2 data-zh="可选 OMP 工具">Optional OMP tools.</h2>
+    <p data-zh="独立面板的 OMP 工具默认关闭，在 agy 终端沙箱外运行。请仅在可信项目中通过 /settings omp 启用，再新建会话。">Optional OMP tools in the dedicated pane run outside the agy terminal sandbox and are off by default. Enable them with /settings omp only in trusted projects, then start a new session.</p>
     <dl>
       <dt>omp_edit · omp_write</dt>
       <dd data-zh="流式预览并整批审批，最多 16 个文件。YOLO 自动保存。计划模式、终端沙箱或关闭指令引导（AGY_OMP_GUIDANCE=0）时不可用。">Review streaming drafts for up to 16 files together. YOLO saves automatically. Drafts are unavailable in plan mode, in the terminal sandbox or with AGY_OMP_GUIDANCE=0.</dd>
@@ -163,11 +173,40 @@
       <dt>omp_todo · omp_bash</dt>
       <dd data-zh="按 Ctrl+T 查看阶段清单。本机 Bash 需要 macOS 或 Linux 上的 /bin/bash，启用终端沙箱时不可用。命令逐条审批，YOLO 自动批准。用 /jobs 管理后台任务。">Toggle the checklist with Ctrl+T. Host Bash requires /bin/bash on macOS or Linux and is unavailable with the terminal sandbox enabled. Approve each command or let YOLO approve it. Manage background jobs with /jobs.</dd>
       <dt>/usage</dt>
-      <dd data-zh="在详情页查看每种工具的调用次数和返回文本大小，区分搜索模型与主会话的令牌用量。">Compare call counts and result sizes by tool. Find’s reported tokens appear separately from the main conversation.</dd>
+      <dd data-zh="窄窗口中，每个工具分两行显示。Find 服务商报告的令牌数在表下单列。配额刷新失败可按 R 重试。本地统计仍可查看，已有配额会标注上次成功获取的时间。">In narrow windows each tool spans two lines. Find provider tokens appear below the table. Press R to retry a failed quota refresh. Local stats stay available, and any previous quota keeps its timestamp.</dd>
       <dt data-zh="下一条提示建议">Next prompt</dt>
       <dd data-zh="用 Tab 填入建议，Alt+↑/↓ 切换选项。启用后，所选模型会收到近期消息的部分文本，可能产生费用。">Press Tab to fill a suggestion or Alt+↑/↓ to cycle. When enabled, the selected model receives recent message excerpts and may incur charges.</dd>
     </dl>
-    <a href="https://github.com/CandySunPlus/agy-omp/blob/dev/README.md#optional-omp-enhancements-standalone-only" data-doc="dev/README.zh-CN.md#可选-omp-增强仅独立客户端" data-zh="开发版 OMP 指南 ↗">OMP guide on dev ↗</a>
+    <a href="https://github.com/CandySunPlus/agy-omp/blob/main/README.md#optional-omp-enhancements-standalone-only" data-doc="main/README.zh-CN.md#可选-omp-增强仅独立客户端" data-zh="阅读 OMP 指南 ↗">Read the OMP guide ↗</a>
+  </section>
+  <section id="architecture" aria-labelledby="architecture-title">
+    <div class="section-title">
+      <h2 id="architecture-title" data-zh="两条接入路径">How it connects.</h2>
+      <a href="https://github.com/CandySunPlus/agy-omp/tree/main/docs/diagrams" data-zh="完整架构图 ↗">Detailed diagrams ↗</a>
+    </div>
+    <figure class="blueprint">
+      <figcaption data-zh="两条路径各自启动 agy acp --process-per-session。箭头表示双向通信。">Each route runs agy acp --process-per-session. Arrows show two-way communication.</figcaption>
+      <div class="route">
+        <div><strong data-zh="Tern 内置聊天">Tern built-in chat</strong><span data-zh="原生 ACP 客户端">Native ACP client</span></div>
+        <span class="wire">ACP · stdio</span>
+        <div><code>agy-acp-omp</code><span data-zh="标准输入输出代理">Stdio proxy</span></div>
+        <span class="wire">ACP · stdio</span>
+        <div><code>agy acp</code><span data-zh="Antigravity 会话">Antigravity session</span></div>
+      </div>
+      <div class="route">
+        <div><strong data-zh="Tern 独立面板">Tern dedicated pane</strong><span data-zh="渲染界面，传递输入">Renders UI and sends input</span></div>
+        <span class="wire">TSP</span>
+        <div><code>agy-omp</code><span data-zh="独立客户端与审批界面">Client and approvals</span></div>
+        <span class="wire">ACP · stdio</span>
+        <div><code>agy acp</code><span data-zh="Antigravity 会话">Antigravity session</span></div>
+        <span class="wire loop">MCP · HTTP</span>
+        <div class="local">
+          <strong data-zh="可选 OMP 工具 · 仅独立面板">Optional OMP tools · Dedicated pane only</strong>
+          <span data-zh="agy-omp 在 127.0.0.1 提供本地服务。工具默认关闭，在 agy 终端沙箱外运行。">agy-omp serves tools on 127.0.0.1. They are off by default and run outside the agy terminal sandbox.</span>
+        </div>
+      </div>
+    </figure>
+    <p class="source" data-zh="本机 Bash 使用当前账户权限，YOLO 会自动批准命令和草稿。语义搜索可能向服务商发送查询和代码片段。">Host Bash runs with your account permissions. YOLO approves commands and drafts automatically. Semantic search may send queries and code snippets to a provider.</p>
   </section>
   <section id="cli">
     <h2 data-zh="命令行参考">Command reference.</h2>
@@ -313,14 +352,15 @@ Options:
   </section>
   <section id="changelog">
     <h2 data-zh="更新日志">Changelog.</h2>
-    <article id="unreleased">
-      <h3><a href="https://github.com/CandySunPlus/agy-omp/compare/v1.5.4...dev" data-zh="待发布">Unreleased</a></h3>
+    <article id="v1.6.0">
+      <h3><a href="https://github.com/CandySunPlus/agy-omp/releases/tag/v1.6.0">v1.6.0</a><time datetime="2026-12-31">2026-12-31</time></h3>
       <ul>
-        <li data-zh="独立模式下，可在 /settings omp 中按需开启下一轮提问建议、语义搜索和本地工具。">In standalone mode, use /settings omp to enable prompt suggestions, semantic search and local tools individually.</li>
-        <li data-zh="Write 和 Edit 实时预览多文件改动，同一张卡片直接进入整批审批。YOLO 模式自动保存。">Watch Write and Edit stream changes across files, then review the batch in the same card. YOLO saves automatically.</li>
-        <li data-zh="本机 Bash 实时显示输出，可在 /jobs 中停止后台命令。Todo 按阶段更新清单，恢复会话后保留进度。">Host Bash streams output and lets you stop background jobs in /jobs. Todo groups tasks by phase and restores progress on resume.</li>
-        <li data-zh="本地 MCP 搜索结果按文件和行号展示，可展开查看上下文，长结果支持分页。">Local MCP search results link to files and lines. Expand matches for context and page through long results.</li>
-        <li data-zh="/usage 分别统计 Write、Edit 和 Todo 的调用次数与返回文本大小。配额加载失败时，两个标签页都会显示原因。">/usage tracks call counts and result sizes separately for Write, Edit and Todo. Both tabs explain quota errors.</li>
+        <li data-zh="独立面板可在 /settings omp 中按需开启提问建议、语义搜索和本地工具。">Enable prompt suggestions, semantic search and local tools in the dedicated pane with /settings omp.</li>
+        <li data-zh="Write 和 Edit 流式预览多文件改动，直接在原卡片中整批审批。">Preview Write and Edit changes as they stream across files, then approve the batch in the same card.</li>
+        <li data-zh="修复了 Windows 上因 NTFS 保留旧文件创建时间而导致的编辑保存和回滚失败。">Fixed save and rollback failures on Windows when NTFS preserved the previous file’s creation time.</li>
+        <li data-zh="本机 Bash 实时显示输出，可在 /jobs 停止后台命令。Todo 按阶段显示任务，恢复会话时保留进度。">Follow live Bash output and stop local jobs in /jobs. Todo restores your phased checklist when you resume.</li>
+        <li data-zh="本地 MCP 搜索结果可跳转到文件和行号，支持展开上下文和分页。">Jump to files and lines from local MCP results, expand context and page through long searches.</li>
+        <li data-zh="/usage 默认收起工具统计，按 T 展开明细。配额刷新失败时可重试，本地统计仍可查看。">In /usage, press T to expand tool statistics. Retry a failed quota refresh while local stats stay available.</li>
       </ul>
     </article>
     <article id="v1.5.4">

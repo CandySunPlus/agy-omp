@@ -23,6 +23,9 @@ function setLanguage(zh) {
     img.dataset.original ??= img.alt
     img.alt = zh ? img.dataset.alt : img.dataset.original
   }
+  const usageImage = zh ? 'media/tool-usage-zh.png' : 'media/tool-usage-en.png'
+  document.querySelector('#usage img').src = usageImage
+  document.querySelector('#usage a').href = usageImage
   document.dispatchEvent(new Event('languagechange'))
 }
 
