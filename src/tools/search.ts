@@ -64,7 +64,7 @@ function packFind(query: string, scopePath: string, result: FindOutput, stats: R
     (scopePath === "." || rel === scopePath || rel.startsWith(`${scopePath}/`));
   const followup = warning || !result.hits.some(hit => visible(displayPath(hit.rel)))
     ? `For gaps after checking available matches, ${fallback} ` : "";
-  const shortened = compact ? "Results shortened; read matching ranges or narrow the scope." : "";
+  const shortened = compact ? "Results shortened. Only for missing evidence, read matching ranges or narrow the scope." : "";
   const details: ToolDetails["omp_find"] = {
     query: compact ? clip(query, 1024) : query, scopePath, hits: [], lexicalFallback: [], keywords: [],
     threshold, coverage, timeout, stats, elapsedMs, truncated: compact || undefined,
@@ -148,7 +148,7 @@ function findTool(localSearch: () => boolean): Tool<"omp_find"> {
     : "use native text or filename search in the same scope; do not repeat Find.";
   return {
     name: "omp_find",
-    description: "Call first for unfamiliar code, docs, architecture or cross-file behavior. Ask a focused question instead of taking a wildcard inventory. Skip for exact names, known files or Git history and release tags. Use partial hits before literal search. OMP's configured model may incur provider charges.",
+    description: "Call first for unfamiliar code, docs, architecture or cross-file behavior. Ask a focused question, not a wildcard inventory. Skip for exact names, known files or Git history and release tags. Use snippets first; if needed, read only relevant ranges (start, end) in rel. OMP's configured model may incur provider charges.",
     inputSchema: {
       type: "object", additionalProperties: false, required: ["query"], properties: {
         query: { type: "string", description: "Question about code, architecture or documentation to locate" }, path: pathSchema,
@@ -296,7 +296,7 @@ function grep(rg: string): Tool<"omp_grep"> {
   const maxContext = 10;
   return {
     name: "omp_grep",
-    description: `Search workspace text with a ripgrep regular expression. Returns line numbers. context: 0–${maxContext} lines per side; use omp_read for more.`,
+    description: `Search workspace text with a ripgrep regular expression. context: 0–${maxContext} lines per side. If insufficient, use omp_read with start and end close to the matching line.`,
     inputSchema: {
       type: "object", additionalProperties: false, required: ["pattern"], properties: {
         ...pageSchema, pattern: { type: "string", description: "ripgrep regular expression" }, path: pathSchema, glob: globSchema,
@@ -317,7 +317,7 @@ function grep(rg: string): Tool<"omp_grep"> {
       const matches: Match[] = [], surrounding: Match[] = [];
       const pending: (Match | Pick<Match, "path" | "line">)[] = [];
       const base = { pattern, scopePath: local.scopePath, offset, limit, caseSensitive, matches, context: surrounding };
-      const hint = "Some lines or context shortened. Use omp_read at the matching line numbers.";
+      const hint = "Some lines or context shortened. If needed, use omp_read with start and end around the matching line.";
       let remaining = room("omp_grep", { ...base, matchCount: limit, fileCount: limit, truncated: false,
         next: { offset: offset + limit }, hint });
       if (remaining < 0) throw new Error("Search pattern or path too long");

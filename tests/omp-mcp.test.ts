@@ -719,15 +719,22 @@ bashTest("host commands require a matching live call and one grant per command",
   });
 });
 
-bashTest("Bash cursors replay sanitized output from the beginning without another grant or execution", async () => {
+bashTest("Bash cursors fill only the omitted middle without another grant or execution", async () => {
   await withWorkspace(async (app, cwd) => {
     const { url, start, allow, request } = await bashWorkspace(app);
-    const input = { command: String.raw`printf X >> runs; printf '\033[31mstart\033[0m\nghp_123456789012345678901234\n'; printf '%18000s' x; printf END; exit 7` };
+    const marker = "\n[... middle omitted ...]\n";
+    const input = { command: `printf X >> runs; printf '\\033[31m𝄞start\\033[0m${marker}'; printf '%9000s' x; printf '\\nghp_123456789012345678901234\\n'; printf '%9000s' y; printf '${marker}界END'; exit 7` };
     await allow(start("run", input));
     const result = await call(url, 1, "omp_bash", input);
     expect(result.isError).toBeTrue();
     const snapshot = page(result);
     expect(snapshot).toMatchObject({ status: "failed", exitCode: 7, truncated: true });
+    const { start: from, end } = snapshot.omitted;
+    expect(snapshot.output.slice(from, end)).toBe(marker);
+    const head = snapshot.output.slice(0, from);
+    const tail = snapshot.output.slice(end);
+    expect(head).toStartWith(`𝄞start${marker}`);
+    expect(tail).toEndWith(`${marker}界END`);
     const first = snapshot.next;
     expect(first.cursor).toBeString();
     for (const extra of [input, { background: false }, { timeout: 10 }, { offset: 1 }, { toolSummary: true }]) {
@@ -747,7 +754,7 @@ bashTest("Bash cursors replay sanitized output from the beginning without anothe
       next = part.next;
     }
     expect(next).toBeUndefined();
-    expect(output).toBe(`start\n[REDACTED:github-token]\n${"x".padStart(18000)}END`);
+    expect(head + output + tail).toBe(`𝄞start${marker}${"x".padStart(9000)}\n[REDACTED:github-token]\n${"y".padStart(9000)}${marker}界END`);
     expect((await call(url, 10, "omp_bash", first)).isError).toBeTrue();
     expect(await readFile(join(cwd, "runs"), "utf8")).toBe("X");
   });

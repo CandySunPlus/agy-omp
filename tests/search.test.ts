@@ -172,7 +172,7 @@ local("oversized matches still advance and a clipped final line or missing conte
   for (const [i, result] of [first, last].entries()) {
     expect(Buffer.byteLength(toolJSON("omp_grep", result))).toBeLessThanOrEqual(MAX_TOOL_BYTES);
     expect(result.details).toMatchObject({ matchCount: 1, truncated: true, matches: [{ line: i + 1 }] });
-    expect(result.details.hint).toContain("omp_read");
+    expect(result.details.hint).toMatch(/If needed.*omp_read.*start and end.*matching line/);
     const { text } = result.details.matches[0];
     expect(text).toMatch(/^needle .+…$/);
     expect(text).not.toMatch(/[\uD800-\uDFFF]/u);
@@ -284,7 +284,7 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
     else expect(ranked.ranges[0].snippet).toMatch(/^𐐀字.*…$/);
   }
   expect(literal.details).toMatchObject({ truncated: true, stats, coverage: "unavailable", hits: [] });
-  expect(literal.details.hint).toMatch(/Unranked.*read matching ranges/);
+  expect(literal.details.hint).toMatch(/Unranked.*missing evidence.*read matching ranges/);
   expect(literal.details.lexicalFallback[0]).toMatchObject({ rel, line: 1 });
   expect(output).not.toContain("sensitive");
 });

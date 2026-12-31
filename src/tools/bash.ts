@@ -19,7 +19,7 @@ type BashContext = {
   signal: AbortSignal;
   timeout: number;
   onUpdate: (state: BashSnapshot) => void;
-  onOverflow?: (text: string) => void;
+  onOverflow?: (middle: string, omitted: { start: number; end: number }) => void;
 };
 
 // Never forward the host's credentials, Tern resume token, shell startup hooks,
@@ -62,10 +62,14 @@ export function bashPage(text: string, offset: number): { output: string; nextOf
   return end < text.length ? { output, nextOffset: end } : { output };
 }
 
-function preview(head: string, tail: string) {
+function preview(head: string, tail: string, onOverflow?: BashContext["onOverflow"]) {
   const first = head.slice(0, fit(head, 0, Math.floor(PREVIEW_BYTES / 2)));
   const remaining = PREVIEW_BYTES - Buffer.byteLength(JSON.stringify(first)) + 2;
-  return first + OMITTED + tail.slice(fit(tail, tail.length, remaining, true));
+  const tailStart = fit(tail, tail.length, remaining, true);
+  // Only a complete capture has a middle. Record the marker span in the
+  // preview itself: stdout can contain identical markers on either side.
+  onOverflow?.(head.slice(first.length, tailStart), { start: first.length, end: first.length + OMITTED.length });
+  return first + OMITTED + tail.slice(tailStart);
 }
 
 const openEscape = /\x1b(?:[\]PX^_][^\x07\x1b]*\x1b?|\[[0-?]*[ -/]*)?$/;
@@ -135,8 +139,7 @@ class Capture {
     if (note) clean += (clean && !clean.endsWith("\n") ? "\n" : "") + note;
     if (final && this.head !== undefined) return { output: preview(this.head, clean), truncated: true, incomplete: true };
     const start = fit(clean, clean.length, OUTPUT_BYTES - 2, true);
-    if (final && start && !this.truncated) onOverflow?.(clean);
-    const output = final && start ? preview(clean, clean) : clean.slice(start);
+    const output = final && start ? preview(clean, clean, this.truncated ? undefined : onOverflow) : clean.slice(start);
     return this.truncated || incomplete || start ? { output, truncated: true } : { output };
   }
 }

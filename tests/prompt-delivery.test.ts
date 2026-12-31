@@ -223,17 +223,20 @@ test("only new, capable ACP sessions receive guidance; user turns and replay sta
     );
     expect(calls[1]).toHaveProperty(
       "_meta.antigravity.systemPrompt.append",
-      expect.stringMatching(/document or report plan.*scope.*source evidence.*format.*destination.*verification.*wording to the executor.*explicitly requests/),
+      expect.stringMatching(/selected orchestrator.*approvals.*Skip optional planning.*simple tasks.*handoffs.*brief decisions and source references.*unless explicitly requested/),
     );
     const caps = { _meta: { antigravity: { systemPrompt: { append: true } } } };
     const routes = (tools: Parameters<typeof newSessionGuidance>[3]) =>
       newSessionGuidance(caps, undefined, false, tools)._meta?.antigravity?.systemPrompt?.append;
     const findOnly = routes(["omp_find"]);
     expect(findOnly).toContain("native text search");
+    expect(findOnly).toMatch(/hit's ranges.*rel.*start, end/);
     expect(findOnly).not.toMatch(/omp_grep|omp_glob|omp_read|omp_lsp/);
     const localOnly = routes(["omp_grep", "omp_glob", "omp_read"]);
     expect(localOnly).not.toMatch(/omp_find|omp_lsp|omp_ast_grep/);
-    expect(localOnly).toContain("omp_read");
+    expect(localOnly).toMatch(/omp_grep.*small window around the matching line/);
+    expect(localOnly).toMatch(/omp_read.*start and end.*line 1.*whole file unless required/);
+    expect(localOnly).toMatch(/Stop gathering evidence.*page only for missing evidence.*comprehensive coverage/);
     const both = routes(["omp_find", "omp_read", "omp_glob", "omp_grep", "omp_lsp", "omp_ast_grep"]);
     expect(both).toMatch(/unfamiliar code, docs, architecture.*omp_find FIRST.*before listing.*No wildcard inventory/);
     expect(both).toMatch(/Skip for known files, exact names or Git history and tags/);
@@ -248,7 +251,8 @@ test("only new, capable ACP sessions receive guidance; user turns and replay sta
     expect(both).not.toMatch(/omp_bash|next\.cursor/);
     const mixed = routes(["omp_read", "omp_bash"]);
     expect(mixed).toMatch(/read-only lookups only.*merge next/);
-    expect(mixed).toMatch(/omp_bash with \{cursor: next\.cursor\} alone.*from the start.*Never resend the command/);
+    expect(mixed).toMatch(/preview lacks required evidence.*omp_bash with \{cursor: next\.cursor\} alone.*omitted middle only.*replace the preview marker.*concatenated pages.*Never resend the command/);
+    expect(mixed).not.toMatch(/replay from the start|follow each next/);
     const prompt: AcpContentBlock[] = [{ type: "text", text: "/review changes" }];
     await client.prompt("s", prompt);
     expect(calls[2]).toEqual({ sessionId: "s", prompt: [{ type: "text", text: "/review changes" }] });

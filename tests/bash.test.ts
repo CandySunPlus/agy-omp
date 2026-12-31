@@ -94,7 +94,9 @@ describe.skipIf(process.platform === "win32")("omp_bash", () => {
     expect(result.output).toEndWith(`${row}END`);
     expect(result.output).toStartWith(row);
     expect(result.output).toContain("middle omitted");
-    expect(overflows).toEqual([`${row.repeat(12000)}END`]);
+    const [head, tail] = result.output.split("\n[... middle omitted ...]\n");
+    expect(overflows).toHaveLength(1);
+    expect(head + overflows[0]! + tail).toBe(`${row.repeat(12000)}END`);
     let offset = 0;
     for (;;) {
       const { output, nextOffset } = bashPage(overflows[0]!, offset);
@@ -120,15 +122,17 @@ describe.skipIf(process.platform === "win32")("omp_bash", () => {
     const overflows: string[] = [];
     const options = { ...ctx, onOverflow: (text: string) => overflows.push(text) };
     const prefix = "a".repeat(8397) + "\n";
+    const suffix = "b".repeat(5000) + "END";
     const { host, pipe, succeed } = deniedGroup("ESRCH");
     const done = runBash("read", options, host);
     const encoder = new TextEncoder();
     pipe.enqueue(encoder.encode(prefix + "ghp_123456789"));
-    pipe.enqueue(encoder.encode("012345678901\n\x1b]52;c;clipboard\x07END"));
+    pipe.enqueue(encoder.encode("012345678901\n\x1b]52;c;clipboard\x07" + suffix));
     pipe.close();
     succeed();
     const result = await done;
-    expect(overflows).toEqual([prefix + "[REDACTED:github-token]\nEND"]);
+    expect(overflows[0]).toContain("[REDACTED:github-token]");
+    expect(result.output.replace("\n[... middle omitted ...]\n", overflows[0]!)).toBe(prefix + "[REDACTED:github-token]\n" + suffix);
     for (const snapshot of [...updates, result]) expect(snapshot.output).not.toMatch(/123456789|clipboard/);
     expect((await runBash("printf '%08398d' 0", options)).truncated).toBeUndefined();
     expect(overflows).toHaveLength(1);

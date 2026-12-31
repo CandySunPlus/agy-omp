@@ -4,7 +4,7 @@ import type { ToolBlock } from "../ui/transcript.ts";
 
 export const bashDefinition = {
   name: "omp_bash",
-  description: "Run a non-interactive Bash command on the host from the workspace root, outside the agy sandbox. Requires approval unless YOLO is active. Use for tests, builds and Git, not file lookup or editing. Output is limited to 8400 JSON bytes per page. If next is present, pass only its cursor this turn to read the saved output from the beginning without rerunning. Follow each new next until absent. If incomplete, only a preview was retained. Background jobs are managed by the user in /jobs. Never retry a denied command elsewhere.",
+  description: "Run a non-interactive Bash command on the host from the workspace root, outside the agy sandbox. Requires approval unless YOLO is active. Use for tests, builds and Git, not file lookup or editing. Output is limited to 8400 JSON bytes per page. Use the head/tail preview. Only if needed, pass next.cursor alone this turn to read the omitted middle in order; do not rerun. Pages replace output[omitted.start:omitted.end] (UTF-16, end exclusive). If incomplete, only a preview was retained. Background jobs are managed by the user in /jobs. Never retry a denied command elsewhere.",
   inputSchema: {
     type: "object", additionalProperties: false,
     properties: {
@@ -153,17 +153,17 @@ export class BashSession {
       started?.resolve(snapshot);
       return snapshot;
     };
-    let overflow: string | undefined;
+    let overflow: { middle: string; omitted: { start: number; end: number } } | undefined;
     const done = runBash(command, {
       cwd: this.cwd, timeout, signal: background ? stop.signal : AbortSignal.any([signal, stop.signal]), onUpdate: publish,
-      onOverflow: background ? undefined : text => { overflow = text; },
+      onOverflow: background ? undefined : (middle, omitted) => { overflow = { middle, omitted }; },
     }).catch((): BashSnapshot => ({ tool: "omp_bash", status: "failed", output: "Unable to run Bash.", elapsedMs: 0 }))
       .then(publish).finally(() => this.running.delete(id));
     this.running.set(id, { stop, done });
     if (!started) {
       const snapshot = await done;
       if (!overflow || signal.aborted || stop.signal.aborted) return snapshot;
-      return { ...snapshot, next: this.save(owner, overflow, 0) };
+      return { ...snapshot, omitted: overflow.omitted, next: this.save(owner, overflow.middle, 0) };
     }
     const cancel = () => stop.abort();
     signal.addEventListener("abort", cancel, { once: true });
