@@ -1,0 +1,89 @@
+import type { DraftView } from "../acp/draft-stream.ts";
+import type { DraftFile } from "../tools/draft-files.ts";
+import type { TspNode } from "../tsp/types.ts";
+import type { DiffHunk } from "./diff-util.ts";
+import type { TranscriptContext } from "./transcript.ts";
+
+function flags(file: DraftFile): string {
+  const line = file.line == null ? "" : `:${file.line}`;
+  const eol = file.eol ? ` · ${file.eol.toUpperCase()}` : "";
+  const final = file.finalNewline == null ? "" : ` · finalNewline=${file.finalNewline}`;
+  return line + eol + final;
+}
+
+// Keep the growing tail in view without re-splitting the entire stream every tick.
+// Never use this window for approval or the saved transcript.
+function tail(text: string, lines: number): string {
+  let start = Math.max(0, text.length - 8192);
+  let remaining = lines;
+  for (let i = text.length - 2; i >= start; i--) {
+    if (text.charCodeAt(i) === 10 && --remaining === 0) {
+      start = i + 1;
+      break;
+    }
+  }
+  if (!start) return text;
+  if (text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start++;
+  return `…\n${text.slice(start)}`;
+}
+
+// A literal edit replaces one whole range. Preserve even unchanged interior
+// lines and terminal blank lines; a context diff can conceal both at review.
+const prepared = new WeakMap<DraftFile, DiffHunk[]>();
+function hunks(file: DraftFile, limit?: number): DiffHunk[] {
+  const cached = limit ? undefined : prepared.get(file);
+  if (cached) return cached;
+  const lines: string[] = [];
+  function append(prefix: string, text: string) {
+    if (!text) return;
+    for (const line of (limit ? tail(text, limit) : text).split("\n")) lines.push(prefix + line);
+  }
+  append("-", file.before ?? "");
+  append("+", file.after);
+  const start = file.line ?? 1;
+  const result = [{ oldStart: start, newStart: start, lines }];
+  if (!limit) prepared.set(file, result);
+  return result;
+}
+
+export function draftReview(view: DraftView): string {
+  return view.files.map(file => {
+    const header = `@@ ${view.kind.toUpperCase()} ${file.path}${flags(file)} @@`;
+    // Mark additions so literal source cannot masquerade as another file header.
+    const body = view.kind === "edit" ? hunks(file)[0]!.lines.join("\n") : file.after.replace(/^(?=.)/gms, "+");
+    return `${header}\n${body}`;
+  }).join("\n\n");
+}
+
+export function draftBody(
+  base: string, view: DraftView, ctx: TranscriptContext, streaming: boolean,
+  language: (path: string) => string | undefined,
+): TspNode[] {
+  const nodes: TspNode[] = [];
+  const limit = streaming ? Math.max(3, ctx.settings.toolPreviewLines || 10) : undefined;
+  const mode = ctx.settings.diffMode;
+  for (const [i, file] of view.files.entries()) {
+    const key = `file.${i}`;
+    const lang = language(file.path);
+    nodes.push({
+      id: `${base}.${key}`, k: "text",
+      p: { key, role: "omp.tool.edit.file", wrap: "word", spans: [
+        { t: file.path, s: "path" }, { t: flags(file), s: "muted" },
+      ] },
+    });
+    const props = { path: file.path, ...(lang ? { lang } : {}), ...(streaming ? { stream: true } : {}) };
+    if (view.kind === "edit") {
+      nodes.push({
+        id: `${base}.diff.${i}`, k: "diff",
+        p: { key: `diff.${i}`, ...props, hunks: hunks(file, limit), ...(mode !== "auto" ? { mode } : {}) },
+      });
+    } else {
+      const text = limit ? tail(file.after, limit) : file.after;
+      nodes.push({
+        id: `${base}.source.${i}`, k: ctx.supportsCodeKind === false ? "text" : "code",
+        p: { key: `source.${i}`, role: "omp.tool.write.source", ...props, numbers: !limit || text === file.after, text },
+      });
+    }
+  }
+  return nodes;
+}

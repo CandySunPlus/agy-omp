@@ -395,6 +395,20 @@ function ompSections({ settings, omp }: PrefsBuildContext, locale: Locale): Pref
           control: { k: "switch", on: !!settings.ompTools },
         },
         {
+          id: "ui:ompWrite",
+          label: t(locale, "prefs.omp.write"),
+          hint: t(locale, "prefs.omp.writeHint"),
+          ...changedMeta(!!settings.ompWrite, off),
+          control: { k: "switch", on: !!settings.ompWrite },
+        },
+        {
+          id: "ui:ompEdit",
+          label: t(locale, "prefs.omp.edit"),
+          hint: t(locale, "prefs.omp.editHint"),
+          ...changedMeta(!!settings.ompEdit, off),
+          control: { k: "switch", on: !!settings.ompEdit },
+        },
+        {
           id: "ui:ompTodo",
           label: t(locale, "prefs.omp.todo"),
           hint: t(locale, "prefs.omp.todoHint"),

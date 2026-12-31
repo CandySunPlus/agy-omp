@@ -122,6 +122,8 @@ import { captureMedia, mediaText, updateToolMedia } from "./ui/media.ts";
 import { type DetectedSecret, detectSecretsInText, redactSecretsInText } from "./editor/secrets.ts";
 import { AskServer } from "./acp/ask.ts";
 import { OmpTools } from "./acp/omp-tools.ts";
+import { draftKind, replayDraft } from "./acp/drafts.ts";
+import { draftReview } from "./ui/draft.ts";
 import type { TodoEntry } from "./acp/todo.ts";
 import type { BashRequest } from "./acp/bash.ts";
 import { Prediction } from "./omp/prediction.ts";
@@ -481,6 +483,7 @@ export function shouldRefreshGitSummary(opts: {
 interface PendingPermission {
   toolCallId: string;
   hostBash?: boolean;
+  hostDraft?: boolean;
   options: AcpPermissionOption[];
   overlay: PermissionOverlayData;
   openedAt: number;
@@ -615,6 +618,7 @@ export class AgyOmpApp {
   private ompCatalog: PrefsBuildContext["omp"];
   private readonly prediction = new Prediction(() => this.scheduleRender());
   private ompServer?: OmpTools;
+  private draftPreview?: Extract<TranscriptItem, { kind: "tool" }>;
   private activeMcpServers?: AcpMcpServer[];
   private openingSession = false;
   private commands: CommandRegistry;
@@ -1461,6 +1465,7 @@ export class AgyOmpApp {
   }
 
   private resetSessionWork(): void {
+    this.discardDraft();
     if (this.pendingPermission?.hostBash) this.resolvePermission("deny");
     this.askServer.cancelTurn();
     this.ompServer?.cancelTurn();
@@ -1715,6 +1720,7 @@ export class AgyOmpApp {
 
     if (this.sessionId) {
       await this.setUpstreamMode(target);
+      if (target.toLowerCase() === "plan") this.discardDraft();
     }
 
     if (target.toLowerCase() !== "plan") {
@@ -1871,6 +1877,7 @@ export class AgyOmpApp {
   }
 
   private disposeSessionTools(): void {
+    this.discardDraft();
     this.ompServer?.dispose();
     this.ompServer = undefined;
     this.activeMcpServers = undefined;
@@ -1896,8 +1903,10 @@ export class AgyOmpApp {
       }
       if (!inventory.servers.some(s => s.name === "omp") && !servers.some(s => s.name === "omp")) {
         try {
+          const canDraft = !this.launchSandbox && process.env.AGY_OMP_GUIDANCE !== "0" &&
+            client.getInitializeResult?.()?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
           const local = OmpTools.create(cwd, () => this.settings, this.launchSandbox ? undefined : {
-            approve: (tool, request, signal) => this.approveHostBash(tool, request, signal),
+            approve: (tool, request, signal) => this.approveLocalTool(tool, request, signal),
             update: (tool, snapshot) => {
               if (this.disposed || this.toolsByCallId.get(tool.toolCallId) !== tool) return;
               this.bashSnapshots.add(tool);
@@ -1905,7 +1914,12 @@ export class AgyOmpApp {
               this.jobs.observe(tool, Date.now(), true);
               this.scheduleRender();
             },
-          });
+          }, canDraft ? {
+            approve: (tool, signal) => this.approveLocalTool(tool, "draft", signal),
+            dismiss: id => {
+              if (this.pendingPermission?.hostDraft && this.pendingPermission.toolCallId === id) this.resolvePermission("deny");
+            },
+          } : undefined);
           if (local) {
             servers.push(local.start());
             candidate = local;
@@ -1942,6 +1956,7 @@ export class AgyOmpApp {
       if (target === "new" && previous && previous !== res.sessionId && this.activeMcpServers) {
         void client.closeSession(previous);
       }
+      this.discardDraft();
       this.ompServer?.dispose();
       this.ompServer = candidate;
       if (target === "new") this.todoEntries = [];
@@ -2069,6 +2084,62 @@ export class AgyOmpApp {
     this.activeTextItem = null;
   }
 
+  private appendReply(text: string, at: number): void {
+    if (!text) return;
+    if (this.activeTextItem) {
+      this.activeTextItem.text += text;
+      this.activeTextItem.live = this.busy;
+      return;
+    }
+    this.activeTextItem = { id: this.nextId("e"), kind: "reply", at, text, live: this.busy };
+    this.items.push(this.activeTextItem);
+  }
+
+  // A preview is not a tool invocation. Only the real ACP call can own a grant.
+  private showDraft(at: number): void {
+    const draft = this.ompServer?.drafts?.view;
+    if (!draft) return;
+    if (this.draftPreview) {
+      this.draftPreview.data.draft = draft;
+      return;
+    }
+    this.finishOpenText();
+    const id = this.nextId("draft");
+    this.draftPreview = {
+      id, kind: "tool", at,
+      data: {
+        id, toolCallId: id, kind: "edit", name: `mcp_omp_omp_${draft.kind}`,
+        title: this.t("draft.streaming"), status: "in_progress", startedAt: at,
+        locations: [], content: [], draft,
+      },
+    };
+    this.items.push(this.draftPreview);
+  }
+
+  private finishPreview(bound?: ToolBlock): void {
+    const preview = this.draftPreview;
+    if (!preview) return;
+    this.draftPreview = undefined;
+    if (bound?.draft) {
+      bound.startedAt = preview.at;
+      const index = this.items.indexOf(preview);
+      if (index >= 0) this.items.splice(index, 1);
+    } else {
+      preview.data.status = "cancelled";
+      preview.data.endedAt = Date.now();
+      preview.data.draft = { ...preview.data.draft!, live: false };
+    }
+  }
+
+  private discardDraft(): void {
+    const drafts = this.ompServer?.drafts;
+    if (drafts) {
+      this.appendReply(drafts.flush(), Date.now());
+      drafts.cancelTurn();
+    }
+    this.finishPreview();
+  }
+
   private handleSessionUpdate(sessionId: string, update: AcpSessionUpdate): void {
     const now = Date.now();
     const child = this.childTurn;
@@ -2093,6 +2164,11 @@ export class AgyOmpApp {
     if (expected && expected !== sessionId && (this.busy || this.loadingSessionId || history ||
       this.subagents?.all.some(agent => agent.conversationId === sessionId))) return;
     this.request?.observe(update, now);
+    const drafts = this.busy && !child && !this.turnCancelled && !this.loadingSessionId
+      ? this.ompServer?.drafts : undefined;
+    if (drafts && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "agent_thought_chunk")) {
+      this.appendReply(drafts.flush(), now);
+    }
     if (update.sessionUpdate === "plan" && this.todoOwnsPlan) return;
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
       const id = update.toolCallId;
@@ -2104,6 +2180,7 @@ export class AgyOmpApp {
         (call.name === "update_steps" || call.title === "Run update_steps" || call.title === "update_steps") &&
         !this.toolsByCallId.has(id);
       const isTodo = !isSteps && !this.toolsByCallId.has(id) && isTodoCall(call);
+      if ((isSteps || isTodo) && drafts?.activeKind) this.discardDraft();
       if ((isSteps || isTodo) && call.status !== "failed" && call.status !== "completed") {
         this.pendingSteps.set(id, call);
         return;
@@ -2163,14 +2240,15 @@ export class AgyOmpApp {
           this.syncResumeState();
         }
         const last = this.items[this.items.length - 1];
-        if (last && last.kind === "prompt") {
-          last.text += txt;
-        } else {
+        const prompt = last?.kind === "prompt" ? last : { id: this.nextId("e"), kind: "prompt" as const, at: now, text: "" };
+        if (prompt !== last) {
           this.finishOpenThoughts();
           this.finishOpenText();
           this.finishPlan();
-          this.items.push({ id: this.nextId("e"), kind: "prompt", at: now, text: txt });
+          this.items.push(prompt);
         }
+        prompt.text += txt;
+        if (txt.endsWith("]")) prompt.text = prompt.text.replace(/\n\n\[omp-draft:[a-f0-9]{12}\]$/, "");
         break;
       }
 
@@ -2219,20 +2297,8 @@ export class AgyOmpApp {
         }
         if (!txt) break;
         this.recordStreamChars(txt.length, now);
-        if (this.activeTextItem) {
-          this.activeTextItem.text += txt;
-          this.activeTextItem.live = this.busy;
-        } else {
-          const item: Extract<TranscriptItem, { kind: "reply" }> = {
-            id: this.nextId("e"),
-            kind: "reply",
-            at: now,
-            text: txt,
-            live: this.busy,
-          };
-          this.items.push(item);
-          this.activeTextItem = item;
-        }
+        this.appendReply(drafts ? drafts.push(txt) : txt, now);
+        if (drafts) this.showDraft(now);
         break;
       }
 
@@ -2248,7 +2314,15 @@ export class AgyOmpApp {
             title: update.title,
           });
         }
+        const reply = !this.busy && update.sessionUpdate === "tool_call" ? this.activeTextItem : null;
         const tool = this.upsertToolCall(update, now);
+        if (reply && draftKind(tool.name)) {
+          reply.text = replayDraft(tool, reply.text);
+          if (!reply.text.trim()) {
+            const index = this.items.indexOf(reply);
+            if (index >= 0) this.items.splice(index, 1);
+          }
+        }
         if (isPendingQuestionTool(tool)) {
           this.pendingQuestionToolCallId = tool.toolCallId;
         } else if (this.pendingQuestionToolCallId === tool.toolCallId) {
@@ -2312,7 +2386,8 @@ export class AgyOmpApp {
         if (this.modes) this.modes.currentModeId = update.currentModeId;
         const opt = this.getModeConfigOption();
         if (opt) opt.currentValue = update.currentModeId;
-        if (this.yoloMode && update.currentModeId.toLowerCase() === "plan") {
+        if (update.currentModeId.toLowerCase() === "plan") {
+          this.discardDraft();
           this.yoloMode = false;
         }
         break;
@@ -2322,7 +2397,8 @@ export class AgyOmpApp {
         this.prediction.cancel();
         this.configOptions = update.configOptions ?? [];
         this.logger.debug("acp", `config_option_update (${this.configOptions.length})`);
-        if (this.yoloMode && this.getUpstreamModeId().toLowerCase() === "plan") {
+        if (this.getUpstreamModeId().toLowerCase() === "plan") {
+          this.discardDraft();
           this.yoloMode = false;
         }
         if (this.overlay.type === "picker" && this.overlay.state.kind === "model") {
@@ -2477,6 +2553,11 @@ export class AgyOmpApp {
       if (this.busy && !this.turnCancelled && tool.name === "mcp_omp_omp_bash") {
         this.ompServer?.bash?.observe(tool, newCall && data.sessionUpdate === "tool_call");
       }
+      if (this.busy && !this.turnCancelled && this.ompServer?.drafts) {
+        const start = newCall && data.sessionUpdate === "tool_call";
+        this.ompServer.drafts.observe(tool, start);
+        if (start) this.finishPreview(tool);
+      }
       this.jobs.observe(tool, now, this.busy);
     }
     if (tool.status === "in_progress" || tool.status === "pending") {
@@ -2510,9 +2591,10 @@ export class AgyOmpApp {
 
   private readonly bashSnapshots = new WeakSet<ToolBlock>();
 
-  // Even if agy skips its MCP permission prompt, host execution requires a fresh local decision.
-  private async approveHostBash(tool: ToolBlock, request: BashRequest, signal: AbortSignal) {
-    if (!this.sessionId || signal.aborted || this.pendingPermission || this.toolsByCallId.get(tool.toolCallId) !== tool) return false;
+  // Even if agy skips its MCP permission prompt, host actions require a fresh local decision.
+  private async approveLocalTool(tool: ToolBlock, request: BashRequest | "draft", signal: AbortSignal) {
+    if (!this.sessionId || signal.aborted || this.pendingPermission || this.toolsByCallId.get(tool.toolCallId) !== tool ||
+        !this.busy || this.childTurn || this.turnCancelled || this.loadingSessionId) return false;
     const cancel = () => {
       if (this.pendingPermission?.toolCallId === tool.toolCallId) this.resolvePermission("deny");
     };
@@ -2520,7 +2602,7 @@ export class AgyOmpApp {
     try {
       const decision = await this.presentPermission({
         sessionId: this.sessionId,
-        toolCall: { toolCallId: tool.toolCallId, name: tool.name, rawInput: request },
+        toolCall: { toolCallId: tool.toolCallId, name: tool.name, rawInput: tool.rawInput },
         options: [
           { kind: "allow_once", optionId: "once", name: this.t("common.allow") },
           { kind: "reject_once", optionId: "deny", name: this.t("common.deny") },
@@ -2535,26 +2617,33 @@ export class AgyOmpApp {
   private async handlePermissionRequest(
     params: AcpRequestPermissionParams,
   ): Promise<{ outcome: "selected"; optionId: string } | { outcome: "cancelled" }> {
-    if (this.pendingPermission?.hostBash) return { outcome: "cancelled" };
-    const bash = this.ompServer?.bash;
-    const { toolCallId, rawInput } = params.toolCall;
-    if (!bash || !isOmpBash(this.toolsByCallId.get(toolCallId) ?? params.toolCall)) return this.presentPermission(params);
-    const entry = bash.permission(toolCallId, rawInput);
+    if (this.pendingPermission?.hostBash || this.pendingPermission?.hostDraft) return { outcome: "cancelled" };
+    const { toolCallId, rawInput, name } = params.toolCall;
+    const tool = this.toolsByCallId.get(toolCallId);
+    const local = this.ompServer;
+    const draft = local?.drafts && (tool?.draft || draftKind(tool?.name ?? "") || draftKind(name ?? ""));
+    const bash = local?.bash && isOmpBash(tool ?? params.toolCall);
+    if (!draft && !bash) return this.presentPermission(params);
     const once = params.options.find(o => o.kind === "allow_once");
-    if (!entry || entry.allowed !== undefined || !once || this.pendingPermission || !this.settings.ompBash ||
-        params.sessionId !== this.sessionId || this.childTurn || this.loadingSessionId) return { outcome: "cancelled" };
+    if (!once || this.pendingPermission || params.sessionId !== this.sessionId || this.childTurn ||
+        this.loadingSessionId || !this.busy || this.turnCancelled) return { outcome: "cancelled" };
+    const command = !draft && this.settings.ompBash ? local?.bash?.permission(toolCallId, rawInput) : undefined;
+    const entry = draft ? local?.drafts?.permission(toolCallId, name && name !== tool?.name ? null : rawInput) : command;
+    if (!entry || entry.allowed !== undefined) return { outcome: "cancelled" };
     entry.allowed = false;
     const result = await this.presentPermission({
       ...params, options: params.options.filter(o => o === once || o.kind === "reject_once"),
-    }, entry.request);
+    }, command?.request ?? "draft");
     entry.allowed = result.outcome === "selected" && result.optionId === once.optionId;
     return result;
   }
 
   private presentPermission(
-    params: AcpRequestPermissionParams, host?: BashRequest,
+    params: AcpRequestPermissionParams, host?: BashRequest | "draft",
   ): Promise<{ outcome: "selected"; optionId: string } | { outcome: "cancelled" }> {
-    if (host) {
+    if (host === "draft") {
+      params = { ...params, toolCall: { toolCallId: params.toolCall.toolCallId, title: this.t("draft.review") } };
+    } else if (host) {
       const title = this.t(host.background ? "approval.hostBashBackground" : "approval.hostBash", { seconds: host.timeout });
       params = { ...params, toolCall: { toolCallId: params.toolCall.toolCallId, name: "mcp_omp_omp_bash",
         title, rawInput: { ...host, cwd: this.opts.cwd } } };
@@ -2631,7 +2720,8 @@ export class AgyOmpApp {
     return new Promise((resolve) => {
       const perm: PendingPermission = {
         toolCallId: params.toolCall.toolCallId,
-        hostBash: !!host,
+        hostBash: !!host && host !== "draft",
+        hostDraft: host === "draft",
         options: params.options,
         overlay,
         openedAt: Date.now(),
@@ -3572,6 +3662,7 @@ export class AgyOmpApp {
   }
 
   private finishTurn(trace: TurnTrace): TurnSummary {
+    this.discardDraft();
     this.askServer.cancelTurn();
     this.ompServer?.cancelTurn();
     const now = Date.now();
@@ -3677,6 +3768,7 @@ export class AgyOmpApp {
     const promptItemId = this.nextId("e");
     this.finishPlan();
     if (isSteer) {
+      this.discardDraft();
       this.finishOpenThoughts();
       this.finishOpenText();
       this.request?.resetFeedback(Date.now());
@@ -3726,7 +3818,9 @@ export class AgyOmpApp {
       data: img.data,
     }));
     if (promptText.length > 0 || blocks.length === 0) {
-      blocks.push({ type: "text", text: promptText });
+      const ticket = !isSteer && !this.childTurn && !this.loadingSessionId && this.ompServer?.drafts &&
+        this.getUpstreamModeId().toLowerCase() !== "plan" && /^\s*[^/\s]/.test(promptText) && this.ompServer.beginDraft();
+      blocks.push({ type: "text", text: ticket ? `${promptText}\n\n[omp-draft:${ticket}]` : promptText });
     }
 
     const hadPendingQuestionId = this.pendingQuestionToolCallId;
@@ -3800,6 +3894,7 @@ export class AgyOmpApp {
       this.inFlightPrompts.delete(promptId);
       if (this.inFlightPrompts.size === 0 && trace === this.request) {
         if (deferredPendingQuestionRejection) {
+          this.discardDraft();
           this.askServer.cancelTurn();
           this.ompServer?.cancelTurn();
           trace.dispose();
@@ -3902,10 +3997,11 @@ export class AgyOmpApp {
   }
 
   private cancelTurn(): void {
-    if (this.pendingPermission) {
+    if (this.pendingPermission && !this.pendingPermission.hostDraft) {
       this.resolvePermission("deny");
       return;
     }
+    this.discardDraft();
     if (this.busy && this.sessionId) {
       this.turnCancelled = true;
       this.pendingQuestionToolCallId = null;
@@ -5811,7 +5907,10 @@ export class AgyOmpApp {
     this.prediction?.cancel();
     Object.assign(this.settings, patch);
     if (patch.ompBash === false && this.pendingPermission?.hostBash) this.resolvePermission("deny");
-    if (patch.ompFind === false || patch.ompTools === false || patch.ompBash === false || patch.ompTodo === false) {
+    const disableDraft = patch.ompWrite === false || patch.ompEdit === false;
+    const active = this.ompServer?.drafts?.activeKind;
+    if ((active === "write" && !this.settings.ompWrite) || (active === "edit" && !this.settings.ompEdit)) this.discardDraft();
+    if (disableDraft || patch.ompFind === false || patch.ompTools === false || patch.ompBash === false || patch.ompTodo === false) {
       this.ompServer?.revokeDisabled();
     }
     const result = updateOmpSettings(patch);
@@ -5890,6 +5989,8 @@ export class AgyOmpApp {
     }
     if (itemId === "ui:ompTools") return this.updateOmpPrefs({ ompTools: value === true });
     if (itemId === "ui:ompTodo") return this.updateOmpPrefs({ ompTodo: value === true });
+    if (itemId === "ui:ompWrite") return this.updateOmpPrefs({ ompWrite: value === true });
+    if (itemId === "ui:ompEdit") return this.updateOmpPrefs({ ompEdit: value === true });
     if (itemId === "ui:ompBash") return this.updateOmpPrefs({ ompBash: value === true && process.platform !== "win32" });
 
     if (itemId === "ui:language") {
@@ -10091,6 +10192,14 @@ function buildPermissionDataFromToolCall(
   options: AcpPermissionOption[],
   locale: Locale = "en",
 ): PermissionOverlayData {
+  if (tool.draft) {
+    return {
+      toolCallId: tc.toolCallId,
+      title: t(locale, "draft.review"),
+      detailCode: { text: draftReview(tool.draft), lang: "diff" },
+      options,
+    };
+  }
   const input =
     (tc.rawInput ?? tool.rawInput) && typeof (tc.rawInput ?? tool.rawInput) === "object"
       ? ((tc.rawInput ?? tool.rawInput) as Record<string, unknown>)
@@ -10239,6 +10348,8 @@ function loadSettings(): UiSettings {
   merged.ompTools = parsed.ompTools === true;
   merged.ompTodo = parsed.ompTodo === true;
   merged.ompBash = parsed.ompBash === true;
+  merged.ompWrite = parsed.ompWrite === true;
+  merged.ompEdit = parsed.ompEdit === true;
   merged.gitViewMode =
     parsed.gitViewMode === "file" ||
     parsed.gitViewMode === "split" ||
@@ -10294,6 +10405,7 @@ function classifyFileScope(fileName: string): "code" | "docs" | "images" {
 }
 
 function extractToolCopyText(tool: ToolBlock, locale: Locale): string {
+  if (tool.draft) return draftReview(tool.draft);
   if (isOmpBash(tool)) return shellOutput(tool, locale).text;
   const output = ompCopyText(tool);
   if (output !== undefined) return output;

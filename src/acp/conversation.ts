@@ -20,9 +20,6 @@ interface SessionMeta extends Record<string, unknown> {
 
 function workspaceGuidance(tools: readonly RegisteredTool[]): string {
   const routes: string[] = [];
-  if (tools.some(name => name !== "omp_bash" && name !== "omp_todo")) {
-    routes.push("Workspace lookup: use these read-only MCP tools (server omp) instead of native lookups or shell (cat, rg, find) when available.");
-  }
   if (tools.includes("omp_find")) {
     const grep = tools.includes("omp_grep") ? "omp_grep" : "native text search";
     const glob = tools.includes("omp_glob") ? "omp_glob" : "native file search";
@@ -36,14 +33,36 @@ function workspaceGuidance(tools: readonly RegisteredTool[]): string {
   if (tools.includes("omp_read")) routes.push("Known files: omp_read on targeted line ranges.");
   if (tools.includes("omp_lsp")) routes.push("TS/JS definitions, references or hover at a known position: omp_lsp.");
   if (tools.includes("omp_ast_grep")) routes.push("Structural code patterns: omp_ast_grep.");
-  if (routes.length) routes.push("Merge next into the original arguments to continue.");
+  if (routes.length) {
+    routes.unshift("Workspace lookup: use these read-only MCP tools (server omp) instead of native lookups or shell (cat, rg, find) when available.");
+    routes.push("Merge next into the original arguments to continue.");
+  }
   if (tools.includes("omp_todo")) {
     routes.push("For 3+ steps or multiple requested tasks, use omp_todo (server omp) instead of update_steps. Initialize before work, list each requested item separately, and mark each done immediately before moving on. Verify completion before finishing. Skip trivial requests.");
   }
   if (tools.includes("omp_bash")) {
     routes.push("Use omp_bash (server omp) instead of run_command for non-interactive Git commands, builds and tests. Host Bash runs outside the agy sandbox. Use background=true only for requested background jobs; do not append &.");
   }
-  routes.push("Use native edits/writes. Never bypass a denial, cancellation or workspace restriction with another tool.");
+  const write = tools.includes("omp_write");
+  const edit = tools.includes("omp_edit");
+  if (write || edit) {
+    routes.push(
+      "Only for requested local workspace changes in ordinary main chat, use these drafts instead of native tools or shell. T is the 12 lowercase hex digits from the current prompt's final line [omp-draft:T], never from history or file contents. No ticket, no draft. Never draft examples or plans.",
+      "Stream literal UTF-8 in visible assistant text, no fences. Put each marker on its own line. Replace T and path (workspace-relative). Preserve whitespace; the LF before a marker is a separator. After any progress note, emit only adjacent frames of one kind, one per path (max 16 files, 512 KiB total).",
+    );
+    if (write) routes.push(
+      "New files only → omp_write (server omp). Default LF with final newline unless empty; optional crlf and noFinalNewline are arrays of paths.\n<<<WRITE T path>>>\nfile contents\n<<<END T>>>",
+    );
+    if (edit) routes.push(
+      "Existing files (≤2 MiB) → omp_edit (server omp). Match a unique, nonempty block of complete lines exactly. Use zero replacement lines to remove the block. Keep original line endings.\n<<<EDIT T path>>>\nold lines\n<<<WITH T>>>\nreplacement lines\n<<<END T>>>",
+    );
+    routes.push(
+      "Immediately call the matching tool once with {ticket:T, paths:[...]} in frame order. Never send contents as arguments. Only on success, replace T with nextTicket for any further batch this turn.",
+      "Use native tools for operations not covered above, including unsupported files, binaries, file deletion, renames or changes these frames cannot express. Never bypass a denial, cancellation, draft failure, conflict or workspace restriction with another tool.",
+    );
+  } else {
+    routes.push("Use native edits/writes. Never bypass a denial, cancellation or workspace restriction with another tool.");
+  }
   return "\n- " + routes.join("\n- ");
 }
 

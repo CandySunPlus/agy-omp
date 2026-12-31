@@ -49,7 +49,14 @@ export function fitPage<N extends ToolName>(
   return best;
 }
 
-export type ToolAccess = () => { ompFind?: boolean; ompTools?: boolean; ompBash?: boolean; ompTodo?: boolean };
+export type ToolAccess = () => {
+  ompFind?: boolean;
+  ompTools?: boolean;
+  ompBash?: boolean;
+  ompTodo?: boolean;
+  ompWrite?: boolean;
+  ompEdit?: boolean;
+};
 export type ToolContext = { cwd: string; signal: AbortSignal };
 export type Tool<N extends ToolName = ToolName> = {
   [K in N]: {

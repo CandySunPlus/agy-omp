@@ -1,6 +1,8 @@
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { QueuedMessageMode } from "../acp/agy-settings.ts";
+import type { DraftView } from "../acp/draft-stream.ts";
+import { draftKind } from "../acp/drafts.ts";
 import type { ShellJobs } from "../acp/jobs.ts";
 import type { ProjectMcpMode } from "../acp/omp-settings.ts";
 import { ompToolNode } from "./omp-tools.ts";
@@ -26,6 +28,7 @@ import type { TspNode } from "../tsp/types.ts";
 import { AGY_OMP_VERSION } from "../version.ts";
 import { buildActivity, extractToolExitCode, toolAction, toolCancelled, toolDenied, toolFailed } from "./activity.ts";
 import { formatDiffStat, getToolDiff } from "./diff-util.ts";
+import { draftBody } from "./draft.ts";
 import { type McpCall, type ReadLocation, readLocation, record } from "./tool-input.ts";
 import { argumentSummary, jsonResult, outputValue, readExcerpt, searchResults, toolErrorText, webResults } from "./tool-results.ts";
 import { buildJobWait } from "./jobs.ts";
@@ -53,6 +56,7 @@ export interface ThoughtBlock {
 }
 
 export interface ToolBlock {
+  draft?: DraftView;
   jobWait?: readonly import("../acp/jobs.ts").ShellJob[];
   openJob?: string;
   id: string;
@@ -158,6 +162,8 @@ export interface UiSettings {
   ompTools?: boolean;
   ompTodo?: boolean;
   ompBash?: boolean;
+  ompWrite?: boolean;
+  ompEdit?: boolean;
 }
 
 export interface ToastData {
@@ -817,9 +823,46 @@ function lineLabel(locale: Locale, count: number): string {
   return count === 1 ? t(locale, "git.review.oneLine") : t(locale, "git.review.lines", { count });
 }
 
+function buildDraftNode(
+  base: string, tool: ToolBlock, kind: DraftView["kind"], ctx: TranscriptContext, locale: Locale,
+): TspNode {
+  const view = tool.draft;
+  const denied = toolDenied(tool);
+  const cancelled = !denied && toolCancelled(tool);
+  const failed = !cancelled && (!!view?.error || toolFailed(tool));
+  const discarded = cancelled || failed;
+  const approval = !discarded && view && tool.pendingApproval;
+  const streaming = !!view?.live && !approval && !discarded;
+  const status = cancelled ? "cancelled" : failed ? "error" : streaming ? "running" : mapToolStatus(tool.status);
+  const finished = !approval && (discarded || status === "done");
+  const children = view ? draftBody(base, view, ctx, streaming, guessLangFromPath) : [];
+  const title = t(locale, kind === "edit" ? "draft.edit" : "draft.write");
+  const reason = denied ? t(locale, "transcript.tool.denied") : view?.error ||
+    (failed ? t(locale, "transcript.tool.failed") : undefined);
+  return {
+    id: base, k: "tool",
+    p: {
+      key: `tool:${tool.toolCallId}`, name: kind, role: `omp.tool.${kind}`, frame: "card",
+      title: discarded ? `${title} · ${t(locale, "draft.discarded")}` :
+        streaming ? `${title} · ${t(locale, "draft.streaming")}` : title,
+      status, at: tool.startedAt,
+      ...(reason ? { intent: reason } : {}),
+      ...(discarded ? { tone: cancelled ? "info" : denied ? "warning" : "error" } : {}),
+      ...(denied ? { approved: "denied" } : tool.approved ? { approved: tool.approved } : {}),
+      collapsible: finished && children.length > 0,
+      collapsed: finished && !ctx.toolsExpandedAll,
+      preview: finished && children.length ? { lines: Math.max(3, ctx.settings.toolPreviewLines || 10) } : "none",
+      ...(approval ? buildInlineApprovalProps({ ...approval, title: t(locale, "draft.review") }, locale) : {}),
+    },
+    c: children,
+  };
+}
+
 export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: FleetIndex): TspNode {
   const locale = localeFromSettings(ctx.settings, ctx.locale);
   const baseId = `main.tool:${tool.toolCallId}`;
+  const draft = tool.draft?.kind ?? draftKind(tool.name);
+  if (draft) return buildDraftNode(baseId, tool, draft, ctx, locale);
   if (tool.subagent) return buildTaskNode(baseId, tool, tool.subagent, ctx, locale, index ?? fleetIndex(ctx.subagents ?? [tool.subagent]));
   if (tool.jobWait?.length && !tool.pendingApproval && !tool.media?.length && tool.status !== "failed" && tool.status !== "cancelled") {
     return buildJobWait(baseId, tool, tool.jobWait, ctx, locale);

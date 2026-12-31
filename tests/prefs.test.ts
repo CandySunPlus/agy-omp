@@ -181,8 +181,14 @@ describe("Native OMP Prefs Builder", () => {
       expect(row("omp:model").disabled).toBeUndefined();
       expect(row("ui:ompPrediction").disabled).toBeTruthy();
       expect(row("ui:ompPredictionTimeoutMs").control).toMatchObject({ k: "number", value: 5000 });
-      for (const id of ["ompPrediction", "ompAlternatives", "ompFind", "ompTools", "ompTodo", "ompBash"]) {
+      for (const id of ["ompPrediction", "ompAlternatives", "ompFind", "ompTools", "ompWrite", "ompEdit", "ompTodo", "ompBash"]) {
         expect(row(`ui:${id}`).control).toEqual({ k: "switch", on: false });
+      }
+      for (const [id, tool] of [["ompWrite", "omp_write"], ["ompEdit", "omp_edit"]] as const) {
+        const draft = row(`ui:${id}`);
+        expect(draft.label).toContain(tool);
+        expect(draft.hint).toContain("/new");
+        expect(draft.hint).toContain(locale === "en" ? "YOLO saves automatically" : "YOLO 模式自动保存");
       }
       for (const id of ["ompPrediction", "ompFind"]) {
         expect(row(`ui:${id}`).hint).toContain(locale === "en" ? "quota" : "额度");
@@ -211,6 +217,8 @@ describe("Native OMP Prefs Builder", () => {
       expect(row("omp:model").disabled).toMatch(/No chat models|Could not load|unavailable/);
       expect(row("omp:refresh").disabled).toBeUndefined();
       expect(row("ui:ompTools").disabled).toBeUndefined();
+      expect(row("ui:ompWrite").disabled).toBeUndefined();
+      expect(row("ui:ompEdit").disabled).toBeUndefined();
       expect(row("ui:ompTodo").disabled).toBeUndefined();
       if (process.platform !== "win32") expect(row("ui:ompBash").disabled).toBeUndefined();
       expect(row("ui:ompPrediction").disabled).toBeTruthy();
@@ -715,6 +723,22 @@ if [ "$1" = --version ]; then echo ${version}; else echo '{"models":[{"selector"
     } finally {
       if (path === undefined) delete process.env.PATH;
       else process.env.PATH = path;
+      h.dispose();
+    }
+  });
+
+  test("draft permissions reject non-booleans and persist independently of local lookups", async () => {
+    const h = createPrefsAppHarness({ ompWrite: "true", ompEdit: 1, ompTools: true });
+    try {
+      expect(h.app["settings"]).toMatchObject({ ompWrite: false, ompEdit: false });
+      h.internal.openConfigPicker("omp");
+      for (const [ompWrite, ompEdit] of [[true, false], [true, true], [false, true], [false, false]] as const) {
+        await h.app["applyPrefsChange"]("ui:ompWrite", ompWrite);
+        await h.app["applyPrefsChange"]("ui:ompEdit", ompEdit);
+        const next = new AgyOmpApp({ cwd: process.env.XDG_CONFIG_HOME!, splash: false });
+        expect(next["settings"]).toMatchObject({ ompWrite, ompEdit, ompTools: true });
+      }
+    } finally {
       h.dispose();
     }
   });

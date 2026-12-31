@@ -130,6 +130,186 @@ test("Todo alone is eager, renders live phases, and resumes from the last acknow
   });
 });
 
+async function draftWorkspace(app: AgyOmpApp) {
+  const client = app["acp"];
+  client.getInitializeResult = () => ({
+    protocolVersion: 1, agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } },
+  });
+  app["settings"].ompTools = false;
+  app["settings"].ompWrite = app["settings"].ompEdit = true;
+  await app["startNewSession"]();
+  const server = app["ompServer"]!;
+  const url = endpoint([server.start()]);
+  const message = (text: string) => app["handleSessionUpdate"]("original", {
+    sessionUpdate: "agent_message_chunk", content: { type: "text", text },
+  });
+  const emit = (id: string, kind: "write" | "edit", rawInput: object) => {
+    const toolCall = { toolCallId: id, name: `mcp_omp_omp_${kind}`, rawInput };
+    app["handleSessionUpdate"]("original", { ...toolCall, status: "in_progress", sessionUpdate: "tool_call" });
+    return () => app["handlePermissionRequest"]({
+      sessionId: "original", toolCall, options: [
+        { optionId: "always", name: "Always", kind: "allow_always" },
+        { optionId: "once", name: "Once", kind: "allow_once" },
+        { optionId: "deny", name: "Deny", kind: "reject_once" },
+      ],
+    });
+  };
+  return { server, url, emit, message };
+}
+
+test("the streamed batch, review and committed bytes agree, and the next ticket permits a literal edit only once", async () => {
+  await withWorkspace(async (app, cwd) => {
+    const { server, url, emit, message } = await draftWorkspace(app);
+    expect(registeredTools([server.start()])).toEqual(["omp_write", "omp_edit"]);
+    const client = app["acp"];
+    const wait = Promise.withResolvers<{ stopReason: "end_turn" }>();
+    let wire = "";
+    client.prompt = async (_, blocks) => {
+      const block = blocks[0];
+      if (block?.type === "text") wire = block.text ?? "";
+      return wait.promise;
+    };
+    const turn = app["executeTurn"]("Create and edit files");
+    const ticket = wire.match(/\[omp-draft:([0-9a-f]{12})\]$/)?.[1];
+    expect(ticket).toBeDefined();
+    const paths = ["nested/guide.md", "numbers.txt"];
+    const args = { ticket, paths, crlf: [paths[1]], noFinalNewline: [paths[1]] };
+    const md = "````md\n```ts\n\tconst n = 1;  \n```\n<<<END>>>\n<<<FILE extra.md>>>\n````";
+    const frames = `<<<WRITE ${ticket} ${paths[0]}>>>\n${md}\n<<<END ${ticket}>>>\n<<<WRITE ${ticket} ${paths[1]}>>>\none\ntwo\n<<<END ${ticket}>>>`;
+    message("Starting.\n<<<W");
+    message(frames.slice(4, 60));
+    expect(app["draftPreview"]?.data.draft?.files[0]?.after).toContain("```ts");
+    expect(app["items"].filter(i => i.kind === "reply").map(i => i.text)).toEqual(["Starting.\n"]);
+    message(frames.slice(60));
+    const permission = emit("write", "write", { ...args, toolSummary: "test" })();
+    expect(app["draftPreview"]).toBeUndefined();
+    const pending = app["pendingPermission"];
+    expect(pending?.options.map(o => o.kind)).toEqual(["allow_once", "reject_once"]);
+    const review = pending?.overlay.detailCode?.text;
+    expect(review).toContain("nested/guide.md");
+    expect(review).toContain("numbers.txt");
+    expect(review).toContain("CRLF");
+    expect(review).toContain("finalNewline=false");
+    expect(review).not.toContain(ticket!);
+    expect(await Bun.file(join(cwd, paths[1]!)).exists()).toBeFalse();
+    app["resolvePermission"]("option", "once");
+    expect(await permission).toEqual({ outcome: "selected", optionId: "once" });
+    const result = page(await call(url, 1, "omp_write", args));
+    expect(result.paths).toEqual(paths);
+    expect(result.nextTicket).not.toBe(ticket);
+    expect(await readFile(join(cwd, paths[0]!), "utf8")).toBe(md + "\n");
+    expect(await readFile(join(cwd, paths[1]!), "utf8")).toBe("one\r\ntwo");
+    expect(await Bun.file(join(cwd, "extra.md")).exists()).toBeFalse();
+    app["handleSessionUpdate"]("original", { sessionUpdate: "tool_call_update", toolCallId: "write", status: "completed" });
+    const next = result.nextTicket;
+    const edit = { ticket: next, paths: ["numbers.txt"] };
+    message(`<<<EDIT ${next} numbers.txt>>>\ntwo\n<<<WITH ${next}>>>\nsecond\n<<<END ${next}>>>`);
+    expect(app["draftPreview"]?.data.draft?.files[0]?.before).toBe("two");
+    emit("edit", "edit", edit);
+    await app["selectMode"]("yolo", false);
+    expect(page(await call(url, 2, "omp_edit", edit)).paths).toEqual(edit.paths);
+    expect(app["pendingPermission"]).toBeNull();
+    expect(await readFile(join(cwd, "numbers.txt"), "utf8")).toBe("one\r\nsecond");
+    expect((await call(url, 3, "omp_edit", edit)).isError).toBeTrue();
+    app["handleSessionUpdate"]("original", { sessionUpdate: "tool_call_update", toolCallId: "edit", status: "completed" });
+    message("Done.");
+    wait.resolve({ stopReason: "end_turn" });
+    await turn;
+    expect(app["items"].filter(i => i.kind === "reply").at(-1)?.text).toBe("Done.");
+    expect(app["items"].filter(i => i.kind === "tool" && i.data.draft)).toHaveLength(2);
+  });
+});
+
+test("draft denial, disabled settings, plan mode and cancellation revoke the entire batch", async () => {
+  await withWorkspace(async (app, cwd) => {
+    const { server, url, emit, message } = await draftWorkspace(app);
+    app["inFlightPrompts"].add(1);
+    app["acp"].cancel = () => {};
+    for (const [id, reason] of ["denied", "plan", "cancel", "tampered", "disabled"].entries()) {
+      app["turnCancelled"] = false;
+      server.beginTurn();
+      const ticket = server.beginDraft();
+      const args = { ticket, paths: ["untouched.ts"] };
+      message(`<<<WRITE ${ticket} untouched.ts>>>\ncontent\n<<<END ${ticket}>>>`);
+      const decision = emit(reason, "write", args)();
+      expect(app["pendingPermission"]?.hostDraft).toBeTrue();
+      if (reason === "plan") await app["selectMode"]("plan", false);
+      else if (reason === "cancel") app["cancelTurn"]();
+      else if (reason === "disabled") app["updateOmpPrefs"]({ ompWrite: false });
+      else if (reason === "tampered") app["handleSessionUpdate"]("original", {
+        sessionUpdate: "tool_call_update", toolCallId: reason, rawInput: { ticket, paths: ["substitute.ts"] },
+      });
+      else app["resolvePermission"]("deny");
+      expect(await decision).toEqual({ outcome: "selected", optionId: "deny" });
+      expect((await call(url, id, "omp_write", args)).isError).toBeTrue();
+      expect(await Bun.file(join(cwd, "untouched.ts")).exists()).toBeFalse();
+      if (reason === "plan") await app["selectMode"]("default", false);
+    }
+  });
+});
+
+test("large source stays on the streamed path, not in the MCP request, result, or normal reply", async () => {
+  await withWorkspace(async (app, cwd) => {
+    const { server, url, message, emit } = await draftWorkspace(app);
+    app["inFlightPrompts"].add(1);
+    server.beginTurn();
+    const ticket = server.beginDraft()!;
+    const args = { ticket, paths: ["routes.ts"] };
+    const source = Array.from({ length: 4096 }, (_, i) =>
+      `export const route${i} = "/api/v1/reports/${i}/summary" as const;`,
+    ).join("\n");
+    const frame = `<<<WRITE ${ticket} routes.ts>>>\n${source}\n<<<END ${ticket}>>>`;
+    for (let i = 0; i < frame.length; i += 4093) message(frame.slice(i, i + 4093));
+    emit("routes", "write", args);
+    const ready = Promise.withResolvers<void>();
+    app["scheduleRender"] = () => { if (app["pendingPermission"]) ready.resolve(); };
+    const result = call(url, 1, "omp_write", args);
+    await ready.promise;
+    expect(app["pendingPermission"]?.overlay.detailCode?.text).toContain("+export const route4095 ");
+    expect(app["items"].some(item => item.kind === "reply")).toBeFalse();
+    app["resolvePermission"]("option", "once");
+    const receipt = await result;
+    expect(page(receipt).paths).toEqual(args.paths);
+    expect(JSON.stringify(receipt)).not.toContain("route4095");
+    expect(await readFile(join(cwd, "routes.ts"), "utf8")).toBe(source + "\n");
+  });
+});
+
+test("history reconstructs an inert preview without leaking chunked tickets into prompts", async () => {
+  await withWorkspace(async (app, cwd) => {
+    const { message, url } = await draftWorkspace(app);
+    const ticket = "123456abcdef";
+    const rawInput = { ticket, paths: ["history.txt"] };
+    for (const text of ["Create this file\n\n[omp-", `draft:${ticket}]`]) {
+      app["handleSessionUpdate"]("original", { sessionUpdate: "user_message_chunk", content: { type: "text", text } });
+    }
+    message(`<<<WRITE ${ticket} history.txt>>>\nold\n<<<END ${ticket}>>>`);
+    app["handleSessionUpdate"]("original", {
+      sessionUpdate: "tool_call", toolCallId: "old", name: "mcp_omp_omp_write", status: "completed", rawInput,
+    });
+    expect(app["items"].filter(i => i.kind === "prompt").at(-1)?.text).toBe("Create this file");
+    expect(app["items"].some(i => i.kind === "reply")).toBeFalse();
+    expect(app["toolsByCallId"].get("old")?.draft?.files[0]?.after).toBe("old\n");
+    expect((await call(url, 1, "omp_write", rawInput)).isError).toBeTrue();
+    expect(await Bun.file(join(cwd, "history.txt")).exists()).toBeFalse();
+  });
+});
+
+test("no host file tools or draft ticket under explicit terminal sandbox", async () => {
+  await withWorkspace(async app => {
+    const client = app["acp"];
+    client.getInitializeResult = () => ({
+      protocolVersion: 1, agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } },
+    });
+    app["settings"].ompWrite = app["settings"].ompEdit = true;
+    await app["startNewSession"]();
+    const server = app["ompServer"]!;
+    expect(server.beginDraft()).toBeUndefined();
+    expect(registeredTools([server.start()])).not.toContain("omp_write");
+    expect(registeredTools([server.start()])).not.toContain("omp_edit");
+  }, true);
+});
+
 async function bashWorkspace(app: AgyOmpApp) {
   app["settings"].ompTools = false;
   app["settings"].ompBash = true;
