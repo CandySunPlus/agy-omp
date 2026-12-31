@@ -232,7 +232,7 @@ test("draft denial, disabled settings, plan mode and cancellation revoke the ent
       const args = { ticket, paths: ["untouched.ts"] };
       message(`<<<WRITE ${ticket} untouched.ts>>>\ncontent\n<<<END ${ticket}>>>`);
       const decision = emit(reason, "write", args)();
-      expect(app["pendingPermission"]?.hostDraft).toBeTrue();
+      expect(app["pendingPermission"]?.hostKind).toBe("draft");
       if (reason === "plan") await app["selectMode"]("plan", false);
       else if (reason === "cancel") app["cancelTurn"]();
       else if (reason === "disabled") app["updateOmpPrefs"]({ ompWrite: false });
@@ -245,6 +245,46 @@ test("draft denial, disabled settings, plan mode and cancellation revoke the ent
       expect(await Bun.file(join(cwd, "untouched.ts")).exists()).toBeFalse();
       if (reason === "plan") await app["selectMode"]("default", false);
     }
+  });
+});
+
+test("only disabling the active draft kind discards its preview and revokes its ticket", async () => {
+  await withWorkspace(async (app, cwd) => {
+    const { server, message, emit, url } = await draftWorkspace(app);
+    app["inFlightPrompts"].add(1);
+    server.beginTurn();
+    const ticket = server.beginDraft()!;
+    message(`<<<WRITE ${ticket} pending.txt>>>\npartial`);
+    const preview = app["draftPreview"]!.data;
+    app["updateOmpPrefs"]({ ompEdit: false });
+    message(` text\n<<<END ${ticket}>>>`);
+    expect(preview.draft?.files[0]?.after).toBe("partial text");
+    app["updateOmpPrefs"]({ ompWrite: false });
+    expect(preview.status).toBe("cancelled");
+    expect(preview.draft?.live).toBeFalse();
+    app["updateOmpPrefs"]({ ompWrite: true });
+    const args = { ticket, paths: ["pending.txt"] };
+    expect(await emit("late", "write", args)()).toEqual({ outcome: "cancelled" });
+    expect((await call(url, 1, "omp_write", args)).isError).toBeTrue();
+    expect(await Bun.file(join(cwd, "pending.txt")).exists()).toBeFalse();
+  });
+});
+
+test("ending a turn flushes a partial ordinary header; disposal cancels an unbound preview", async () => {
+  await withWorkspace(async app => {
+    const { server, message } = await draftWorkspace(app);
+    app["inFlightPrompts"].add(1);
+    server.beginTurn();
+    server.beginDraft();
+    message("Example:\n<<<W");
+    server.cancelTurn();
+    expect(app["items"].filter(i => i.kind === "reply").at(-1)?.text).toBe("Example:\n<<<W");
+    server.beginTurn();
+    message(`<<<WRITE ${server.beginDraft()} unused.txt>>>\nexample`);
+    const preview = app["draftPreview"]!.data;
+    server.dispose();
+    expect(preview.status).toBe("cancelled");
+    expect(preview.draft?.live).toBeFalse();
   });
 });
 
@@ -344,7 +384,7 @@ bashTest("YOLO approves matched Bash calls once with or without an upstream prom
     const { url, start, request } = await bashWorkspace(app);
     const input = { command: "printf local" };
     const waiting = request(start("waiting", input));
-    expect(app["pendingPermission"]?.hostBash).toBeTrue();
+    expect(app["pendingPermission"]?.hostKind).toBe("bash");
     await app["selectMode"]("yolo", false);
     expect(await waiting).toEqual({ outcome: "selected", optionId: "once" });
     expect(page(await call(url, 1, "omp_bash", input))).toMatchObject({ output: "local", exitCode: 0 });
@@ -364,7 +404,7 @@ bashTest("YOLO approves matched Bash calls once with or without an upstream prom
 
     await app["selectMode"]("default", false);
     const manual = request(start("manual", input));
-    expect(app["pendingPermission"]?.hostBash).toBeTrue();
+    expect(app["pendingPermission"]?.hostKind).toBe("bash");
     app["resolvePermission"]("deny");
     expect(await manual).toEqual({ outcome: "cancelled" });
     expect((await call(url, 6, "omp_bash", input)).isError).toBeTrue();
@@ -378,7 +418,7 @@ bashTest("a failed switch to YOLO leaves host commands gated", async () => {
     app["acp"].setMode = async () => { throw new Error("Mode rejected"); };
     await expect(app["selectMode"]("yolo", false)).rejects.toThrow("Mode rejected");
     const decision = request(start("manual", { command: "printf manual" }));
-    expect(app["pendingPermission"]?.hostBash).toBeTrue();
+    expect(app["pendingPermission"]?.hostKind).toBe("bash");
     app["resolvePermission"]("deny");
     expect(await decision).toEqual({ outcome: "cancelled" });
   });

@@ -1,5 +1,5 @@
 import type { DraftView } from "../acp/draft-stream.ts";
-import type { DraftFile } from "../tools/draft-files.ts";
+import type { DraftFile } from "../tools/draft-contract.ts";
 import type { TspNode } from "../tsp/types.ts";
 import type { DiffHunk } from "./diff-util.ts";
 import type { TranscriptContext } from "./transcript.ts";

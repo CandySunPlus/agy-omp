@@ -1,12 +1,13 @@
-import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { prepareDraft, type DraftFile, type DraftKind } from "../tools/draft-files.ts";
+import { type DraftFile, type DraftKind, MAX_DRAFT_FILES } from "../tools/draft-contract.ts";
+import { prepareDraft } from "../tools/draft-files.ts";
 import type { ToolBlock } from "../ui/transcript.ts";
-import { DraftStream, type DraftView } from "./draft-stream.ts";
+import { DRAFT_TICKET_PATTERN, DraftStream, type DraftView, isDraftTicket, newDraftTicket } from "./draft-stream.ts";
 
 export interface DraftHost {
   approve(tool: ToolBlock, signal: AbortSignal): Promise<boolean>;
   dismiss?(id: string): void;
+  discardPreview?(remainingText: string): void;
 }
 
 export function draftKind(name: string): DraftKind | undefined {
@@ -15,17 +16,17 @@ export function draftKind(name: string): DraftKind | undefined {
 }
 
 export function draftDefinition(kind: DraftKind) {
-  const paths = { type: "array", items: { type: "string", minLength: 1 }, maxItems: 16, uniqueItems: true };
+  const paths = { type: "array", items: { type: "string", minLength: 1 }, maxItems: MAX_DRAFT_FILES, uniqueItems: true };
   const operation = kind === "write"
-    ? "Create new workspace files only. Stream <<<WRITE TICKET path>>> then literal lines then <<<END TICKET>>>. Nonempty files end in LF by default."
-    : "Edit existing workspace files. Stream <<<EDIT TICKET path>>> then unique whole old lines, <<<WITH TICKET>>>, replacement lines, and <<<END TICKET>>>. Empty replacement deletes.";
+    ? "Create new workspace files from streamed WRITE frames."
+    : "Replace unique whole-line blocks in existing workspace files from streamed EDIT frames.";
   return {
     name: `omp_${kind}` as const,
-    description: `${operation} Use the current ticket. Put markers on separate lines in assistant text without fences. Stream one frame per path, then immediately call this tool once with paths in order, never the body. Requires approval unless YOLO is active. Use nextTicket for another batch. Never retry a denial or failure via another tool.`,
+    description: `${operation} Submit the current ticket and ordered paths for one batch approval (automatic in YOLO).`,
     inputSchema: {
       type: "object", required: ["ticket", "paths"], additionalProperties: false,
       properties: {
-        ticket: { type: "string", pattern: "^[a-f0-9]{12}$" },
+        ticket: { type: "string", pattern: DRAFT_TICKET_PATTERN },
         paths: { ...paths, minItems: 1, description: "Exact workspace-relative paths in frame order." },
         ...(kind === "write" ? {
           crlf: { ...paths, description: "Subset of paths to save with CRLF line endings." },
@@ -37,7 +38,7 @@ export function draftDefinition(kind: DraftKind) {
 }
 
 function pathList(value: unknown): value is string[] {
-  return Array.isArray(value) && value.length <= 16 && new Set(value).size === value.length &&
+  return Array.isArray(value) && value.length <= MAX_DRAFT_FILES && new Set(value).size === value.length &&
     value.every(path => typeof path === "string" && path.length > 0);
 }
 
@@ -51,7 +52,7 @@ interface Request {
 function input(kind: DraftKind, value: unknown): Request | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
   const { ticket, paths, crlf, noFinalNewline, toolSummary } = value as Record<string, unknown>;
-  if (typeof ticket !== "string" || !/^[a-f0-9]{12}$/.test(ticket) || !pathList(paths) || !paths.length ||
+  if (!isDraftTicket(ticket) || !pathList(paths) || !paths.length ||
       (toolSummary !== undefined && typeof toolSummary !== "string")) return;
   for (const key of Object.keys(value)) {
     if (key !== "ticket" && key !== "paths" && key !== "toolSummary" &&
@@ -116,7 +117,7 @@ export class DraftSession {
 
   beginTurn(): string {
     this.cancelTurn();
-    const ticket = randomBytes(6).toString("hex");
+    const ticket = newDraftTicket();
     this.batch = { ticket, stream: new DraftStream(ticket) };
     return ticket;
   }
@@ -125,10 +126,25 @@ export class DraftSession {
     this.revoke("Draft cancelled.");
   }
 
+  revokeDisabled(): void {
+    const kind = this.pending?.view.kind ?? this.view?.kind;
+    if (kind && !this.enabled(kind)) this.cancelTurn();
+  }
+
+  // Unrelated calls before the first frame leave the turn's ticket usable.
+  interrupt(): void {
+    if (this.pending || this.view) this.revoke("Another tool interrupted the draft.");
+  }
+
   private revoke(error: string): void {
+    const stream = this.batch?.stream;
     const pending = this.pending;
     this.batch = undefined;
     this.pending = undefined;
+    if (stream) {
+      const tail = stream.flush();
+      if (tail || stream.view) this.host.discardPreview?.(tail);
+    }
     if (pending) {
       pending.tool.draft = { ...pending.view, error };
       pending.calling?.abort();
@@ -143,7 +159,6 @@ export class DraftSession {
 
   flush(): string { return this.batch?.stream.flush() ?? ""; }
   get view(): DraftView | undefined { return this.batch?.stream.view; }
-  get activeKind(): DraftKind | undefined { return this.pending?.view.kind ?? this.view?.kind; }
 
   private active(entry: Pending): boolean {
     const { tool, id, view, request } = entry;
@@ -161,10 +176,7 @@ export class DraftSession {
       if (tool !== entry.tool || !this.active(entry)) this.revoke(invalid);
       return;
     }
-    if (!kind) {
-      if (this.pending || this.view) this.revoke("Another tool interrupted the draft.");
-      return;
-    }
+    if (!kind) return this.interrupt();
 
     const batch = this.batch;
     this.batch = undefined;

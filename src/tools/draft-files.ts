@@ -7,17 +7,10 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { allowedPath } from "./contract.ts";
+import {
+  type DraftFile, type DraftKind, INVALID_DRAFT_TEXT, MAX_DRAFT_BYTES, MAX_DRAFT_FILES, MAX_EDIT_BYTES, SOURCE_CONTROL,
+} from "./draft-contract.ts";
 import { editDraft } from "./draft-edit.ts";
-
-export type DraftKind = "write" | "edit";
-export interface DraftFile {
-  path: string;
-  before?: string;
-  after: string;
-  line?: number;
-  eol?: "lf" | "crlf";
-  finalNewline?: boolean;
-}
 
 interface Directory {
   path: string;
@@ -141,7 +134,7 @@ function checkFile(actual: BigIntStats | undefined, expected: BigIntStats, moved
 
 function readBytes(path: string, stat: BigIntStats) {
   if (!stat.isFile() || stat.nlink !== 1n) throw new Error("Draft edits require regular files without links");
-  if (stat.size > 2n * 1024n * 1024n) throw new Error("Draft source exceeds 2 MiB");
+  if (stat.size > MAX_EDIT_BYTES) throw new Error(`Draft source exceeds ${MAX_EDIT_BYTES / (1024 * 1024)} MiB`);
   const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | noFollow);
   try {
     checkFile(fstatSync(fd, { bigint: true }), stat);
@@ -173,13 +166,13 @@ function prepareFile(dir: Directory, name: string, kind: DraftKind, file: DraftF
     const bytes = readBytes(path, stat);
     if (!isUtf8(bytes)) throw new Error("Draft source must be valid UTF-8");
     const source = bytes.toString("utf8");
-    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(source)) throw new Error("Draft source is not plain text");
+    if (SOURCE_CONTROL.test(source)) throw new Error("Draft source is not plain text");
     const before = { stat, digest: createHash("sha256").update(bytes).digest() };
     return { dir, name, before, ...editDraft(source, file) };
   }
   if (stat) throw new Error("Draft destination already exists");
   const { path: relative, after, eol = "lf" } = file;
-  if (file.before !== undefined || /[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]/u.test(after)) throw new Error("Invalid draft text");
+  if (file.before !== undefined || INVALID_DRAFT_TEXT.test(after)) throw new Error("Invalid draft text");
   return { dir, name, text: eol === "crlf" ? after.replaceAll("\n", "\r\n") : after,
     file: { path: relative, after, eol, finalNewline: after.endsWith("\n") } };
 }
@@ -266,7 +259,7 @@ export function prepareDraft(cwd: string, kind: DraftKind, files: readonly Draft
   files: readonly DraftFile[];
   commit(signal: AbortSignal): void;
 } {
-  if (!files.length || files.length > 16) throw new Error("Expected 1–16 draft files");
+  if (!files.length || files.length > MAX_DRAFT_FILES) throw new Error(`Expected 1–${MAX_DRAFT_FILES} draft files`);
   const root: Directory = { path: realpathSync(cwd), name: "" };
   const dirs = new Map([[root.path, root]]);
   const paths = new Set<string>();
@@ -274,7 +267,7 @@ export function prepareDraft(cwd: string, kind: DraftKind, files: readonly Draft
   const entries = files.map(file => {
     const { path, before, after } = file;
     size += Buffer.byteLength(path) + Buffer.byteLength(before ?? "") + Buffer.byteLength(after);
-    if (size > 512 * 1024) throw new Error("Draft exceeds 512 KiB");
+    if (size > MAX_DRAFT_BYTES) throw new Error(`Draft exceeds ${MAX_DRAFT_BYTES / 1024} KiB`);
     if (path.length > 4096 || !allowedPath(path) || /[\\:\x7f-\x9f\ud800-\udfff]/u.test(path) || path.startsWith("~") ||
         (process.platform === "win32" && path.includes("~"))) throw new Error("Draft path not permitted");
     const parts = path.split("/");

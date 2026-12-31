@@ -1,11 +1,9 @@
-import type { DraftFile } from "./draft-files.ts";
-
-const invalidSnippet = /[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]/u;
+import { type DraftFile, INVALID_DRAFT_TEXT } from "./draft-contract.ts";
 
 export function editDraft(source: string, file: DraftFile): { text: string; file: DraftFile } {
   const { path, before, after } = file;
   if (!before) throw new Error(`Expected a nonempty old block in ${path}`);
-  if (invalidSnippet.test(before) || invalidSnippet.test(after)) throw new Error(`Invalid edit text in ${path}`);
+  if (INVALID_DRAFT_TEXT.test(before) || INVALID_DRAFT_TEXT.test(after)) throw new Error(`Invalid edit text in ${path}`);
   if (before === after) throw new Error(`Edit makes no change in ${path}`);
   if (source.includes("\0")) throw new Error(`Cannot edit binary file ${path}`);
   const crlf = source.includes("\r");

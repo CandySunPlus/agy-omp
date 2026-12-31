@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DraftStream } from "../src/acp/draft-stream.ts";
+import { DraftStream, stripDraftTicket, withDraftTicket } from "../src/acp/draft-stream.ts";
 
 const ticket = "abc123def456";
 const other = "fed654cba321";
@@ -7,6 +7,17 @@ const write = `<<<WRITE ${ticket} a>>>`;
 const edit = `<<<EDIT ${ticket} a>>>`;
 const separator = `<<<WITH ${ticket}>>>`;
 const end = `<<<END ${ticket}>>>`;
+
+test("replay strips only a complete ticket suffix and preserves quoted examples and whitespace", () => {
+  const prompt = `Example:\n\n[omp-draft:${other}]\nKeep this line.  \n`;
+  const tagged = withDraftTicket(prompt, ticket);
+  let text = "";
+  for (const chunk of [tagged.slice(0, -4), tagged.slice(-4)]) text = stripDraftTicket(text + chunk);
+  expect(text).toBe(prompt);
+  for (const literal of [`${tagged}\n`, `${prompt}\n\n[omp-draft:abc123def45g]`, `Example:\n[omp-draft:${ticket}]`]) {
+    expect(stripDraftTicket(literal)).toBe(literal);
+  }
+});
 
 describe("DraftStream", () => {
   test("returns prose immediately, holding only a possible matching header at line start", () => {

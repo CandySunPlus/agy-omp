@@ -1,4 +1,7 @@
-import type { DraftFile, DraftKind } from "../tools/draft-files.ts";
+import { randomBytes } from "node:crypto";
+import {
+  DRAFT_CONTROL, type DraftFile, type DraftKind, MAX_DRAFT_BYTES, MAX_DRAFT_FILES, UNPAIRED_SURROGATE,
+} from "../tools/draft-contract.ts";
 
 export interface DraftView {
   kind: DraftKind;
@@ -7,11 +10,33 @@ export interface DraftView {
   error?: string;
 }
 
-const MAX_BYTES = 512 * 1024;
-const MAX_FILES = 16;
-const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
+const TICKET_BYTES = 6;
+const TICKET = `[a-f0-9]{${TICKET_BYTES * 2}}`;
+export const DRAFT_TICKET_PATTERN = `^${TICKET}$`;
+const VALID_TICKET = new RegExp(DRAFT_TICKET_PATTERN);
+const PROMPT_PREFIX = "\n\n[omp-draft:";
 // Unticketed markers are ordinary source, e.g. documentation of the wire format.
-const RESERVED = /^<<<(?:WRITE|EDIT|WITH|END) [a-f0-9]{12}(?:\s|>|$)/;
+const RESERVED = new RegExp(`^<<<(?:WRITE|EDIT|WITH|END) ${TICKET}(?:\\s|>|$)`);
+
+export function newDraftTicket(): string {
+  return randomBytes(TICKET_BYTES).toString("hex");
+}
+
+export function isDraftTicket(value: unknown): value is string {
+  return typeof value === "string" && VALID_TICKET.test(value);
+}
+
+export function withDraftTicket(text: string, ticket: string): string {
+  return `${text}${PROMPT_PREFIX}${ticket}]`;
+}
+
+export function stripDraftTicket(text: string): string {
+  if (!text.endsWith("]")) return text;
+  const start = text.length - 1 - TICKET_BYTES * 2;
+  const prefix = start - PROMPT_PREFIX.length;
+  if (prefix < 0 || !text.startsWith(PROMPT_PREFIX, prefix) || !isDraftTicket(text.slice(start, -1))) return text;
+  return text.slice(0, prefix);
+}
 
 export class DraftStream {
   private readonly write: string;
@@ -96,11 +121,11 @@ export class DraftStream {
       this.bytes += Buffer.byteLength(part) + (newline < 0 ? 0 : 1);
       if (this.highSurrogate && /^[\uDC00-\uDFFF]/.test(part)) this.bytes -= 2;
       this.highSurrogate = newline < 0 && /[\uD800-\uDBFF]$/.test(part);
-      if (this.bytes > MAX_BYTES) {
-        this.error = "Draft exceeds 512 KiB";
+      if (this.bytes > MAX_DRAFT_BYTES) {
+        this.error = `Draft exceeds ${MAX_DRAFT_BYTES / 1024} KiB`;
         return;
       }
-      if (CONTROL.test(part)) {
+      if (DRAFT_CONTROL.test(part)) {
         this.error = "Invalid control character in draft";
         return;
       }
@@ -113,7 +138,7 @@ export class DraftStream {
   }
 
   private line(line: string): void {
-    if (/[\uD800-\uDFFF]/u.test(line)) {
+    if (UNPAIRED_SURROGATE.test(line)) {
       this.error = "Invalid Unicode in draft";
       return;
     }
@@ -127,8 +152,8 @@ export class DraftStream {
       const path = line.slice(prefix.length, -3);
       if (!path || path !== path.trim() || path.includes("\t") || path.includes(">>>")) {
         this.error = "Invalid draft path";
-      } else if (this.files.length >= MAX_FILES) {
-        this.error = "Draft exceeds 16 files";
+      } else if (this.files.length >= MAX_DRAFT_FILES) {
+        this.error = `Draft exceeds ${MAX_DRAFT_FILES} files`;
       } else if (this.files.some((file) => file.path === path)) {
         this.error = "Duplicate draft path";
       } else {

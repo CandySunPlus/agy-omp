@@ -29,7 +29,7 @@ test("new chats describe only registered draft operations and keep lookups separ
     expect(mixed).not.toContain("Use native edits/writes");
     expect(mixed).toContain("[omp-draft:T]");
     expect(mixed).toContain("nextTicket");
-    expect(mixed).toMatch(/Never bypass.*denial.*cancellation.*failure/);
+    expect(mixed).toMatch(/denial.*cancellation.*failure.*stop.*Never bypass/);
   } finally {
     if (original === undefined) delete process.env.AGY_OMP_GUIDANCE;
     else process.env.AGY_OMP_GUIDANCE = original;

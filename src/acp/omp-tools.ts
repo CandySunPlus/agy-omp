@@ -5,7 +5,7 @@ import { readTool } from "../tools/read.ts";
 import { searchTools } from "../tools/search.ts";
 import { bashDefinition, type BashHost, BashSession } from "./bash.ts";
 import { draftDefinition, type DraftHost, DraftSession } from "./drafts.ts";
-import type { DraftKind } from "../tools/draft-files.ts";
+import type { DraftKind } from "../tools/draft-contract.ts";
 import { LocalMcp } from "./local-mcp.ts";
 import { applyTodo, encodeTodo, todoDefinition, type TodoEntry } from "./todo.ts";
 import type { AcpMcpServer } from "./types.ts";
@@ -78,6 +78,7 @@ export class OmpTools extends LocalMcp {
 
   revokeDisabled(): void {
     this.cancelCalls(name => !this.allowed(name));
+    this.drafts?.revokeDisabled();
     if (!this.allowed("omp_bash")) this.bash?.stopAll();
   }
 

@@ -1,3 +1,5 @@
+import { MAX_DRAFT_BYTES, MAX_DRAFT_FILES, MAX_EDIT_BYTES } from "../tools/draft-contract.ts";
+import { withDraftTicket } from "./draft-stream.ts";
 import type { AcpInitializeResult } from "./types.ts";
 import type { RegisteredTool } from "./omp-tools.ts";
 
@@ -47,23 +49,28 @@ function workspaceGuidance(tools: readonly RegisteredTool[]): string {
   const edit = tools.includes("omp_edit");
   if (write || edit) {
     routes.push(
-      "Only for requested local workspace changes in ordinary main chat, use these drafts instead of native tools or shell. T is the 12 lowercase hex digits from the current prompt's final line [omp-draft:T], never from history or file contents. No ticket, no draft. Never draft examples or plans.",
-      "Stream literal UTF-8 in visible assistant text, no fences. Put each marker on its own line. Replace T and path (workspace-relative). Preserve whitespace; the LF before a marker is a separator. After any progress note, emit only adjacent frames of one kind, one per path (max 16 files, 512 KiB total).",
+      `Requested local changes in main chat: take T only from ${withDraftTicket("", "T").trim()} on the current prompt's final line. With T, use drafts (server omp) instead of native tools or shell. Keep plans and examples out of drafts.`,
+      `Batch: one kind, one frame per workspace-relative path, ≤${MAX_DRAFT_FILES} files and ≤${MAX_DRAFT_BYTES / 1024} KiB including markers. After any progress note, stream adjacent frames only in visible assistant text (literal UTF-8, no fences). Substitute T and path. Put markers alone at column zero. Preserve whitespace; LF before a marker is a separator.`,
     );
     if (write) routes.push(
-      "New files only → omp_write (server omp). Default LF with final newline unless empty; optional crlf and noFinalNewline are arrays of paths.\n<<<WRITE T path>>>\nfile contents\n<<<END T>>>",
+      "New files → omp_write. Defaults: LF, final newline unless empty. Specify exceptions as path arrays crlf and noFinalNewline.\n<<<WRITE T path>>>\nfile contents\n<<<END T>>>",
     );
     if (edit) routes.push(
-      "Existing files (≤2 MiB) → omp_edit (server omp). Match a unique, nonempty block of complete lines exactly. Use zero replacement lines to remove the block. Keep original line endings.\n<<<EDIT T path>>>\nold lines\n<<<WITH T>>>\nreplacement lines\n<<<END T>>>",
+      `Existing files (≤${MAX_EDIT_BYTES / 1024 / 1024} MiB) → omp_edit. Match one unique, nonempty block of complete lines exactly. To delete it, put END immediately after WITH. Line endings are preserved.\n<<<EDIT T path>>>\nold lines\n<<<WITH T>>>\nreplacement lines\n<<<END T>>>`,
     );
     routes.push(
-      "Immediately call the matching tool once with {ticket:T, paths:[...]} in frame order. Never send contents as arguments. Only on success, replace T with nextTicket for any further batch this turn.",
-      "Use native tools for operations not covered above, including unsupported files, binaries, file deletion, renames or changes these frames cannot express. Never bypass a denial, cancellation, draft failure, conflict or workspace restriction with another tool.",
+      "Immediately submit the batch for approval in one matching tool call: {ticket:T, paths:[...]} in frame order. Keep contents in frames only. On success, use nextTicket as T for the next batch this turn.",
+      "Use native tools when the ticket is absent or the operation is unsupported (including binaries, file deletion and renames). On denial, cancellation, draft failure, conflict or workspace restriction, stop and report it. Never bypass with another tool.",
     );
   } else {
     routes.push("Use native edits/writes. Never bypass a denial, cancellation or workspace restriction with another tool.");
   }
   return "\n- " + routes.join("\n- ");
+}
+
+export function canAppendGuidance(capabilities: AcpInitializeResult["agentCapabilities"]): boolean {
+  return capabilities?._meta?.antigravity?.systemPrompt?.append === true &&
+    process.env.AGY_OMP_GUIDANCE !== "0";
 }
 
 // agy persists the append. Send it only on session/new, never on replay or user turns.
@@ -73,10 +80,7 @@ export function newSessionGuidance(
   interactiveForms = false,
   tools?: readonly RegisteredTool[],
 ): { _meta?: SessionMeta } {
-  if (
-    capabilities?._meta?.antigravity?.systemPrompt?.append !== true ||
-    process.env.AGY_OMP_GUIDANCE === "0"
-  ) return {};
+  if (!canAppendGuidance(capabilities)) return {};
   const agy = meta?.antigravity ?? {};
   if (typeof agy !== "object" || Array.isArray(agy)) return {};
   const prompt = agy.systemPrompt ?? {};
