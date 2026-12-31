@@ -637,6 +637,7 @@ export class AgyOmpApp {
   private acpStderrTail: string[] = [];
   private agentRestarting = false;
   private shutdownPromise: Promise<void> | null = null;
+  private detachProcessListeners?: () => void;
   private exitProcess: (code: number) => void = (code) => process.exit(code);
   private agentName = "Antigravity";
   private agentVersion = "";
@@ -927,25 +928,33 @@ export class AgyOmpApp {
   }
 
   async run(): Promise<void> {
-    process.on("SIGINT", () => {
-      void this.shutdown(false, { hungUp: false, printResumeHint: true, exitCode: 0 });
-    });
-    process.on("SIGTERM", () => {
-      void this.shutdown(false, { hungUp: true, printResumeHint: false, exitCode: 143 });
-    });
+    const interrupt = () => void this.shutdown();
+    const terminate = () => void this.shutdown(false, { hungUp: true, printResumeHint: false, exitCode: 143 });
+    const hangup = () => void this.shutdown(false, { hungUp: true, printResumeHint: false, exitCode: 129 });
+    const suspend = () => {
+      this.tsp.suspend();
+      process.kill(process.pid, "SIGSTOP");
+    };
+    const resume = () => this.tsp.resume();
+
+    process.on("SIGINT", interrupt);
+    process.on("SIGTERM", terminate);
     if (process.platform !== "win32") {
-      process.on("SIGTSTP", () => {
-        this.tsp.suspend();
-        process.kill(process.pid, "SIGSTOP");
-      });
-      process.on("SIGCONT", () => this.tsp.resume());
-      process.on("SIGHUP", () => {
-        void this.shutdown(false, { hungUp: true, printResumeHint: false, exitCode: 129 });
-      });
+      process.on("SIGTSTP", suspend);
+      process.on("SIGCONT", resume);
+      process.on("SIGHUP", hangup);
     }
-    process.stdin.once("end", () => {
-      void this.shutdown(false, { hungUp: true, printResumeHint: false, exitCode: 129 });
-    });
+    process.stdin.once("end", hangup);
+    this.detachProcessListeners = () => {
+      process.off("SIGINT", interrupt);
+      process.off("SIGTERM", terminate);
+      if (process.platform !== "win32") {
+        process.off("SIGTSTP", suspend);
+        process.off("SIGCONT", resume);
+        process.off("SIGHUP", hangup);
+      }
+      process.stdin.off("end", hangup);
+    };
 
     // 1. Open animated startup splash (or direct inline OMP-role TSP surface)
     if (this.shouldStartWithSplash()) {
@@ -1194,6 +1203,8 @@ export class AgyOmpApp {
   shutdown(keepTranscript = false, options: ShutdownOptions = {}): Promise<void> {
     if (this.disposed) return this.shutdownPromise ?? Promise.resolve();
     this.disposed = true;
+    this.detachProcessListeners?.();
+    this.detachProcessListeners = undefined;
     this.prediction.cancel();
     const bash = this.ompServer?.bash;
     this.disposeSessionTools();

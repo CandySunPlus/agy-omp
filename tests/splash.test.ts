@@ -436,31 +436,31 @@ interface AppHarnessInternal {
     stop: () => void;
     shutdown: (sessionId?: string | null) => Promise<void>;
   };
-  disposed: boolean;
+  exitProcess: (code: number) => void;
   shutdownPromise: Promise<void> | null;
   splashActive: boolean;
   splashExiting: boolean;
   splashStartedAt: number;
   splashStage: StartupSplashStage;
   tspHelloReceived: boolean;
-  clearSplashTimers: () => void;
   handleKey: (key: KeyEvent) => void;
   handleTspEvent: (ev: TspEvent) => void;
   onHelloCallback: () => void;
 }
 
-const tempDirs: string[] = [];
+const apps = new Map<AgyOmpApp, string>();
 const origXdgConfig = process.env.XDG_CONFIG_HOME;
 
-afterEach(() => {
+afterEach(async () => {
+  for (const [app, dir] of apps) {
+    await app.shutdown(false, { printResumeHint: false });
+    rmSync(dir, { recursive: true, force: true });
+  }
+  apps.clear();
   if (origXdgConfig === undefined) {
     delete process.env.XDG_CONFIG_HOME;
   } else {
     process.env.XDG_CONFIG_HOME = origXdgConfig;
-  }
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -471,7 +471,6 @@ function createSplashAppHarness(opts?: {
   cliSplash?: boolean;
 }) {
   const dir = mkdtempSync(join(tmpdir(), "agy-omp-splash-"));
-  tempDirs.push(dir);
   process.env.XDG_CONFIG_HOME = dir;
   const settingsDir = join(dir, "agy-omp");
   mkdirSync(settingsDir, { recursive: true });
@@ -493,6 +492,8 @@ function createSplashAppHarness(opts?: {
   const internal = app as unknown as AppHarnessInternal;
 
   const events: Array<{ type: string; data?: unknown }> = [];
+  internal.exitProcess = code => events.push({ type: "exit", data: code });
+  apps.set(app, dir);
   let reduceMotion = opts?.reduceMotion ?? false;
   let acpResolveStart: (() => void) | null = null;
   let acpRejectStart: ((err: Error) => void) | null = null;
@@ -556,10 +557,6 @@ function createSplashAppHarness(opts?: {
     },
     resolveAcpStart: () => acpResolveStart?.(),
     rejectAcpStart: (err: Error) => acpRejectStart?.(err),
-    dispose: () => {
-      internal.clearSplashTimers();
-      internal.disposed = true;
-    },
   };
 }
 
@@ -579,7 +576,6 @@ describe("AgyOmpApp startup splash lifecycle", () => {
     expect(h.internal.splashActive).toBe(false);
     h.resolveAcpStart();
     await run;
-    h.dispose();
   });
 
   test("progresses through stages and transitions cleanly to inline acp with draft focus", async () => {
@@ -637,8 +633,6 @@ describe("AgyOmpApp startup splash lifecycle", () => {
     expect(payload.transOpts.stylesheet.name).toBe("agy-omp");
     expect(payload.transOpts.extraOps).toEqual([["focus", DRAFT_EDITOR_ID]]);
     expect(payload.transOpts.keepPrevious).toBe(false);
-
-    h.dispose();
   });
 
   test("skips splash immediately via Enter, Space, Escape, or pointer skip action", async () => {
@@ -694,7 +688,7 @@ describe("AgyOmpApp startup splash lifecycle", () => {
 
       h.resolveAcpStart();
       await runPromise;
-      h.dispose();
+      await h.app.shutdown(false, { printResumeHint: false });
     }
   });
 
@@ -707,7 +701,7 @@ describe("AgyOmpApp startup splash lifecycle", () => {
     expect(h1.events.some((e) => e.type === "tsp.transition")).toBe(true);
     h1.resolveAcpStart();
     await run1;
-    h1.dispose();
+    await h1.app.shutdown(false, { printResumeHint: false });
 
     const h2 = createSplashAppHarness();
     const run2 = h2.app.run();
@@ -716,7 +710,6 @@ describe("AgyOmpApp startup splash lifecycle", () => {
     expect(h2.events.some((e) => e.type === "tsp.transition")).toBe(true);
     h2.resolveAcpStart();
     await run2;
-    h2.dispose();
   });
 
   test("dismisses splash immediately on ACP connect error so notice is visible", async () => {
@@ -735,35 +728,45 @@ describe("AgyOmpApp startup splash lifecycle", () => {
     };
     const errText = JSON.stringify(payload.transOpts.regions.main);
     expect(errText).toContain("agy binary missing");
-    h.dispose();
+  });
+
+  test("shutting down one app leaves only the other live app's listeners", async () => {
+    const listeners = () => [
+      process.stdin.listeners("end"),
+      ...["SIGINT", "SIGTERM", "SIGHUP", "SIGTSTP", "SIGCONT"].map(signal => process.listeners(signal)),
+    ];
+    const original = listeners();
+    const first = createSplashAppHarness();
+    const second = createSplashAppHarness();
+    const runFirst = first.app.run();
+    const firstOnly = listeners();
+    const runSecond = second.app.run();
+    second.rejectAcpStart(new Error("offline"));
+    await runSecond;
+    await second.app.shutdown(false, { printResumeHint: false });
+    expect(listeners()).toEqual(firstOnly);
+    first.resolveAcpStart();
+    await runFirst;
+    await first.app.shutdown(false, { printResumeHint: false });
+    expect(listeners()).toEqual(original);
   });
 
   test("handles Ctrl+C clean exit while splash is active", async () => {
     const h = createSplashAppHarness();
-    void h.app.run();
+    const run = h.app.run();
     expect(h.internal.splashActive).toBe(true);
+    h.internal.handleKey({
+      name: "c",
+      ctrl: true,
+      alt: false,
+      shift: false,
+      meta: false,
+    });
+    await h.internal.shutdownPromise;
+    h.resolveAcpStart();
+    await run;
 
-    const origExit = process.exit;
-    const exitCodes: number[] = [];
-    process.exit = ((code?: number) => {
-      exitCodes.push(code ?? 0);
-    }) as typeof process.exit;
-
-    try {
-      h.internal.handleKey({
-        name: "c",
-        ctrl: true,
-        alt: false,
-        shift: false,
-        meta: false,
-      });
-      await h.internal.shutdownPromise;
-    } finally {
-      process.exit = origExit;
-      h.dispose();
-    }
-
-    expect(exitCodes).toEqual([0]);
+    expect(h.events.filter(e => e.type === "exit")).toEqual([{ type: "exit", data: 0 }]);
     expect(h.internal.splashActive).toBe(false);
     expect(h.events.some((e) => e.type === "acp.shutdown")).toBe(true);
     expect(h.events.some((e) => e.type === "tsp.close")).toBe(true);
