@@ -2178,7 +2178,15 @@ export class AgyOmpApp {
         (call.name === "update_steps" || call.title === "Run update_steps" || call.title === "update_steps") &&
         !this.toolsByCallId.has(id);
       const isTodo = !isSteps && !this.toolsByCallId.has(id) && isTodoCall(call);
-      if (isSteps || isTodo) drafts?.interrupt();
+      if (drafts && (isSteps || isTodo)) {
+        // Display aliases do not identify a local tool. Only the registered
+        // checklist can interleave before an edit binds to its ACP call.
+        if (isTodo && call.name === "mcp_omp_omp_todo" && this.ompServer?.todoEnabled) {
+          drafts.interruptForTodo();
+        } else {
+          drafts.interrupt();
+        }
+      }
       if ((isSteps || isTodo) && call.status !== "failed" && call.status !== "completed") {
         this.pendingSteps.set(id, call);
         return;
@@ -2311,9 +2319,12 @@ export class AgyOmpApp {
             title: update.title,
           });
         }
-        const reply = !this.busy && update.sessionUpdate === "tool_call" ? this.activeTextItem : null;
+        // A replayed Todo closes the reply and may insert a plan or update
+        // one in place. replayDraft still requires the exact ticket and paths.
+        const reply = !this.busy && update.sessionUpdate === "tool_call" && draftKind(update.name ?? "")
+          ? this.items.at(this.items.at(-1)?.kind === "plan" ? -2 : -1) : undefined;
         const tool = this.upsertToolCall(update, now);
-        if (reply && draftKind(tool.name)) {
+        if (reply?.kind === "reply") {
           reply.text = replayDraft(tool, reply.text);
           if (!reply.text.trim()) {
             const index = this.items.indexOf(reply);

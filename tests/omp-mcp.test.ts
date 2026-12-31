@@ -157,6 +157,114 @@ async function draftWorkspace(app: AgyOmpApp) {
   return { server, url, emit, message };
 }
 
+test("a streamed edit survives local Todo done/start, still requires approval, and replays without raw frames", async () => {
+  await withWorkspace(async (app, cwd) => {
+    app["settings"].ompTodo = true;
+    const { server, url, message, emit } = await draftWorkspace(app);
+    app["inFlightPrompts"].add(1);
+    server.beginTurn();
+    const ticket = server.beginDraft()!;
+    const entries = ["Inspect", "Edit"];
+    await call(url, 1, "omp_todo", { op: "init", items: entries });
+    const path = "sample.ts";
+    const args = { ticket, paths: [path] };
+    const frame = `<<<EDIT ${ticket} ${path}>>>\nconst price = 321;\n<<<WITH ${ticket}>>>\nconst price = 42;\n<<<END ${ticket}>>>`;
+    message(frame);
+    const todo = async (id: number, op: string, task: string) => {
+      const toolCallId = `todo-${id}`;
+      const rawInput = { op, task };
+      app["handleSessionUpdate"]("original", {
+        sessionUpdate: "tool_call", toolCallId, name: "mcp_omp_omp_todo", rawInput, status: "in_progress",
+      });
+      const rawOutput = await call(url, id, "omp_todo", rawInput);
+      app["handleSessionUpdate"]("original", {
+        sessionUpdate: "tool_call_update", toolCallId, status: "completed", rawOutput,
+      });
+      return rawOutput;
+    };
+    await todo(2, "done", "Inspect");
+    const snapshot = await todo(3, "start", "Edit");
+    expect(app["latestPlanEntries"].map(e => e.status)).toEqual(["completed", "in_progress"]);
+    const decision = emit("edit", "edit", args)();
+    expect(app["pendingPermission"]?.overlay.detailCode?.text).toContain("-const price = 321;\n+const price = 42;");
+    expect(await readFile(join(cwd, path), "utf8")).toBe("// local\nconst price = 321;\n");
+    app["resolvePermission"]("option", "once");
+    expect(await decision).toMatchObject({ outcome: "selected", optionId: "once" });
+    expect(page(await call(url, 4, "omp_edit", args)).paths).toEqual([path]);
+    expect(await readFile(join(cwd, path), "utf8")).toBe("// local\nconst price = 42;\n");
+    expect((await call(url, 5, "omp_edit", args)).isError).toBeTrue();
+
+    app["inFlightPrompts"].clear();
+    await app["startNewSession"]();
+    message(frame);
+    app["handleSessionUpdate"]("original", {
+      sessionUpdate: "tool_call", toolCallId: "history-todo", name: "mcp_omp_omp_todo", status: "completed", rawOutput: snapshot,
+    });
+    app["handleSessionUpdate"]("original", {
+      sessionUpdate: "tool_call", toolCallId: "history-edit", name: "mcp_omp_omp_edit", status: "completed", rawInput: args,
+    });
+    expect(app["items"].some(item => item.kind === "reply" && item.text.includes("<<<EDIT"))).toBeFalse();
+    expect(app["toolsByCallId"].get("history-edit")?.draft?.files[0]?.after).toBe("const price = 42;");
+  });
+});
+
+test("only registered, enabled, explicitly named local Todo calls can interleave before binding", async () => {
+  await withWorkspace(async (app, cwd) => {
+    app["settings"].ompTodo = true;
+    const { server, url, message, emit } = await draftWorkspace(app);
+    app["inFlightPrompts"].add(1);
+    for (const [id, tool] of [
+      { title: "Run mcp_omp_omp_todo" },
+      { name: "update_steps" },
+      { name: "mcp_omp_omp_todo", rawInput: { server: "foreign" } },
+      { name: "mcp_omp_omp_read" },
+      { name: "mcp_omp_omp_todo", disabled: true },
+    ].entries()) {
+      server.beginTurn();
+      const ticket = server.beginDraft()!;
+      const args = { ticket, paths: ["new.ts"] };
+      message(`<<<WRITE ${ticket} new.ts>>>\ntext\n<<<END ${ticket}>>>`);
+      const { disabled, ...data } = tool;
+      if (disabled) app["updateOmpPrefs"]({ ompTodo: false });
+      app["handleSessionUpdate"]("original", {
+        sessionUpdate: "tool_call", toolCallId: `other-${id}`, status: "in_progress", ...data,
+      });
+      expect(await emit(`write-${id}`, "write", args)()).toEqual({ outcome: "cancelled" });
+      const result = await call(url, id, "omp_write", args);
+      expect(result.isError).toBeTrue();
+      expect(result.content[0].text).toMatch(/interrupt/i);
+      expect(app["toolsByCallId"].get(`write-${id}`)?.draft?.error).toMatch(/interrupt/i);
+    }
+    expect(await Bun.file(join(cwd, "new.ts")).exists()).toBeFalse();
+  });
+});
+
+test("turning on an unregistered Todo cannot grant an exception, and a bound approval stays exclusive", async () => {
+  await withWorkspace(async (app, cwd) => {
+    for (const registered of [false, true]) {
+      app["settings"].ompTodo = registered;
+      const { server, url, message, emit } = await draftWorkspace(app);
+      app["inFlightPrompts"].add(1);
+      server.beginTurn();
+      app["updateOmpPrefs"]({ ompTodo: true });
+      const ticket = server.beginDraft()!;
+      const args = { ticket, paths: ["new.ts"] };
+      message(`<<<WRITE ${ticket} new.ts>>>\ntext\n<<<END ${ticket}>>>`);
+      const request = () => emit("write", "write", args)();
+      const waiting = registered ? request() : undefined;
+      if (waiting) expect(app["pendingPermission"]?.hostKind).toBe("draft");
+      app["handleSessionUpdate"]("original", {
+        sessionUpdate: "tool_call", toolCallId: "todo", name: "mcp_omp_omp_todo", status: "in_progress", rawInput: { op: "view" },
+      });
+      if (waiting) expect(await waiting).toMatchObject({ outcome: "selected", optionId: "deny" });
+      else expect(await request()).toEqual({ outcome: "cancelled" });
+      expect((await call(url, 1, "omp_write", args)).isError).toBeTrue();
+      expect(await Bun.file(join(cwd, "new.ts")).exists()).toBeFalse();
+      app["inFlightPrompts"].clear();
+    }
+  });
+});
+
 test("the streamed batch, review and committed bytes agree, and the next ticket permits a literal edit only once", async () => {
   await withWorkspace(async (app, cwd) => {
     const { server, url, emit, message } = await draftWorkspace(app);

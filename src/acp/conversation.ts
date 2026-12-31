@@ -39,14 +39,15 @@ function workspaceGuidance(tools: readonly RegisteredTool[]): string {
     routes.unshift("Workspace lookup: use these read-only MCP tools (server omp) instead of native lookups or shell (cat, rg, find) when available.");
     routes.push("Merge next into the original arguments to continue.");
   }
+  const write = tools.includes("omp_write");
+  const edit = tools.includes("omp_edit");
   if (tools.includes("omp_todo")) {
-    routes.push("For 3+ steps or multiple requested tasks, use omp_todo (server omp) instead of update_steps. Initialize before work, list each requested item separately, and mark each done immediately before moving on. Verify completion before finishing. Skip trivial requests.");
+    routes.push("For 3+ steps or multiple requested tasks, use omp_todo (server omp) instead of update_steps. Initialize before work, list each requested item separately, and mark each done before moving on. Verify completion before finishing. Skip trivial requests.");
+    if (write || edit) routes.push("Update omp_todo before the first draft frame or after a successful submission. Mark file changes done only after they are saved.");
   }
   if (tools.includes("omp_bash")) {
     routes.push("Use omp_bash (server omp) instead of run_command for non-interactive Git commands, builds and tests. Host Bash runs outside the agy sandbox. Use background=true only for requested background jobs; do not append &.");
   }
-  const write = tools.includes("omp_write");
-  const edit = tools.includes("omp_edit");
   if (write || edit) {
     routes.push(
       `Requested local changes in main chat: take T only from ${withDraftTicket("", "T").trim()} on the current prompt's final line. With T, use drafts (server omp) instead of native tools or shell. Keep plans and examples out of drafts.`,
@@ -59,7 +60,7 @@ function workspaceGuidance(tools: readonly RegisteredTool[]): string {
       `Existing files (≤${MAX_EDIT_BYTES / 1024 / 1024} MiB) → omp_edit. Match one unique, nonempty block of complete lines exactly. To delete it, put END immediately after WITH. Line endings are preserved.\n<<<EDIT T path>>>\nold lines\n<<<WITH T>>>\nreplacement lines\n<<<END T>>>`,
     );
     routes.push(
-      "Immediately submit the batch for approval in one matching tool call: {ticket:T, paths:[...]} in frame order. Keep contents in frames only. On success, use nextTicket as T for the next batch this turn.",
+      "Immediately submit the batch for approval in one matching tool call, alone: {ticket:T, paths:[...]} in frame order. Keep contents in frames only. On success, use nextTicket as T for the next batch this turn.",
       "Use native tools when the ticket is absent or the operation is unsupported (including binaries, file deletion and renames). On denial, cancellation, draft failure, conflict or workspace restriction, stop and report it. Never bypass with another tool.",
     );
   } else {

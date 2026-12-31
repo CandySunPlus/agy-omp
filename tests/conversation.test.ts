@@ -22,6 +22,10 @@ test("new chats describe only registered draft operations and keep lookups separ
     expect(edit).toMatch(/omp_edit.*\n<<<EDIT T path>>>\n[^\n]+\n<<<WITH T>>>\n[^\n]+\n<<<END T>>>/);
     expect(edit).not.toMatch(/omp_write|<<<WRITE|noFinalNewline|read-only MCP|Merge next/);
 
+    const checklist = routes(["omp_todo", "omp_edit"]);
+    expect(checklist).toMatch(/omp_todo.*before.*frame.*after.*success/i);
+    expect(checklist).not.toContain("omp_write");
+    expect(edit).not.toContain("omp_todo");
     const mixed = routes(["omp_read", "omp_write", "omp_edit"]);
     expect(mixed).toContain("omp_read");
     expect(mixed).toContain("omp_write");

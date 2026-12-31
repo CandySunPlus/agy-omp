@@ -72,6 +72,10 @@ export class OmpTools extends LocalMcp {
     return Boolean(name === "omp_find" ? settings.ompFind : settings.ompTools);
   }
 
+  get todoEnabled(): boolean {
+    return this.todo && this.allowed("omp_todo");
+  }
+
   beginDraft(): string | undefined {
     if (this.kinds.some(kind => this.allowed(`omp_${kind}`))) return this.drafts?.beginTurn();
   }

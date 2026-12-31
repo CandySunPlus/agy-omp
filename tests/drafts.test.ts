@@ -50,7 +50,7 @@ test("one ACP decision covers exactly the prepared files and a fresh ticket can 
   expect(readFileSync(join(cwd, "a"), "utf8")).toBe("one");
   expect(readFileSync(join(cwd, "b file"), "utf8")).toBe("alpha\r\nbeta\r\n");
   expect(readFileSync(join(cwd, "empty"), "utf8")).toBe("");
-  await expect(session.call("write", batch, signal)).rejects.toThrow();
+  await expect(session.call("write", batch, signal)).rejects.toThrow(/ticket.*already used/i);
   const ticket = receipt.nextTicket;
   const edit = { ticket, paths: ["b file"] };
   const change = tool(edit, "mcp_omp_omp_edit", "edit");
@@ -75,6 +75,106 @@ test("plain conversation and unrelated calls before the first frame remain usabl
   expect(session.push("Saved.\n")).toBe("Saved.\n");
   session.cancelTurn();
   expect(session.push("Done.")).toBe("Done.");
+});
+
+test("an interrupted EDIT reports the interruption through ACP and MCP without authorizing a retry", async () => {
+  const { session, prompts } = setup();
+  const ticket = session.beginTurn();
+  const args = { ticket, paths: ["a"] };
+  writeFileSync(join(cwd, "a"), "old\n");
+  session.push(`<<<EDIT ${ticket} a>>>\nold\n<<<WITH ${ticket}>>>\nnew\n<<<END ${ticket}>>>\n`);
+  session.observe(tool({}, "read_file", "other"), true);
+  const block = tool(args, "mcp_omp_omp_edit");
+  session.observe(block, true);
+  expect(block.draft?.error).toMatch(/another tool interrupted/i);
+  expect(session.permission("call", args)).toBeUndefined();
+  await expect(session.call("edit", { ...args, paths: ["other"] }, signal)).rejects.toThrow(/changed/i);
+  await expect(session.call("edit", args, signal)).rejects.toThrow(/another tool interrupted.*do not retry via another tool/i);
+  expect(prompts()).toBe(0);
+  expect(readFileSync(join(cwd, "a"), "utf8")).toBe("old\n");
+
+  const fresh = { ...args, ticket: session.beginTurn() };
+  await expect(session.call("edit", args, signal)).rejects.toThrow(/ticket.*expired/i);
+  const empty = tool(fresh, "mcp_omp_omp_edit");
+  session.observe(empty, true);
+  expect(empty.draft?.error).toMatch(/no active draft/i);
+  await expect(session.call("edit", fresh, signal)).rejects.toThrow(/no active draft/i);
+});
+
+test("trusted Todo preserves only unbound frames, never a prepared or approved draft", async () => {
+  const { session, args, block, prompts } = setup();
+  session.interruptForTodo();
+  session.observe(block, true);
+  session.permission("call", args)!.allowed = true;
+  session.interruptForTodo();
+  expect(block.draft?.error).toMatch(/another tool interrupted/i);
+  await expect(session.call("write", args, signal)).rejects.toThrow(/another tool interrupted/i);
+  expect(prompts()).toBe(0);
+  expect(existsSync(join(cwd, "a"))).toBeFalse();
+
+  const fresh = { ...args, ticket: session.beginTurn() };
+  session.push(write(fresh.ticket));
+  session.interruptForTodo();
+  session.observe(tool(fresh), true);
+  await session.call("write", fresh, signal);
+  expect(prompts()).toBe(1);
+  expect(readFileSync(join(cwd, "a"), "utf8")).toBe("one\n");
+});
+
+test("a late approval keeps its interruption reason and cannot revoke a newer binding", async () => {
+  const decision = Promise.withResolvers<boolean>();
+  const { session, args, block, prompts } = setup(() => decision.promise);
+  session.observe(block, true);
+  const result = session.call("write", args, signal);
+  session.interruptForTodo();
+  const fresh = { ticket: session.beginTurn(), paths: ["b"] };
+  session.push(write(fresh.ticket, "b"));
+  session.observe(tool(fresh), true);
+  session.permission("call", fresh)!.allowed = true;
+  decision.resolve(true);
+  await expect(result).rejects.toThrow(/another tool interrupted/i);
+  await session.call("write", fresh, signal);
+  expect(prompts()).toBe(1);
+  expect(existsSync(join(cwd, "a"))).toBeFalse();
+  expect(readFileSync(join(cwd, "b"), "utf8")).toBe("one\n");
+});
+
+test("only the matching submission gets the preparation error, without paths, tickets or text", async () => {
+  const { session, prompts } = setup();
+  const ticket = session.beginTurn();
+  const args = { ticket, paths: [ticket] };
+  writeFileSync(join(cwd, ticket), "private source\n");
+  session.push(`<<<EDIT ${ticket} ${ticket}>>>\nprivate old\n<<<WITH ${ticket}>>>\nprivate new\n<<<END ${ticket}>>>`);
+  const block = tool(structuredClone(args), "mcp_omp_omp_edit");
+  session.observe(block, true);
+  expect(block.draft?.error).toMatch(/no matching whole-line block/i);
+  expect(block.draft?.error).not.toContain(ticket);
+  expect(block.draft?.error).not.toContain("private");
+  expect(session.permission("call", args)).toBeUndefined();
+  await expect(session.call("write", args, signal)).rejects.toThrow(/changed/i);
+  await expect(session.call("edit", { ...args, paths: ["other"] }, signal)).rejects.toThrow(/changed/i);
+  await expect(session.call("edit", args, signal)).rejects.toThrow(new Error(block.draft!.error));
+  expect(prompts()).toBe(0);
+});
+
+test("frame, ticket and filesystem failures reach MCP without exposing host errors", async () => {
+  for (const mode of ["paths", "ticket", "incomplete", "filesystem"]) {
+    const { session, args, prompts } = setup();
+    const request = { ...args };
+    if (mode === "paths") request.paths = ["b"];
+    if (mode === "ticket") request.ticket = "invalid";
+    if (mode === "incomplete") session.push(`<<<WRITE ${args.ticket} b>>>\n`);
+    if (mode === "filesystem") rmSync(cwd, { recursive: true });
+    const block = tool(request);
+    session.observe(block, true);
+    const reason = mode === "paths" ? /paths do not match/i : mode === "ticket" ? /ticket/i :
+      mode === "incomplete" ? /incomplete draft/i : /unable to access workspace/i;
+    expect(block.draft?.error).toMatch(reason);
+    expect(block.draft?.error).not.toContain(cwd);
+    expect(block.draft?.error).not.toContain("ENOENT");
+    await expect(session.call("write", request, signal)).rejects.toThrow(new Error(block.draft!.error));
+    expect(prompts()).toBe(0);
+  }
 });
 
 test("invalid lists, extra payloads and an edit with write settings never reach approval", async () => {
@@ -135,7 +235,10 @@ test("no active binding survives changed MCP arguments, mixed calls, altered ACP
     if (mode === "rename") block.name = "another_tool";
     if (mode === "mutate") args.paths[0] = "b";
     if (mode === "after") session.push(write(args.ticket, "b"));
-    if (mode === "flags") await expect(session.call("write", { ...args, noFinalNewline: ["a"] }, signal)).rejects.toThrow();
+    if (mode === "flags") {
+      await expect(session.call("write", { ...args, noFinalNewline: ["a"] }, signal)).rejects.toThrow(/arguments changed/i);
+      expect(block.draft?.error).toMatch(/arguments changed/i);
+    }
     if (mode === "kind") await expect(session.call("edit", args, signal)).rejects.toThrow();
     await expect(session.call("write", args, signal)).rejects.toThrow();
     expect(prompts()).toBe(0);
@@ -152,7 +255,7 @@ test("the local approval is single-use, rechecks both requests and cannot outliv
     const stop = new AbortController();
     const request = structuredClone(args);
     const result = session.call("write", request, stop.signal);
-    await expect(session.call("write", request, signal)).rejects.toThrow();
+    await expect(session.call("write", request, signal)).rejects.toThrow(/already in progress/i);
     expect(prompts()).toBe(1);
     if (mode === "switch") session.beginTurn();
     if (mode === "cancel") session.cancelTurn();
@@ -163,6 +266,8 @@ test("the local approval is single-use, rechecks both requests and cannot outliv
     if (mode === "acp") block.rawInput = { ...args, crlf: ["a"] };
     decision.resolve(mode !== "deny");
     if (mode === "approve") await result;
+    else if (mode === "switch" || mode === "cancel" || mode === "abort") await expect(result).rejects.toThrow(/cancelled/i);
+    else if (mode === "deny") await expect(result).rejects.toThrow(/not approved/i);
     else await expect(result).rejects.toThrow();
     expect(existsSync(join(cwd, "a"))).toBe(mode === "approve");
     await expect(session.call("write", args, signal)).rejects.toThrow();
