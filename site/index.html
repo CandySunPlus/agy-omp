@@ -103,7 +103,6 @@
       <button aria-pressed="false" data-demo="write" data-zh="写入">Write</button>
       <button aria-pressed="false" data-demo="bash">Bash</button>
       <button aria-pressed="false" data-demo="tasks" data-zh="搜索与任务">Search &amp; Todo</button>
-      <button aria-pressed="false" data-demo="usage" data-zh="统计">Usage</button>
     </div>
     <figure id="edit">
       <figcaption>
@@ -137,14 +136,6 @@
       </figcaption>
       <img loading="lazy" src="media/mcp-tools.webp" alt="MCP tool calls and completed Todo list" data-alt="MCP 工具调用列表与已完成的任务清单" width="1200" height="431">
     </figure>
-    <figure id="usage" hidden>
-      <figcaption>
-        <h3 data-zh="按工具查看用量">Compare tool activity.</h3>
-        <p data-zh="按工具查看完成、失败和中止次数，以及结果字节数和耗时。此处为测试数据，不代表账户配额。">Compare completions, failures, stops, result sizes and durations. These are test values. They do not represent account quota.</p>
-        <a href="media/tool-usage.webp" data-zh="查看原图 ↗">Full image ↗</a>
-      </figcaption>
-      <img loading="lazy" src="media/tool-usage.webp" alt="Edit, Write and Todo statistics from a test session" data-alt="测试会话中的编辑、写入与任务统计" width="1200" height="206">
-    </figure>
     <p class="source" data-zh="Tern 1.0.8 · agy-omp 开发版 988cac7 · 中文测试会话的实际界面，画面经过裁切。">Tern 1.0.8 · agy-omp dev 988cac7 · Cropped captures from Chinese-language test sessions.</p>
   </section>
   <section id="install">
@@ -166,11 +157,11 @@
     <p data-zh="以下为尚未发布的功能。独立面板的 OMP 工具默认关闭，在 agy 终端沙箱外运行。请仅在可信项目中通过 /settings omp 启用，再新建会话。">These features are unreleased. Optional OMP tools in the dedicated pane run outside the agy terminal sandbox and are off by default. Enable them with /settings omp only in trusted projects, then start a new session.</p>
     <dl>
       <dt>omp_edit · omp_write</dt>
-      <dd data-zh="边生成边查看文件草稿。一次最多审阅 16 个文件，确认后保存。YOLO 模式会自动保存。">Watch drafts stream in. Approve up to 16 files together before saving. YOLO saves automatically.</dd>
+      <dd data-zh="流式预览并整批审批，最多 16 个文件。YOLO 自动保存。计划模式、终端沙箱或关闭指令引导（AGY_OMP_GUIDANCE=0）时不可用。">Review streaming drafts for up to 16 files together. YOLO saves automatically. Drafts are unavailable in plan mode, in the terminal sandbox or with AGY_OMP_GUIDANCE=0.</dd>
       <dt>omp_find · omp_read · omp_lsp</dt>
       <dd data-zh="按语义、文本或语法结构搜索，分页读取结果，定位 TypeScript 定义和引用。语义搜索可能向服务商发送查询和代码片段。">Search by meaning, text or syntax. Page through results or trace TypeScript references. Semantic search may send queries and code to a provider.</dd>
       <dt>omp_todo · omp_bash</dt>
-      <dd data-zh="按 Ctrl+T 查看阶段清单。逐条批准在本机运行的命令，用 /jobs 管理后台任务。YOLO 会自动批准命令。">Toggle the phased checklist with Ctrl+T. Approve host Bash commands individually and manage background jobs with /jobs. YOLO approves automatically.</dd>
+      <dd data-zh="按 Ctrl+T 查看阶段清单。本机 Bash 需要 macOS 或 Linux 上的 /bin/bash，启用终端沙箱时不可用。命令逐条审批，YOLO 自动批准。用 /jobs 管理后台任务。">Toggle the checklist with Ctrl+T. Host Bash requires /bin/bash on macOS or Linux and is unavailable with the terminal sandbox enabled. Approve each command or let YOLO approve it. Manage background jobs with /jobs.</dd>
       <dt>/usage</dt>
       <dd data-zh="在详情页查看每种工具的调用次数和返回文本大小，区分搜索模型与主会话的令牌用量。">Compare call counts and result sizes by tool. Find’s reported tokens appear separately from the main conversation.</dd>
       <dt data-zh="下一条提示建议">Next prompt</dt>
@@ -323,13 +314,13 @@ Options:
   <section id="changelog">
     <h2 data-zh="更新日志">Changelog.</h2>
     <article id="unreleased">
-      <h3><a href="https://github.com/CandySunPlus/agy-omp/compare/v1.5.4...dev" data-zh="未发布">Unreleased</a></h3>
+      <h3><a href="https://github.com/CandySunPlus/agy-omp/compare/v1.5.4...dev" data-zh="待发布">Unreleased</a></h3>
       <ul>
         <li data-zh="独立模式下，可在 /settings omp 中按需开启下一轮提问建议、语义搜索和本地工具。">In standalone mode, use /settings omp to enable prompt suggestions, semantic search and local tools individually.</li>
         <li data-zh="Write 和 Edit 实时预览多文件改动，同一张卡片直接进入整批审批。YOLO 模式自动保存。">Watch Write and Edit stream changes across files, then review the batch in the same card. YOLO saves automatically.</li>
         <li data-zh="本机 Bash 实时显示输出，可在 /jobs 中停止后台命令。Todo 按阶段更新清单，恢复会话后保留进度。">Host Bash streams output and lets you stop background jobs in /jobs. Todo groups tasks by phase and restores progress on resume.</li>
         <li data-zh="本地 MCP 搜索结果按文件和行号展示，可展开查看上下文，长结果支持分页。">Local MCP search results link to files and lines. Expand matches for context and page through long results.</li>
-        <li data-zh="/usage 按工具统计调用次数和返回文本大小，分别列出 Write、Edit 和 Todo。配额加载失败时，两个标签页都会显示原因。">The /usage details show call counts and result sizes by tool, with separate rows for Write, Edit and Todo. Both tabs explain quota errors.</li>
+        <li data-zh="/usage 分别统计 Write、Edit 和 Todo 的调用次数与返回文本大小。配额加载失败时，两个标签页都会显示原因。">/usage tracks call counts and result sizes separately for Write, Edit and Todo. Both tabs explain quota errors.</li>
       </ul>
     </article>
     <article id="v1.5.4">

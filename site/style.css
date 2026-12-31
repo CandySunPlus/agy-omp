@@ -247,7 +247,6 @@ li::marker { color: #5576a6 }
   #demos figure { display: flex; flex-direction: column; gap: 16px; padding: 18px 0; min-height: 0; align-items: stretch }
   figcaption p { margin: 10px 0 }
   figure img, figure video { aspect-ratio: 1000/510; object-fit: contain; background: #eceff3 }
-  #usage img { background: #14141e }
   dl { display: block }
   dt { padding: 1em 0 .4em }
   dd { border-top: none; padding-top: 0 }
