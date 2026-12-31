@@ -90,6 +90,7 @@
     <div class="links">
       <a href="#demos" data-zh="工具演示 ↓">Watch demos ↓</a>
       <a href="#capabilities" data-zh="OMP 工具指南 ↓">OMP guide ↓</a>
+      <a href="#architecture" data-zh="原理架构 ↓">Architecture ↓</a>
       <a href="#install" data-zh="安装稳定版 ↓">Install stable ↓</a>
     </div>
   </section>
@@ -177,6 +178,35 @@
       <dd data-zh="用 Tab 填入建议，Alt+↑/↓ 切换选项。启用后，所选模型会收到近期消息的部分文本，可能产生费用。">Press Tab to fill a suggestion or Alt+↑/↓ to cycle. When enabled, the selected model receives recent message excerpts and may incur charges.</dd>
     </dl>
     <a href="https://github.com/CandySunPlus/agy-omp/blob/main/README.md#optional-omp-enhancements-standalone-only" data-doc="main/README.zh-CN.md#可选-omp-增强仅独立客户端" data-zh="阅读 OMP 指南 ↗">Read the OMP guide ↗</a>
+  </section>
+  <section id="architecture" aria-labelledby="architecture-title">
+    <div class="section-title">
+      <h2 id="architecture-title" data-zh="两条接入路径">How it connects.</h2>
+      <a href="https://github.com/CandySunPlus/agy-omp/tree/main/docs/diagrams" data-zh="完整架构图 ↗">Detailed diagrams ↗</a>
+    </div>
+    <figure class="blueprint">
+      <figcaption data-zh="两条路径各自启动 agy acp --process-per-session。箭头表示双向通信。">Each route runs agy acp --process-per-session. Arrows show two-way communication.</figcaption>
+      <div class="route">
+        <div><strong data-zh="Tern 内置聊天">Tern built-in chat</strong><span data-zh="原生 ACP 客户端">Native ACP client</span></div>
+        <span class="wire">ACP · stdio</span>
+        <div><code>agy-acp-omp</code><span data-zh="标准输入输出代理">Stdio proxy</span></div>
+        <span class="wire">ACP · stdio</span>
+        <div><code>agy acp</code><span data-zh="Antigravity 会话">Antigravity session</span></div>
+      </div>
+      <div class="route">
+        <div><strong data-zh="Tern 独立面板">Tern dedicated pane</strong><span data-zh="渲染界面，传递输入">Renders UI and sends input</span></div>
+        <span class="wire">TSP</span>
+        <div><code>agy-omp</code><span data-zh="独立客户端与审批界面">Client and approvals</span></div>
+        <span class="wire">ACP · stdio</span>
+        <div><code>agy acp</code><span data-zh="Antigravity 会话">Antigravity session</span></div>
+        <span class="wire loop">MCP · HTTP</span>
+        <div class="local">
+          <strong data-zh="可选 OMP 工具 · 仅独立面板">Optional OMP tools · Dedicated pane only</strong>
+          <span data-zh="agy-omp 在 127.0.0.1 提供本地服务。工具默认关闭，在 agy 终端沙箱外运行。">agy-omp serves tools on 127.0.0.1. They are off by default and run outside the agy terminal sandbox.</span>
+        </div>
+      </div>
+    </figure>
+    <p class="source" data-zh="本机 Bash 使用当前账户权限，YOLO 会自动批准命令和草稿。语义搜索可能向服务商发送查询和代码片段。">Host Bash runs with your account permissions. YOLO approves commands and drafts automatically. Semantic search may send queries and code snippets to a provider.</p>
   </section>
   <section id="cli">
     <h2 data-zh="命令行参考">Command reference.</h2>
@@ -327,6 +357,7 @@ Options:
       <ul>
         <li data-zh="独立面板可在 /settings omp 中按需开启提问建议、语义搜索和本地工具。">Enable prompt suggestions, semantic search and local tools in the dedicated pane with /settings omp.</li>
         <li data-zh="Write 和 Edit 流式预览多文件改动，直接在原卡片中整批审批。">Preview Write and Edit changes as they stream across files, then approve the batch in the same card.</li>
+        <li data-zh="修复了 Windows 上因 NTFS 保留旧文件创建时间而导致的编辑保存和回滚失败。">Fixed save and rollback failures on Windows when NTFS preserved the previous file’s creation time.</li>
         <li data-zh="本机 Bash 实时显示输出，可在 /jobs 停止后台命令。Todo 按阶段显示任务，恢复会话时保留进度。">Follow live Bash output and stop local jobs in /jobs. Todo restores your phased checklist when you resume.</li>
         <li data-zh="本地 MCP 搜索结果可跳转到文件和行号，支持展开上下文和分页。">Jump to files and lines from local MCP results, expand context and page through long searches.</li>
         <li data-zh="/usage 默认收起工具统计，按 T 展开明细。配额刷新失败时可重试，本地统计仍可查看。">In /usage, press T to expand tool statistics. Retry a failed quota refresh while local stats stay available.</li>

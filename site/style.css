@@ -172,6 +172,25 @@ footer a:first-child { margin-right: auto; font-size: 1.25em; font-weight: 650; 
 .bar button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 620 }
 #copy, dialog form { margin-left: auto }
 #copy { color: var(--accent) }
+/* The same 23px grid returns at alternating edges of the two tool sections. */
+#demos, #capabilities { position: relative; isolation: isolate }
+.blueprint, #demos::before, #capabilities::before {
+  background-image: linear-gradient(90deg, var(--grid-line) 1px, transparent 1px), linear-gradient(var(--grid-line) 1px, transparent 1px);
+  background-size: 23px 23px;
+}
+#demos::before, #capabilities::before {
+  --grid-line: #355fa012;
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  inset: 0 calc(-1 * var(--margin));
+  background-color: #eaf1fb;
+  mask-image: radial-gradient(ellipse 70% 50% at left center, #000 8%, transparent 100%);
+}
+#capabilities::before {
+  mask-image: radial-gradient(ellipse 70% 44% at right 44%, #000 4%, transparent 100%);
+}
 #demos figure {
   display: grid;
   grid-template-columns: 28% 1fr;
@@ -184,6 +203,64 @@ footer a:first-child { margin-right: auto; font-size: 1.25em; font-weight: 650; 
 figcaption p { margin: .9em 0 }
 figure img, figure video { width: 100%; height: auto; display: block; border-radius: 5px }
 .source { color: #56647b; margin: 1em 0 0 }
+.blueprint {
+  background-color: #eef3fa;
+  --grid-line: #355fa00c;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 1.6em 2em;
+}
+.blueprint figcaption { font-size: .94em; margin-bottom: 1.3em }
+.route { display: grid; grid-template-columns: 1fr 15% 1fr 15% 1fr }
+.route + .route { border-top: 1px solid var(--line); padding-top: 1.5em; margin-top: 1.5em }
+.route > div {
+  background: #fafbfde6;
+  border: 1px solid #92a9ca;
+  border-radius: 5px;
+  display: grid;
+  align-content: center;
+  gap: .25em;
+  padding: 1em 1.2em;
+}
+.route strong, .route code { color: var(--ink); font-size: 1.03em; font-weight: 580 }
+.route span { font-size: .88em }
+.route .wire {
+  color: var(--accent);
+  display: grid;
+  align-content: center;
+  text-align: center;
+  font: 460 max(13px, .8em)/1.5 var(--mono);
+  padding-bottom: 1.5em;
+  position: relative;
+}
+.wire::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 100%;
+  height: 10px;
+  background: linear-gradient(currentColor, currentColor) center / 100% 1px no-repeat,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 10'%3E%3Cpath d='M7 1 1 5l6 4' fill='none' stroke='%23214e93'/%3E%3C/svg%3E") left center / 8px 10px no-repeat,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 10'%3E%3Cpath d='m1 1 6 4-6 4' fill='none' stroke='%23214e93'/%3E%3C/svg%3E") right center / 8px 10px no-repeat;
+}
+.route .local { grid-column: 1 / -1; background: #dfeafa; border-style: dashed }
+.route .loop {
+  grid-column: 5;
+  height: 3.7em;
+  padding: 0 0 0 1em;
+  justify-content: start;
+  margin-left: 50%;
+  white-space: nowrap;
+  min-width: 0;
+}
+.loop::after { width: 3.7em; left: 0; transform: translate(-50%, -50%) rotate(90deg) }
+@media(max-width: 940px) {
+  .blueprint { padding: 1.1em }
+  .route { grid-template-columns: 1fr }
+  .route > div { padding: .7em 1em }
+  .route .wire { height: 3.2em; grid-column: 1; padding: 0 0 0 1em; justify-content: start; margin-left: 1.5em }
+  .wire::after { width: 3.2em; left: 0; transform: translate(-50%, -50%) rotate(90deg) }
+}
 dialog { color: var(--body); background: #f9f9f6; border: none; border-radius: 8px; width: min(92vw, 1200px); padding: 1.2em }
 dialog::backdrop { background: #101829b3 }
 dialog img { display: block; width: 100%; height: auto; max-height: 65vh; object-fit: contain }
