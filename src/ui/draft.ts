@@ -14,17 +14,24 @@ function flags(file: DraftFile): string {
 // Keep the growing tail in view without re-splitting the entire stream every tick.
 // Never use this window for approval or the saved transcript.
 function tail(text: string, lines: number): string {
-  let start = Math.max(0, text.length - 8192);
-  let remaining = lines;
-  for (let i = text.length - 2; i >= start; i--) {
-    if (text.charCodeAt(i) === 10 && --remaining === 0) {
-      start = i + 1;
-      break;
-    }
+  // DraftStream already removed the marker separator. A trailing LF here
+  // represents a real blank line and takes one slot even before the next chunk.
+  let start = text.length + 1;
+  for (let i = 0; i < lines && start; i++) {
+    start = start > 1 ? text.lastIndexOf("\n", start - 2) + 1 : 0;
   }
-  if (!start) return text;
-  if (text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start++;
-  return `…\n${text.slice(start)}`;
+  const prefix = start ? "…\n" : "";
+  const visible = text.slice(start);
+  if (visible.length <= 8192) return prefix + visible;
+  // A very long line must not push its neighbours out of the window.
+  const width = Math.floor(8192 / lines);
+  return prefix + visible.split("\n").map(line => {
+    if (line.length <= width) return line;
+    let from = line.length - width;
+    const unit = line.charCodeAt(from);
+    if (unit >= 0xdc00 && unit <= 0xdfff) from++;
+    return "…" + line.slice(from);
+  }).join("\n");
 }
 
 // A literal edit replaces one whole range. Preserve even unchanged interior
@@ -61,7 +68,8 @@ export function draftBody(
 ): TspNode[] {
   const nodes: TspNode[] = [];
   const limit = streaming ? Math.max(3, ctx.settings.toolPreviewLines || 10) : undefined;
-  const mode = ctx.settings.diffMode;
+  // Before both sides are complete, split layout would keep re-pairing rows.
+  const mode = streaming ? "unified" : ctx.settings.diffMode;
   for (const [i, file] of view.files.entries()) {
     const key = `file.${i}`;
     const lang = language(file.path);

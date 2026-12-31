@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { DraftView } from "../src/acp/draft-stream.ts";
+import { DraftStream, type DraftView } from "../src/acp/draft-stream.ts";
 import { t } from "../src/i18n/index.ts";
 import { draftReview } from "../src/ui/draft.ts";
 import { buildToolNode, type ToolBlock, type TranscriptContext } from "../src/ui/transcript.ts";
@@ -53,6 +53,38 @@ test("live edit bounds both sides while keeping the latest incomplete line visib
     { lines: ["-…", "-b", "-c", "-d", "+…", "+2", "+3", "+partial"] },
   ] } });
   expect(draftReview(draft)).toContain("-a\n-b\n-c\n-d\n+1\n+2\n+3\n+partial");
+});
+
+test("streamed removals and additions keep a stable window through blank lines, long lines and marker chunks", () => {
+  const ticket = "0123456789ab";
+  const stream = new DraftStream(ticket);
+  const long = "𐐀".repeat(4501);
+  const push = (text: string) => {
+    stream.push(text);
+    const node = buildToolNode(call(stream.view), ctx).c![1]!;
+    expect(node.p?.mode).toBe("unified");
+    return (node.p?.hunks as { lines: string[] }[])[0]!.lines;
+  };
+  push(`<<<EDIT ${ticket} a.ts>>>\n`);
+  for (const [side, prefix] of ["-", "+"].entries()) {
+    const rows = (text: string) => push(text).filter(line => line.startsWith(prefix));
+    expect(rows("a\nb\nc\nd\n")).toEqual([prefix + "…", prefix + "b", prefix + "c", prefix + "d"]);
+    expect(rows("\n")).toEqual([prefix + "…", prefix + "c", prefix + "d", prefix]);
+    expect(rows("e")).toEqual([prefix + "…", prefix + "d", prefix, prefix + "e"]);
+    const clipped = rows(long);
+    expect(clipped).toHaveLength(4);
+    expect(clipped[1]).toBe(prefix + "d");
+    expect(clipped[3]).toStartWith(prefix + "…𐐀");
+    expect(clipped[3]).toEndWith("𐐀");
+    expect(clipped[3]!.length).toBeLessThan(8192);
+    expect(rows("\n<<<")).toEqual(clipped);
+    expect(rows(`${side === 0 ? "WITH" : "END"} ${ticket}>>>\n`)).toEqual(clipped);
+  }
+  const files = stream.finish("edit", ["a.ts"]);
+  const reviewed = buildToolNode(call({ kind: "edit", files, live: false }, { pendingApproval: approval }), ctx);
+  expect(reviewed.c![1]?.p).toMatchObject({ mode: "split", hunks: [
+    { lines: ["-a", "-b", "-c", "-d", "-", "-e" + long, "+a", "+b", "+c", "+d", "+", "+e" + long] },
+  ] });
 });
 
 test("literal edits keep blank lines, matched line numbers and deletions throughout review and expansion", () => {
