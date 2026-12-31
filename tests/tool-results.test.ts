@@ -26,6 +26,51 @@ test("file figures use the completed snapshot and never interpret a failed or fe
   expect(figure({ content: [{ type: "diff", path: "diagram.svg", newText: "<svg/>" }] })?.p?.text).toBe("```svg\n<svg/>\n```");
 });
 
+test("writes preview numbered source before the receipt without slicing expanded content", () => {
+  const text = "  pass\r\n".repeat(10);
+  const node = render("write_to_file", {
+    rawInput: { TargetFile: "/project/loop.py", CodeContent: text }, rawOutput: "Written",
+  });
+  expect(node.p).toMatchObject({ target: "loop.py", meta: ["10 lines"], preview: { lines: 8 } });
+  expect(node.c?.[0]).toMatchObject({ k: "code", p: { text, lang: "python", numbers: true } });
+  expect(node.c?.[1]?.p?.text).toBe("Written");
+  const figure = render("write", {
+    rawInput: { file_path: "a.svg", content: "stale" },
+    content: [{ type: "diff", path: "a.svg", newText: "<svg/>\n" }],
+  });
+  expect(figure.p).toMatchObject({ meta: ["1 line", "+1"], preview: { lines: 26 } });
+  expect(figure.c?.[0]).toMatchObject({ k: "md", p: { text: "```svg\n<svg/>\n```" } });
+  expect(figure.c?.[1]).toMatchObject({ k: "code", p: { text: "<svg/>\n" } });
+  expect(JSON.stringify(figure)).not.toContain("stale");
+  expect(render("write", { rawOutput: "Written" }).c?.[0]?.k).toBe("text");
+});
+
+test("overwriting a file shows the changed hunk, not a second full source preview", () => {
+  const prefix = "unchanged preamble\n" + "context\n".repeat(5);
+  const node = render("write_to_file", {
+    kind: "edit", rawInput: { TargetFile: "a.ts", CodeContent: `${prefix}after` },
+    content: [{ type: "diff", path: "a.ts", oldText: `${prefix}before`, newText: `${prefix}after` }],
+  });
+  expect(node.p?.meta).toEqual(["+1 −1"]);
+  expect(node.c?.map(n => n.k)).toEqual(["diff"]);
+  expect(JSON.stringify(node)).not.toContain("unchanged preamble");
+});
+
+test("partial patch rejections keep supplied changes and their totals alongside the error", () => {
+  const node = render("apply_patch", {
+    rawInput: { patch: "unapplied replacement" },
+    rawOutput: { details: { rejected: "Could not apply third change" } },
+    content: [
+      { type: "diff", path: "a.ts", oldText: "a", newText: "b" },
+      { type: "diff", path: "b.ts", oldText: "", newText: "c\nd" },
+    ],
+  });
+  expect(node.p).toMatchObject({ status: "error", meta: ["Files: 2", "+3 −1"] });
+  expect(node.c?.[0]?.p).toMatchObject({ role: "omp.tool.error", text: "Could not apply third change" });
+  expect(node.c?.filter(n => n.k === "diff").map(n => n.p?.path)).toEqual(["a.ts", "b.ts"]);
+  expect(JSON.stringify(node)).not.toContain("unapplied replacement");
+});
+
 test("grouped search previews link interleaved hits to their actual file and line", () => {
   const node = render("grep_search", {
     rawInput: { Query: "target", SearchPath: "/project/src" },
@@ -97,7 +142,7 @@ test("failed reads keep the actual target and summarize duplicate ACP output onc
 test("cancelled or denied edits never claim changes or expose rejected contents", () => {
   for (const [status, expected] of [["cancelled", "cancelled"], ["permission_denied", "error"]]) {
     const node = render("edit", {
-      rawOutput: { status }, content: [{ type: "diff", path: "x", newText: "rejected input" }],
+      rawOutput: { status, rejected: "rejected input" }, content: [{ type: "diff", path: "x", newText: "rejected input" }],
     });
     expect(node.p?.status).toBe(expected);
     expect(node.c).toBeUndefined();

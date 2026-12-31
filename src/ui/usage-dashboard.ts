@@ -1,11 +1,17 @@
 import { type AgyQuotaBucket, type AgyQuotaGroup, formatResetCountdown, selectActiveQuotaGroup } from "../acp/agy-usage.ts";
-import type { AcpTurnUsage, AcpUsageUpdate } from "../acp/types.ts";
+import { draftKind } from "../acp/drafts.ts";
+import type { AcpToolCallData, AcpTurnUsage, AcpUsageUpdate } from "../acp/types.ts";
 import { type Locale, type MessageKey, t } from "../i18n/index.ts";
 import type { TspNode, TspScrollBy } from "../tsp/types.ts";
 import { calendarStart, counters, type DailyUsage, daysAgo, localDay, modelName, reported } from "../usage-history.ts";
+import { type ToolOutcome, toolOutcome } from "./activity.ts";
 import { buildActionButton, formatCompact, formatDuration, wrapButtonsGroup } from "./composer.ts";
+import { isTodoCall, ompToolUsage } from "./omp-tools.ts";
+import { isOmpBash } from "./shell.ts";
 import type { ContextPanelData, FileTreeNode, UsagePanelData } from "./overlays.ts";
-import type { TranscriptItem } from "./transcript.ts";
+import { mcpCall, record } from "./tool-input.ts";
+import { outputValue } from "./tool-results.ts";
+import type { ToolBlock, TranscriptItem } from "./transcript.ts";
 
 export const usageScroll: Readonly<Record<string, TspScrollBy>> = {
   up: "line-up", down: "line-down", pageup: "page-up", pagedown: "page-down", home: "start", end: "end",
@@ -36,9 +42,110 @@ function describe(usage: AcpTurnUsage | undefined, locale: Locale): string {
   return parts.join(" · ") || t(locale, "usage.unreported");
 }
 
+interface ToolUsage {
+  name: string;
+  completed: number;
+  failed: number;
+  stopped: number;
+  bytes?: number;
+  elapsedMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+}
+
+// Keep OMP labels reserved for recognized calls. Never display arbitrary
+// titles, arguments or MCP server names as native tools.
+function toolName(tool: ToolBlock) {
+  if (isOmpBash(tool)) return "omp_bash";
+  if (isTodoCall(tool)) return "omp_todo";
+  const { name } = tool;
+  const draft = draftKind(name);
+  if (draft) {
+    const call = mcpCall(tool);
+    if (call?.server === "omp" && call.method === `omp_${draft}`) return call.method;
+  }
+  if (/^(?:mcp(?:$|[._:/-])|(?:call_|execute_)mcp_tool$)/i.test(name)) return "mcp";
+  return /^[a-zA-Z][\w.-]{0,63}$/.test(name) && !name.startsWith("omp_") ? modelName(name) : "";
+}
+
+function resultBytes(tool: Pick<AcpToolCallData, "content" | "rawOutput">) {
+  let bytes: number | undefined;
+  for (const part of tool.content ?? []) {
+    if (part.type === "content" && part.content.type === "text" && typeof part.content.text === "string") {
+      bytes = (bytes ?? 0) + Buffer.byteLength(part.content.text);
+    }
+  }
+  // ACP often mirrors the same output in both fields. Never re-serialize a
+  // structured object: its original encoding and byte length are unknown.
+  if (bytes !== undefined) return bytes;
+  const raw = outputValue(tool.rawOutput, "mcp");
+  if (typeof raw === "string") return Buffer.byteLength(raw);
+  const out = record(tool.rawOutput);
+  if (typeof out?.stdout === "string") bytes = Buffer.byteLength(out.stdout);
+  if (typeof out?.stderr === "string") bytes = (bytes ?? 0) + Buffer.byteLength(out.stderr);
+  return bytes;
+}
+
+// ACP mutates the block but replaces content and raw snapshots. Local timing
+// is read on every refresh and need not invalidate parsed result measurements.
+const measurementFields: readonly (keyof ToolBlock)[] = [
+  "content", "rawOutput", "rawInput", "status", "approved", "exitCode", "name", "title", "kind", "media",
+];
+type ToolMeasurement = Pick<ToolUsage, "bytes" | "elapsedMs" | "inputTokens" | "outputTokens"> & {
+  label: string;
+  outcome: ToolOutcome;
+};
+const measurements = new WeakMap<ToolBlock, ToolMeasurement & { snapshot: readonly unknown[] }>();
+
+// A checklist replaces its tool cards. Retain measurements, never the previous plans.
+export function completedTodo(call: AcpToolCallData, tool?: ToolBlock): ToolMeasurement {
+  return {
+    label: "omp_todo", outcome: "completed", bytes: resultBytes(tool ?? call),
+    elapsedMs: tool?.endedAt == null ? undefined : tool.endedAt - tool.startedAt,
+  };
+}
+
+function measureTool(tool: ToolBlock): ToolMeasurement {
+  const m = measurements.get(tool);
+  if (m && measurementFields.every((field, i) => m.snapshot[i] === tool[field])) return m;
+  const omp = ompToolUsage(tool);
+  const result = {
+    snapshot: measurementFields.map(field => tool[field]),
+    label: omp?.method ?? toolName(tool),
+    outcome: toolOutcome(tool),
+    bytes: omp?.bytes ?? resultBytes(tool), elapsedMs: omp?.elapsedMs,
+    inputTokens: omp?.inputTokens, outputTokens: omp?.outputTokens,
+  };
+  measurements.set(tool, result);
+  return result;
+}
+
+function toolUsage(calls: Map<string, ToolBlock>, todos?: ReadonlyMap<string, ToolMeasurement>) {
+  const tools = new Map<string, ToolUsage>();
+  function count(m: ToolMeasurement, elapsed = m.elapsedMs) {
+    let row = tools.get(m.label);
+    if (!row) {
+      row = { name: m.label, completed: 0, failed: 0, stopped: 0 };
+      tools.set(m.label, row);
+    }
+    row[m.outcome]++;
+    if (elapsed != null && Number.isFinite(elapsed) && elapsed >= 0) row.elapsedMs = (row.elapsedMs ?? 0) + elapsed;
+    if (reported(m.bytes)) row.bytes = (row.bytes ?? 0) + m.bytes;
+    if (reported(m.inputTokens)) row.inputTokens = (row.inputTokens ?? 0) + m.inputTokens;
+    if (reported(m.outputTokens)) row.outputTokens = (row.outputTokens ?? 0) + m.outputTokens;
+  }
+  for (const tool of calls.values()) {
+    if (tool.status === "pending" || tool.status === "in_progress" || tool.pendingApproval) continue;
+    count(measureTool(tool), tool.endedAt == null ? undefined : tool.endedAt - tool.startedAt);
+  }
+  for (const [id, todo] of todos ?? []) if (!calls.has(id)) count(todo);
+  return [...tools.values()];
+}
+
 export interface SessionUsage {
   turnCount: number;
   totals: Totals;
+  tools?: ToolUsage[];
   turns: Array<{
     model: string;
     at: number;
@@ -50,12 +157,16 @@ export interface SessionUsage {
   }>;
 }
 
-// Replayed prompts count toward conversation length, never toward measured
-// usage. Only the terminal reply/standalone turn has a finalized snapshot.
-export function sessionUsage(items: readonly TranscriptItem[], enabled: boolean): SessionUsage {
+// Only finalized local turns supply ACP counters. Replayed tool results can
+// still supply their own measurements, independent of the turn summary.
+export function sessionUsage(
+  items: readonly TranscriptItem[], enabled: boolean, todos?: ReadonlyMap<string, ToolMeasurement>,
+): SessionUsage {
+  let calls: Map<string, ToolBlock> | undefined;
   const session: SessionUsage = { turnCount: 0, totals: { turns: 0 }, turns: [] };
   for (const item of items) {
     if (item.kind === "prompt" && !item.isSteer) session.turnCount++;
+    if (enabled && item.kind === "tool") (calls ??= new Map()).set(item.data.toolCallId, item.data);
     if (!enabled || (item.kind !== "reply" && item.kind !== "turn") || !item.turn) continue;
     const { model, usage, done, failed, stopped, contextPct } = item.turn;
     add(session.totals, 1, usage);
@@ -64,6 +175,7 @@ export function sessionUsage(items: readonly TranscriptItem[], enabled: boolean)
       usage, tools: done + failed + stopped, contextPct,
     });
   }
+  if (calls || (enabled && todos?.size)) session.tools = toolUsage(calls ?? new Map(), todos);
   return session;
 }
 
@@ -136,7 +248,7 @@ function tile(key: string, label: string, value: string, sub: string, spark?: Ts
   };
 }
 
-function turnRow(turn: SessionUsage["turns"][number], index: number, locale: Locale, nativeRate: boolean): TspNode {
+function turnRow(turn: SessionUsage["turns"][number], index: number, locale: Locale, nativeRate: boolean, compact: boolean): TspNode {
   const id = `${base}.turn.${index}`;
   const { durationMs, firstMs, usage } = turn;
   const stamp = new Date(turn.at);
@@ -153,7 +265,8 @@ function turnRow(turn: SessionUsage["turns"][number], index: number, locale: Loc
   if (durationMs && durationMs > 0 && reported(usage?.outputTokens) && usage.outputTokens > 0) {
     const rate = (usage.outputTokens * 1000 / durationMs).toFixed(1);
     const title = t(locale, "usage.rateTitle");
-    metrics.push(text(`${id}.separator`, " · "), nativeRate
+    if (!compact) metrics.push(text(`${id}.separator`, " · "));
+    metrics.push(nativeRate
       ? { id: `${id}.rate`, k: "rate", p: { key: "rate", value: Number(rate), unit: "tok/s", title } }
       : { id: `${id}.rate`, k: "text", p: { key: "rate", text: t(locale, "composer.rate", { rate }), title } });
   }
@@ -161,12 +274,88 @@ function turnRow(turn: SessionUsage["turns"][number], index: number, locale: Loc
     id, k: "col", p: { key: `turn-${index}`, role: "omp.usage.step", gap: "none" },
     c: [
       text(`${id}.caption`, caption.join(" · "), undefined, "muted em"),
-      { id: `${id}.row`, k: "row", p: {
-        key: "row", role: "omp.usage.turn", gap: "none", align: "baseline", wrap: true,
+      { id: `${id}.row`, k: compact ? "col" : "row", p: {
+        key: "row", gap: "none", ...(compact ? {} : { role: "omp.usage.turn", align: "baseline", wrap: true }),
         title: `${localDay(stamp)} ${time}`,
       }, c: metrics },
     ],
   };
+}
+
+function resultSize(bytes?: number): string {
+  if (bytes == null) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  const mib = bytes >= 1024 * 1024;
+  return `${Number((bytes / (mib ? 1024 * 1024 : 1024)).toFixed(1))} ${mib ? "MiB" : "KiB"}`;
+}
+
+function toolSection(tools: ToolUsage[], data: UsagePanelData, locale: Locale): TspNode {
+  const id = `${base}.tools`;
+  const count = tools.reduce((sum, item) => sum + item.completed + item.failed + item.stopped, 0);
+  const heading = tools.every(item => item.name.startsWith("omp_")) ? "usage.tools" : "usage.allTools";
+  const summary = t(locale, count === 1 ? "usage.oneToolCall" : "usage.toolCalls", { count });
+  const section: TspNode = {
+    id, k: "section", p: {
+      key: "tools", role: "omp.usage.tools", collapsible: true, collapsed: !data.toolsExpanded,
+      head: [{ t: t(locale, heading), s: "strong" }, { t: `  ·  ${summary}`, s: "muted" }],
+    },
+  };
+  if (!data.toolsExpanded) return section;
+
+  const done = t(locale, "usage.toolDone");
+  const failed = t(locale, "usage.toolFailed");
+  const stopped = t(locale, "usage.toolStopped");
+  const body: TspNode[] = [];
+  // Tern drops columns that do not fit. Use the same values in stacked rows on small panes.
+  const compact = (data.columns ?? 120) < 90;
+  const rows = tools.map((tool, i) => ({
+    id: `r${i}`,
+    name: tool.name || t(locale, "common.unknown"),
+    done: String(tool.completed),
+    failed: { t: String(tool.failed), s: tool.failed ? "error" : "dim" },
+    stopped: { t: String(tool.stopped), s: tool.stopped ? "warning" : "dim" },
+    size: resultSize(tool.bytes), time: tool.elapsedMs == null ? "—" : formatDuration(tool.elapsedMs),
+  }));
+  if (data.supportsTableKind && !compact) {
+    body.push({ id: `${id}.table`, k: "table", p: {
+      key: "table",
+      cols: [
+        { id: "name", head: t(locale, "hub.tool"), mono: true, grow: 2 },
+        { id: "done", head: done, align: "end", grow: 1 },
+        { id: "failed", head: failed, align: "end", grow: 1 },
+        { id: "stopped", head: stopped, align: "end", grow: 1 },
+        { id: "size", head: t(locale, "usage.toolSize"), align: "end", grow: 1 },
+        { id: "time", head: t(locale, "usage.toolTime"), align: "end", grow: 1 },
+      ],
+      rows: rows.map(({ id, failed, stopped, ...rest }) => ({
+        id, cells: { ...rest, failed: [failed], stopped: [stopped] },
+      })),
+    } });
+  } else {
+    for (const { id: key, ...cells } of rows) {
+      const row = `${id}.${key}`;
+      body.push({ id: row, k: "col", p: { key, gap: "xs" }, c: [
+        { id: `${row}.head`, k: "row", p: { key: "head", align: "baseline", gap: "sm", wrap: true }, c: [
+          text(`${row}.name`, cells.name, "omp.usage.tool.name", ""),
+          { id: `${row}.fill`, k: "spacer", p: { key: "fill", grow: 1 } },
+          text(`${row}.metrics`, `${cells.size}   ·   ${cells.time}`, undefined, "mono"),
+        ] },
+        { id: `${row}.counts`, k: "text", p: { key: "counts", wrap: "word", spans: [
+          { t: `${done} ${cells.done}  ·  `, s: "dim" },
+          { t: `${failed} ${cells.failed.t}`, s: cells.failed.s },
+          { t: "  ·  ", s: "dim" },
+          { t: `${stopped} ${cells.stopped.t}`, s: cells.stopped.s },
+        ] } },
+      ] });
+    }
+  }
+  const find = tools.find(tool => tool.name === "omp_find");
+  if (find && (find.inputTokens != null || find.outputTokens != null)) {
+    const tokens = (compact ? "\n" : "") + describe(find, locale);
+    body.push(text(`${id}.find`, t(locale, "usage.findTokens", { tokens }), "omp.usage.footnote"));
+  }
+  section.c = body;
+  return section;
 }
 
 function sessionNodes(data: UsagePanelData, locale: Locale): TspNode[] {
@@ -178,10 +367,13 @@ function sessionNodes(data: UsagePanelData, locale: Locale): TspNode[] {
     id: `${base}.session`, k: "kv", p: { key: "session", role: "omp.usage.facts", layout: "grid", items: facts },
   }] : [];
   if (!session || data.tab !== "details") return nodes;
+  nodes.push(session.tools?.length
+    ? toolSection(session.tools, data, locale)
+    : text(`${base}.noTools`, t(locale, "usage.noTools"), "omp.usage.none"));
   if (!session.turns.length) return [...nodes, text(`${base}.noTurns`, t(locale, "usage.noTurns"), "omp.usage.none")];
   nodes.push(text(`${base}.reported`, t(locale, "usage.reported"), "omp.usage.footnote"));
   for (let i = session.turns.length - 1; i >= 0; i--) {
-    nodes.push(turnRow(session.turns[i]!, i, locale, !!data.supportsRateKind));
+    nodes.push(turnRow(session.turns[i]!, i, locale, !!data.supportsRateKind, (data.columns ?? 120) < 100));
   }
   return nodes;
 }
@@ -427,11 +619,18 @@ function usageHead(data: UsagePanelData, locale: Locale): TspNode {
     checked.push({ id: `${base}.loading`, k: "spinner", p: {
       key: "loading", style: "dots", label: t(locale, data.snapshot?.groups.length ? "usage.refreshing" : "usage.loading"),
     } });
-  } else if (data.snapshot?.fetchedAt && !data.snapshot.error) {
+  } else if (data.snapshot?.error) {
+    const { groups, fetchedAt } = data.snapshot;
+    const stamp = new Date(fetchedAt);
+    const day = localDay(stamp) === localDay(new Date(data.now)) ? "" : localDay(stamp) + " ";
+    checked.push(text(`${base}.error`, groups.length
+      ? t(locale, "usage.staleQuota", { time: day + stamp.toTimeString().slice(0, 5) })
+      : t(locale, "usage.errorTitle")));
+  } else if (data.snapshot?.fetchedAt) {
     const fetchedAt = data.snapshot.fetchedAt;
     if (data.supportsElapsedKind) {
       checked.push(text(`${base}.updated`, t(locale, "usage.updated")),
-        { id: `${base}.elapsed`, k: "elapsed", p: { key: "elapsed", age: Math.max(0, data.now - fetchedAt), format: "short" } },
+        { id: `${base}.elapsed`, k: "elapsed", p: { key: "elapsed", age: Math.max(0, data.now - fetchedAt), format: "clock" } },
         text(`${base}.ago`, t(locale, "usage.ago")));
     } else checked.push(text(`${base}.meta`, t(locale, "usage.updatedAt", { time: new Date(fetchedAt).toTimeString().slice(0, 8) })));
   }
@@ -447,7 +646,8 @@ function usageHead(data: UsagePanelData, locale: Locale): TspNode {
       { id: `${base}.fill`, k: "spacer", p: { grow: 1 } },
       { id: `${base}.checked`, k: "row", p: { key: "checked", gap: "xs", align: "baseline", shrink: 1 }, c: checked },
       buildActionButton({
-        id: "layer.usage.foot.refresh", key: "refresh", label: t(locale, "common.refresh"), act: "refresh-usage",
+        id: "layer.usage.foot.refresh", key: "refresh", act: "refresh-usage",
+        label: t(locale, data.snapshot?.error && !data.loading ? "usage.retry" : "common.refresh"),
         keys: ["r"], icon: "refresh", variant: "default", title: t(locale, "usage.refreshTitle"), supportsButtonKind: data.supportsButtonKind,
       }),
     ],
@@ -459,10 +659,9 @@ function usageBody(data: UsagePanelData, locale: Locale): TspNode[] {
   const groups = snapshot?.groups ?? [];
   const active = snapshot && selectActiveQuotaGroup(snapshot, data.activeModelLabel);
   const reports = groups.map((group, i) => quotaGroup(group, i, group === active, data, locale));
-  if (snapshot?.error) reports.unshift({
-    id: `${base}.error`, k: "notice", p: { key: "error", tone: "error", title: t(locale, "usage.errorTitle"), body: snapshot.error },
-  });
-  if (!reports.length && !data.loading) reports.push(text(`${base}.none`, t(locale, "usage.noQuotas"), "omp.usage.none"));
+  if (!reports.length && !snapshot?.error && !data.loading) {
+    reports.push(text(`${base}.none`, t(locale, "usage.noQuotas"), "omp.usage.none"));
+  }
   const session = sessionNodes(data, locale);
   if (data.tab === "details") return [...reports, ...(activity?.details ?? []), ...session];
   if (!groups.length && !snapshot?.error && !data.loading && activity?.empty && !session.length) return [{
@@ -481,15 +680,18 @@ function usageBody(data: UsagePanelData, locale: Locale): TspNode[] {
       where = `${windowLabel(bucket, locale)} · ${group.name}`;
     }
   }
-  const stats = [tile("quota", t(locale, "usage.tightest"),
+  const stats = [...(activity?.stats ?? [])];
+  if (tightest || !snapshot?.error) stats.unshift(tile("quota", t(locale, "usage.tightest"),
     tightest ? t(locale, "usage.leftPct", { pct: tightest.remainingPct }) : "—", where,
-    undefined, tightest ? pressure(tightest) : "dim"), ...(activity?.stats ?? [])];
+    undefined, tightest ? pressure(tightest) : "dim"));
   if (!activity?.stats.length) stats.push(tile("turns", t(locale, "usage.stat.turns"), String(data.turnCount), data.activeModelLabel));
   const nodes: TspNode[] = [
     { id: `${base}.stats`, k: "row", p: { key: "stats", role: "omp.usage.stats", gap: "md", wrap: true }, c: stats },
-    { id: `${base}.limits`, k: "col", p: { key: "quotas", role: "omp.usage.quotas", gap: "md" },
-      c: [sectionHead(`${base}.limits.head`, t(locale, "usage.rule.groups"), active?.name), ...reports] },
   ];
+  if (reports.length) nodes.push({
+    id: `${base}.limits`, k: "col", p: { key: "quotas", role: "omp.usage.quotas", gap: "md" },
+    c: [sectionHead(`${base}.limits.head`, t(locale, "usage.rule.groups"), active?.name), ...reports],
+  });
   if (data.supportsChartKind && tightest) {
     nodes.push({ id: `${base}.chart`, k: "chart", p: {
       key: "chart", kind: "bars", size: "sm", min: 0, max: 100, summary: t(locale, "usage.chart.summary"),

@@ -50,10 +50,11 @@ function parseTsvFallback(text: string, fetchedAt: number): AgyQuotaSnapshot | n
     if (cols.length < 3) continue;
     const groupName = cols[0]!.trim();
     const bucketName = cols[1]!.trim();
-    const pctMatch = /(\d+(?:\.\d+)?)\s*%/.exec(cols[2] ?? "");
+    const pctMatch = /^(\d+(?:\.\d+)?)\s*%$/.exec(cols[2]!.trim());
     if (!groupName || !bucketName || !pctMatch) continue;
-    const pctNum = Math.max(0, Math.min(100, Number(pctMatch[1])));
-    const remainingFraction = clamp01(pctNum / 100);
+    const pctNum = Number(pctMatch[1]);
+    if (pctNum > 100) continue;
+    const remainingFraction = pctNum / 100;
     const remainingPct = Math.round(remainingFraction * 100);
     const usedFraction = clamp01(1 - remainingFraction);
     const usedPct = 100 - remainingPct;
@@ -127,13 +128,8 @@ export function parseAgyUsageJson(raw: string, fetchedAt = Date.now()): AgyQuota
               typeof b.window === "string" && b.window.trim()
                 ? b.window.trim()
                 : inferWindowFromName(name);
-            const rawRem =
-              typeof b.remaining_fraction === "number"
-                ? b.remaining_fraction
-                : typeof b.remainingFraction === "number"
-                  ? b.remainingFraction
-                  : 1;
-            const remainingFraction = clamp01(rawRem);
+            const remainingFraction = b.remaining_fraction ?? b.remainingFraction;
+            if (!Number.isFinite(remainingFraction) || remainingFraction < 0 || remainingFraction > 1) continue;
             const remainingPct = Math.round(remainingFraction * 100);
             const usedFraction = clamp01(1 - remainingFraction);
             const usedPct = 100 - remainingPct;
@@ -158,6 +154,7 @@ export function parseAgyUsageJson(raw: string, fetchedAt = Date.now()): AgyQuota
             });
           }
         }
+        if (!buckets.length) continue;
         groups.push({
           name: g.name,
           ...(typeof g.description === "string" && g.description.trim()
@@ -251,6 +248,7 @@ export function formatQuotaSummarySeg(
   nowMs = Date.now(),
   locale: Locale = "en",
 ): { text: string; tone?: "warning" | "error"; tooltip: string } | null {
+  if (snapshot.error) return null;
   const active = selectActiveQuotaGroup(snapshot, activeModel);
   if (!active || active.buckets.length === 0) return null;
 
@@ -451,7 +449,7 @@ export async function fetchAgyUsage(opts?: {
     }
 
     const parsed = parseAgyUsageJson(raced.stdout, fetchedAt);
-    if (parsed && parsed.groups.length > 0) {
+    if (raced.exitCode === 0 && parsed && parsed.groups.length > 0) {
       return parsed;
     }
 

@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { stripResumeTokenEnv } from "../tsp/resume.ts";
 import { AGY_OMP_VERSION } from "../version.ts";
 import { newSessionGuidance } from "./conversation.ts";
+import { registeredTools } from "./omp-tools.ts";
 import type {
   AcpContentBlock,
   AcpInitializeResult,
@@ -176,7 +177,8 @@ export class AcpClient {
   ): Promise<AcpNewSessionResult> {
     return this.request<AcpNewSessionResult>("session/new", {
       cwd,
-      ...newSessionGuidance(this.initResult?.agentCapabilities, undefined, mcpServers?.some(s => s.name === "agy_ask")),
+      ...newSessionGuidance(this.initResult?.agentCapabilities, undefined,
+        mcpServers?.some(s => s.name === "agy_ask"), registeredTools(mcpServers)),
       mcpServers: mcpServers ?? [],
       ...(additionalDirectories && additionalDirectories.length > 0
         ? { additionalDirectories }

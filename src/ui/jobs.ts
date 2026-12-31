@@ -232,8 +232,14 @@ function select(state: JobsState, job: ShellJob): "select" {
   return "select";
 }
 
+function stopSelected(state: JobsState): "select" | undefined {
+  const job = state.selected && state.jobs.get(state.selected);
+  if (job && (!state.held || state.held === job) && state.jobs.stop(job)) return "select";
+}
+
 export function jobsKey(state: JobsState, name: string): "close" | "select" | undefined {
   if (name === "escape") return "close";
+  if (name === "x") return stopSelected(state);
   const delta = name === "left" || name === "up" ? -1 : name === "right" || name === "down" ? 1 : 0;
   if (!delta) return;
   const list = listed(state);
@@ -262,6 +268,9 @@ export function jobsEvent(state: JobsState, ev: TspEvent): "close" | "select" | 
   }
   const job = state.selected && state.jobs.get(state.selected);
   if (!job || !ev.id?.startsWith(`${detailId(job)}.`)) return;
+  if (ev.ev === "action" && ev.act === "jobs.stop" && ev.id === `${detailId(job)}.stop-${job.localRun}`) {
+    return stopSelected(state);
+  }
   const action = ev.ev === "action" ? ev.act : ev.ev === "select" || ev.ev === "activate" ? ev.item : undefined;
   if (action === "follow") {
     state.source = undefined;
@@ -304,6 +313,7 @@ function outputPane(state: JobsState, job: ShellJob, now: number, locale: Locale
   if (source !== "out") bar.push(node(`${id}.stream`, "text", {
     role: "omp.jobs.stream", spans: [{ t: job.commandId ?? job.id, s: "mono" }], wrap: "none", truncate: "end",
   }));
+  if (job.truncated) bar.push(node(`${id}.truncated`, "text", { text: t(locale, "transcript.truncated"), tone: "warning" }));
   bar.push(node(`${id}.fill`, "spacer", { grow: 1 }));
   if (state.source && active) bar.push(buildActionButton({
     id: `${id}.follow`, key: "follow", act: "follow", variant: "quiet", label: t(locale, "jobs.follow"), supportsButtonKind: buttons,
@@ -312,6 +322,11 @@ function outputPane(state: JobsState, job: ShellJob, now: number, locale: Locale
     role: "omp.jobs.follow", text: t(locale, "jobs.following"), title: t(locale, "jobs.pause"), wrap: "none",
     actions: { click: "source:out" }, ...(job.outputModified !== undefined && now - job.outputModified < 1500 ? { tone: "pending" } : {}),
   }));
+  if (state.jobs.canStop(job)) bar.push(buildActionButton({
+    id: `${id}.stop-${job.localRun}`, key: "stop", act: "jobs.stop", keys: ["x"], tone: "danger",
+    label: t(locale, "jobs.stop"), supportsButtonKind: buttons,
+  }));
+  else if (job.stopping) bar.push(node(`${id}.stopping`, "text", { text: t(locale, "jobs.stopping"), tone: "pending" }));
   bar.push(elapsed(id, job, now, "omp.run.time"));
   return node(`${id}.out`, "col", { role: "omp.jobs.out", gap: "sm" }, [
     node(`${id}.source`, "row", { role: "omp.jobs.source", gap: "sm", align: "center" }, bar),
@@ -404,7 +419,9 @@ export function buildJobsSheet(state: JobsState, locale: Locale, now: number, ta
   }, [
     node(`${panel}.body`, "col", { gap: "sm", role: "omp.jobs.sheet" }, body),
     node(`${panel}.foot`, "row", { role: "omp.actions", align: "center", gap: "sm" }, [
-      node(`${panel}.updates`, "text", { text: t(locale, "jobs.updates"), tone: "muted", grow: 1, wrap: "word" }), button("close"),
+      node(`${panel}.updates`, "text", {
+        text: t(locale, job?.localRun !== undefined ? "jobs.local" : "jobs.updates"), tone: "muted", grow: 1, wrap: "word",
+      }), button("close"),
     ]),
   ]);
 }

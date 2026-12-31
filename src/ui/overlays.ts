@@ -103,6 +103,8 @@ export interface UsagePanelData {
   sessionUsage: AcpUsageUpdate | null;
   turnCount: number;
   tab?: "overview" | "details";
+  toolsExpanded?: boolean;
+  columns?: number;
   activity?: Activity;
   session?: SessionUsage;
   supportsTabsKind?: boolean;
@@ -234,6 +236,7 @@ export type ModalPickerKind =
   | "blocks"
   | "links"
   | "model"
+  | "omp-model"
   | "mode"
   | "effort"
   | "language"
@@ -260,6 +263,7 @@ export interface ModalPickerState {
   level?: EffortLevelBar;
   allFolders?: boolean;
   browser?: SessionBrowser;
+  returnPrefs?: PrefsState;
   configId?: string;
   scopes?: PickerScope[];
   scope?: string;
@@ -434,7 +438,7 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
   } else if (ctx.overlay.type === "context") {
     children.push(buildContextOverlay(ctx.overlay.data, locale, buildFileTreeNodes));
   } else if (ctx.overlay.type === "usage") {
-    children.push(buildUsageOverlay(ctx.overlay.data, locale));
+    children.push(buildUsageOverlay({ ...ctx.overlay.data, columns: ctx.columns }, locale));
   } else if (ctx.overlay.type === "ask") {
     children.push(buildAskOverlay(ctx.overlay.state, locale, ctx.supportsButtonKind, ctx));
   } else if (ctx.overlay.type === "paste-preview") {
@@ -954,17 +958,16 @@ export function filterPickerItems(state: ModalPickerState): PickerItemData[] {
   });
 }
 
+export function matchPickerItems(state: ModalPickerState, items = filterPickerItems(state)) {
+  return fuzzyMatch(items, state.query, (it) => `${it.label} ${it.detail ?? ""}`, 120);
+}
+
 function buildModalPicker(state: ModalPickerState, locale: Locale): TspNode {
   const view = state.browser?.view();
   const scopedItems = filterPickerItems(state);
   const matched: { item: PickerItemData; hits: [number, number][] }[] = view
     ? view.rows.map(item => ({ item, hits: item.hits ?? [] }))
-    : fuzzyMatch(
-    scopedItems,
-    state.query,
-    (it) => `${it.label} ${it.detail ?? ""}`,
-    120,
-  );
+    : matchPickerItems(state, scopedItems);
 
   const hitsById: Record<string, Array<[number, number]>> = {};
   const items = matched.map((m) => {
@@ -1032,7 +1035,7 @@ function buildModalPicker(state: ModalPickerState, locale: Locale): TspNode {
   const isSkills = state.kind === "skills";
 
   const icon =
-    state.kind === "model" || state.kind.startsWith("orchestrator-")
+    state.kind === "model" || state.kind === "omp-model" || state.kind.startsWith("orchestrator-")
       ? "cpu"
       : isSessions
         ? "history"

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SubagentView } from "../src/acp/subagents.ts";
-import { GIT_EVENT_MIN_INTERVAL_MS, shouldRefreshGitSummary } from "../src/app.ts";
+import { AGY_OMP_SURFACE_CSS, GIT_EVENT_MIN_INTERVAL_MS, shouldRefreshGitSummary } from "../src/app.ts";
 import { detectSecretsInText } from "../src/editor/secrets.ts";
 import { buildDockRegion, DRAFT_EDITOR_ID } from "../src/ui/composer.ts";
 import {
@@ -1973,6 +1973,10 @@ describe("OMP UI Builders (Tern ACP parity)", () => {
     // Composer standalone effort chip + hovercards + image annotate action
     const composer = dockStandalone.c?.find((n) => n.id === "dock.composer");
     expect(composer?.p?.folded).toBe(true);
+    expect(descendant(composer, "dock.composer.line")?.p?.composerPart).toBe("fold-row");
+    expect(descendant(composer, "dock.composer.bar")?.p?.composerPart).toBe("bar");
+    // Taking the bar out of flow puts it over the editor during Tern's fold animation.
+    expect(AGY_OMP_SURFACE_CSS).not.toMatch(/composer\.bar[^{]*\{[^}]*position:\s*absolute/);
     const chips = composer?.c?.find((n) => n.id === "dock.composer.chips");
     const imgChip = chips?.c?.find((n) => n.id === "dock.composer.chips.img:img1");
     expect(imgChip?.p?.hovercard).toBeDefined();

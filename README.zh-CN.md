@@ -25,7 +25,7 @@ agy-omp              # 新建会话
 agy-omp --continue   # 或继续最近的会话
 ```
 
-运行 `/review` 审阅改动，用 `/btw 问题` 单独提问。在 Shell 中运行 `agy-omp mcp list` 可检查 MCP 配置。
+运行 `/review` 审阅改动，用 `/btw 问题` 单独提问。在 Shell 中运行 `agy-omp mcp list` 可检查 MCP 配置，或运行 `agy-omp usage` 查看配额与本地用量。
 
 <details>
 <summary>查看启动界面和斜杠命令菜单（Tern 原生截图，使用同一本地测试程序）</summary>
@@ -37,13 +37,81 @@ agy-omp --continue   # 或继续最近的会话
 </details>
 
 <details>
-<summary>查看会话和 MCP 命令参数（CLI 截图，v1.3.1）</summary>
+<summary>查看 CLI 参数与子命令（<code>agy-omp --help</code>）</summary>
 
-![agy-omp --help 中的会话恢复、模型、模式和工作区选项](site/launch.png)
+```text
+agy-omp — 面向 Google Antigravity 的 OMP 风格 Tern 界面客户端
 
-*CLI 实拍节选 · v1.3.1 · 在终端运行 `agy-omp --help` 即可查看。*
+用法：agy-omp [选项] [初始提示词]
 
-![agy-omp mcp --help](site/mcp.png)
+选项：
+  -c, --continue                  继续最近的 Antigravity 会话
+  -r, --resume <id>               恢复指定的 Antigravity 会话 ID
+  --model <id>                    初始模型 ID
+  --mode <id>                     初始执行模式 (default|plan|accept-edits|auto|yolo)
+  --lang <lang>                   界面语言 (auto|en|zh)
+  --cwd <dir>                     工作区目录（默认：当前目录）
+  --add-dir <dir>                 添加额外工作区目录（可重复指定）
+  --mcp-config <path>             额外加载指定的 MCP JSONC 配置文件（可重复指定）
+  --no-project-mcp                禁用自动发现项目内的 .agents/mcp_config*.json
+  --agent <name>                  Antigravity 智能体配置名
+  --sandbox                       启用终端沙盒运行 Antigravity
+  --dangerously-skip-permissions  自动批准所有工具权限请求
+  --no-splash                     跳过启动过渡动画界面
+  -v, --version                   显示版本号
+  -h, --help                      显示此帮助信息
+
+子命令：
+  mcp [list] [options]            查看项目、全局与插件 MCP 服务器状态
+  usage [options]                 查看 Antigravity 配额与本地用量统计摘要
+  update [check] [options]        检查并安装最新版 agy-omp 与 Tern 插件
+```
+
+```text
+agy-omp mcp — 查看项目、全局与插件 MCP 服务器状态
+
+用法：agy-omp mcp [list] [选项]
+
+选项：
+  --cwd <dir>                     工作区目录（默认：当前目录）
+  --mcp-config <path>             额外加载指定的 MCP JSONC 配置文件（可重复指定）
+  --no-project-mcp                禁用自动发现项目内的 .agents/mcp_config*.json
+  --json                          以 JSON 格式输出结果
+  -h, --help                      显示此帮助信息
+```
+
+```text
+agy-omp usage — Antigravity 配额与本地用量统计
+
+用法：agy-omp usage [选项]
+
+选项：
+  --model <id>                    初始模型 ID
+  --lang <lang>                   界面语言 (auto|en|zh)
+  --agy-bin <path>                指定 agy 可执行文件路径
+  --json                          以 JSON 格式输出结果
+  -h, --help                      显示此帮助信息
+```
+
+```text
+agy-omp update — 检查并安装 agy-omp 与 Tern 插件更新
+
+用法：agy-omp update [check] [选项]
+
+选项：
+  check, -c, --check              仅检查是否有新版本，不执行安装
+  -v, --version <ver>             目标发布版本或标签（默认：latest）
+  -f, --force                     即使已是最新或处于源码目录也强制安装
+  --no-plugin                     跳过更新 Tern Luau 插件
+  --plugin-only                   仅更新 Tern Luau 插件
+  --bin-dir <dir>                 指定启动脚本安装目录
+  --install-dir <dir>             指定程序安装目录
+  --tern-plugin-dir <dir>         将 Tern 插件直接复制到 <dir>/agy-omp
+  --repo <owner/repo>             GitHub 仓库（默认：CandySunPlus/agy-omp）
+  --archive <path>                从本地发布归档包安装更新
+  --json                          以 JSON 格式输出结果
+  -h, --help                      显示此帮助信息
+```
 
 </details>
 
@@ -174,6 +242,7 @@ tern plugin install github.com/CandySunPlus/agy-omp/plugin
 - **继续最近的 Antigravity (OMP 界面) 会话**（`Continue latest Antigravity (OMP UI) session`）
 - **Tern 原生会话恢复与休眠（OSC 7577）**：活动中的 `agy-omp` 会话通过带签名的 OSC 7577 协议上报恢复指令，由 Tern 守护进程原生接管重启/崩溃恢复及空闲休眠唤醒
 - **退出恢复提示**：退出活动中的 `agy-omp` 会话时，会在终端滚动区打印对应的 `agy-omp --resume <sessionId>` 恢复命令
+- **Tern 配额小组件（`Antigravity Usage`）**：`host.luau` 与 `widget.css` 定时调用 `agy-omp usage --json`，在 Tern 小组件栏中以双同心环（`ring`）、进度条（`bar`）或文本（`text`）样式展示 5 小时与每周配额
 
 你可以在 **Settings › Keyboard** 中为以上命令自由绑定快捷键。
 
@@ -207,6 +276,23 @@ agy 委派任务时，点开托盘卡片或代理状态条即可查看详情。`
 
 主会话空闲后，可向已关联且空闲的子代理发起**追问**。发送前请核对输入框上方的收件人；按 `Esc` 可取消指定。追问期间按停止只取消这次子会话请求，不会停止由主会话调度的其他代理。未汇报给主会话的直接回复在恢复会话后可能不可见。
 
+### 可选 OMP 增强（仅独立客户端）
+
+在 `/settings omp` 分别开启，默认均关闭。工具开关在新建会话时注册；关闭后立即停止本地调用。需要 agy 支持 HTTP MCP，已有名为 `omp` 的 MCP 时不会覆盖它。工具运行在本机客户端中，不受 agy 终端沙盒约束；仅在可信项目中启用。
+
+- **下一轮提示预测**：从 OMP 模型列表中搜索并选择 `provider/id`，不改变 agy 对话模型。主会话正常结束、没有草稿或排队消息时，将最近至多 8 条可见问答的截断文本发送给所选模型。过滤已识别的密钥，不附带工具输出、思考或附件；正文仍可能含敏感信息，也可能产生模型费用。`Tab` / `→` 仅填入草稿。输入文字会暂时隐藏建议，删空后恢复原来选中的那条，不会重新请求模型。建议显示时按 `Esc` 可取消，多候选时用 `Alt+↑/↓` 切换。默认超时 5 秒，失败时不显示建议。
+- **语义查找**：新会话会引导 agy 在定位未知实现、分析跨文件流程时先用 `omp_find`，已知文件或精确查找则直接使用对应工具。遇到排序不可用、超时或无有效命中时，按标识符用 `omp_grep`，按文件名用 `omp_glob`，相应工具不可用时才使用原生搜索。先利用已有命中和未排序的字面匹配，只补查缺失部分。权限拒绝不触发回退。Find 使用单独安装的 OMP CLI 和它自己的查找配置，可能向其模型提供商发送查询和代码片段。
+- **只读工作区工具**：`omp_read` 支持从 1 开始、含首尾的行区间；安装 `rg` 可用 `omp_grep`、`omp_glob`，安装 `ast-grep` 可用 `omp_ast_grep`。`omp_lsp` 需要 `rg` 及带经典语言服务的 `tsserver`，提供 TS/JS 定义、引用和悬停信息，不加载项目插件或 `tsconfig`。工具限当前工作区；缺少依赖时不注册对应工具。
+- **新建文件**（`omp_write`）和**编辑文件**（`omp_edit`）可独立开启。用 `/new` 新建会话后，在主聊天中发送常规工作区修改请求（不含斜杠命令或子代理），即可实时预览 agy 正在生成的 UTF-8 文本或已有文件的改动（单批最多 16 个文件、512 KiB，编辑目标文件上限 2 MiB）。每批文件一起进行一次性审批，通过后才保存；**YOLO 模式自动保存**。拒绝、取消或关闭开关会丢弃并撤销当前活跃草稿。草稿会暂存改动、检测冲突并在批次失败时回滚，避免覆盖并发保存；编辑时保留原有换行格式和文件末尾的换行状态。计划模式、启用终端沙盒或设置 `AGY_OMP_GUIDANCE=0` 时不可用。
+- **跟踪待办任务**：`omp_todo` 让 agy 按阶段组织多步任务，并在对话中和输入框上方更新待办清单。新会话会引导 agy 使用此工具，但它仍可使用原生步骤或跳过清单。无需安装 OMP CLI 或配置 Hook。
+- **本机 Bash**：`omp_bash` 在 macOS/Linux 上从工作区根目录用 `/bin/bash` 运行非交互命令。**它不受 agy 沙盒限制**，可用当前用户权限访问工作区外的资源。YOLO 模式自动放行每条命令（包括后台启动），不保存永久授权。退出 YOLO 后恢复逐条审批。启动时显式开启终端沙盒则不注册。命令卡片实时显示输出，只向 agy 返回限长结果。`Esc` 可中断前台回合；要求后台运行时，任务在回复后继续，可在 `/jobs` 中停止。默认超时 120 秒，后台默认 1 小时，上限均为 1 小时。关闭开关、清空或切换会话、退出客户端都会停止本机任务。
+
+agy 自行选择是否调用 MCP。已启用的草稿工具不支持的操作（如处理二进制文件、删除或重命名文件、无法用唯一匹配的整行文本块表达的编辑）可沿用原生工具及其审批流程。草稿被拒绝、取消或执行失败时，不应换用其他工具绕过。
+
+`Ctrl+O` 可展开工具结果。分页结果可用 `next` 更新原参数读取下一段或下一页。Find 命中过多时，可缩小搜索目录或直接读取命中行。
+
+在 `/usage` → 详情中，点击 **OMP Tools 用量** 或按 `T`，可比较各工具的完成、失败和停止次数、返回文本大小及耗时。包含其他工具的会话显示为**工具用量**。配额刷新失败时可按 `R` 重试。Find 报告的模型 Token 与主会话分开统计；返回文本大小不是 Token 数。
+
 ## 斜杠命令与快捷键（`agy-omp`）
 
 | 命令 / 快捷键 | 功能说明 |
@@ -223,7 +309,7 @@ agy 委派任务时，点开托盘卡片或代理状态条即可查看详情。`
 | `/usage`（`/quota`）或 `Alt+U` | 查看账号配额、会话用量和近一年活动热力图。`Tab` 切换详情。启用用量显示时，仅在本机按日期和模型累计新完成轮次的计数，不保存消息正文。 |
 | `/sessions`（`/resume`） / `/fork` | 分页浏览、搜索本地会话正文、恢复或分叉会话。`Alt+E` 查看可用的分支关系。 |
 | `/btw 问题` · `/tan 任务` | 独立旁问或支线任务，不自动带入主会话记录，不授予工具权限。省略参数可查看历史，聚焦后可追问，`Esc` 返回。 |
-| `/jobs` | 查看后台命令的状态、用时和已返回的输出；不提供单独停止进程的操作。 |
+| `/jobs` | 查看后台命令的状态、用时和输出。选中本机 `omp_bash` 任务后按 `x` 可停止；原生任务只读。 |
 | `/review` · `/git` | 逐行或按文件批注，按 `P` 把选中的反馈放入草稿；支持媒体前后对比。 |
 | `/plan-review [文件]` | 审阅计划，按 `S` 另存、左右键选模型。确认后先生成草稿，不自动发送。 |
 | `/mcp add [名称]` | 逐步添加项目本地服务器。保存后默认禁用，检查配置后再授权、启用。 |
@@ -231,7 +317,7 @@ agy 委派任务时，点开托盘卡片或代理状态条即可查看详情。`
 | `/config`（`/settings`） | 打开统一设置与 ACP 配置面板（`Ctrl+O` 展开/折叠全部工具输出）。在「会话与 ACP → 终端沙盒」选择继承 agy、开启或关闭，重启 `agy-omp` 生效。Auto 模式和 `--sandbox` 强制开启；关闭时 YOLO 不再优先使用 Auto。 |
 | `/agents` · `Ctrl+S` | 打开代理中心或聚焦托盘。`Enter` 查看代理，`V` 切换公开会话，`/` 搜索，`[`、`]` 翻页。查看任务时可点输入框上方的上级代理返回。 |
 | `/hub` | 在支持托盘的 Tern 中打开工作时间线，旧版改为显示活动记录。 |
-| `Ctrl+T` | 展开或折叠对话中的待办清单。agy 上报步骤时，输入框上方同步显示进度，恢复会话时也会还原。 |
+| `Ctrl+T` | 展开或折叠对话中的待办清单。agy 上报步骤或使用 `omp_todo` 时，输入框上方同步显示进度，恢复会话时也会还原。 |
 | `/config` → 显示与对话 → 开场场景 | 选择粒子潮汐（默认）、行星破晓、跃迁隧道或霓虹地形，下次启动生效。按 `Enter`、空格或 `Esc` 跳过动画 |
 | `/update` | 检查更新（`/update` 或 `/update check`）或安装最新发布版与 Tern 插件（`/update apply`） |
 | `/help` 或空输入框按 `?` | 显示命令、技能与快捷键帮助弹窗（连按两次 `Esc` 清空草稿；`Alt+Up` / `Shift+Up` 或点击排队项可在发送前编辑） |
@@ -246,7 +332,7 @@ agy 委派任务时，点开托盘卡片或代理状态条即可查看详情。`
 
 ### 系统架构与运行边界
 
-面向 Google Antigravity（`agy acp --process-per-session`）的双形态运行时架构：透明 ACP 代理（`agy-acp-omp`）与独立 TSP 富终端客户端（`agy-omp`）共用协议内核（`src/acp/*`、`src/commands/*`）；独立客户端内置本机 `agy_ask` HTTP MCP 回调，并在本地持久化配置、分支（`forks.sqlite`）、用量（`usage.sqlite`）与窗格恢复状态（`panes/*.json`）。
+面向 Google Antigravity（`agy acp --process-per-session`）的双形态运行时架构：透明 ACP 代理（`agy-acp-omp`）与独立 TSP 富终端客户端（`agy-omp`）共用 `src/acp/*`、`src/commands/*` 与 `src/tsp/resume.ts`（带签名的 OSC 7577 原生恢复协议）。独立客户端通过共享 `LocalMcp` 本机回环服务提供 `agy_ask` 表单与可选 `omp` 工具（本机 `omp`、`rg`、`ast-grep`、`tsserver`、分阶段 `omp_todo`、带批量宿主审批的流式 `omp_write`/`omp_edit` 草稿及单独审批的 `omp_bash`），配合 Luau 插件（`host.luau` / `window.luau` / `widget.css` 轮询 `agy-omp usage --json` 并经 `tern-locale.json` 同步语言）以及本地 `settings.json`、`forks.sqlite` 与 `usage.sqlite` 存储。
 
 ![agy-omp 系统架构图](docs/diagrams/architecture.svg)
 
@@ -254,7 +340,7 @@ HTML 源文件：[docs/diagrams/architecture.html](docs/diagrams/architecture.ht
 
 ### 核心模块分层与依赖关系
 
-按运行时依赖深度划分为四层：`src/acp/*` 与 `src/editor/*` 并列为最高扇入枢纽（`3 IN`），`src/commands/registry.ts` 作为叶模块供双入口复用，同时 `src/git/client.ts` 反向导入 4 个 `src/ui/*` 文件构成跨层依赖环。
+按运行时依赖深度划分为四层（`7` 节点 / `14` 边）：合并后的共享叶层（`editor/*`、`tsp/*`、`commands/*`）以 `5 IN` 成为最高扇入汇聚点，`src/acp/*`（`3 IN`）衔接工具层 `src/tools/*`（`2 IN`，涵盖工作区查找、本机 Bash 与草稿暂存），同时 `src/git/client.ts` 反向导入 4 个 `src/ui/*` 文件构成跨层依赖环。
 
 ![agy-omp 核心模块依赖图](docs/diagrams/modules.svg)
 
@@ -262,7 +348,7 @@ HTML 源文件：[docs/diagrams/modules.html](docs/diagrams/modules.html)
 
 ### 用户请求提交到 TSP 上屏主流程
 
-描述输入经 `submitComposer()` 与 `submitPromptText()` 后的完整决策链：本地面板与独立支线分流、忙碌态队列/引导、权限审批与 `agy_ask` 表单交互，以及 `tsp/differ` 流式增量渲染闭环。
+描述输入经 `submitComposer()` 与 `submitPromptText()` 后的完整决策链：本地面板与独立支线分流、忙碌态队列/引导（`pendingQuestion` 期间暂停自动出队）、统一宿主审批（`bash` / `draft`）与本机 `LocalMcp` 回调（`agy_ask`、受限分页的只读 `omp` 工具、分阶段 `omp_todo`、流式 `omp_write`/`omp_edit` 草稿和 `omp_bash`）、`tsp/differ` 增量渲染、`/usage` 工具统计与可选 `omp/prediction` 下一轮提示预测闭环。
 
 ![agy-omp 核心交互流程图](docs/diagrams/flow.svg)
 

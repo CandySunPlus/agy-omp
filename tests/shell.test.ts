@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { applyShellAction, shellApprovalNotes } from "../src/ui/shell.ts";
+import { ShellJobs } from "../src/acp/jobs.ts";
+import { toolOutcome } from "../src/ui/activity.ts";
+import { applyShellAction, isOmpBash, shellApprovalNotes } from "../src/ui/shell.ts";
 import { buildToolNode, type ToolBlock, type TranscriptContext } from "../src/ui/transcript.ts";
 
 test("approval highlights literal command effects without treating quoted arguments as commands", () => {
@@ -79,8 +81,135 @@ test("rendered ACP content cannot hide failure stderr, leak control payloads or 
   expect(run.c![2]!.c!.at(-1)!.p).toMatchObject({ role: "omp.run.facts", spans: [{ s: "warning" }] });
 });
 
+test("the folded tail reports omitted rows and a leading ACP exit without losing earlier output", () => {
+  const text = "first\n\nthree\nfour\nfive\nsix\nlast";
+  const tool = call({ rawOutput: `Duration: 3s\nCommand exited with code 9.\n\nCommand output:\n${text}\n` });
+  const node = buildToolNode(tool, context);
+  expect(node.p).toMatchObject({ status: "error", exit: 9 });
+  const run = node.c![0]!;
+  expect(run.c![1]?.p).toMatchObject({ text, follow: true, preview: { lines: 5 } });
+  expect(run.c![2]?.c?.at(-1)?.p?.spans).toEqual([{ t: "↑ 2 lines", s: "muted" }]);
+  const expanded = buildToolNode(tool, { ...context, toolsExpandedAll: true });
+  expect(expanded.c?.[0]?.c?.[1]?.p?.text).toBe(text);
+  expect(JSON.stringify(expanded)).not.toContain("↑ 2 lines");
+});
+
+test("the exit envelope is removed before joining stderr and sizing the preview", () => {
+  const body = "x".repeat(23990);
+  const output = `Duration: 1s\r\nCommand exited with code -1.\r\n\r\nCommand output:\r\n${body}`;
+  const node = buildToolNode(call({ rawOutput: { output, stderr: "failure" } }), context);
+  expect(node.p).toMatchObject({ status: "error", exit: -1 });
+  expect(node.c?.[0]?.c?.[1]?.p?.text).toBe(`${body}\nfailure`);
+});
+
+test("program output cannot override a structured exit or manufacture a command envelope", () => {
+  const header = "Command exited with code 7.\n\nCommand output:\nprinted";
+  for (const rawOutput of [{ stdout: header }, { output: `log\n${header}` }, { output: header, exit_code: 0 },
+    { stderr: header }, { output: "Command exited with code 7." }]) {
+    const node = buildToolNode(call({ rawOutput }), context);
+    expect(node.p?.status).toBe("done");
+    expect(node.p?.exit).toBe(rawOutput.exit_code);
+    expect(node.c?.[0]?.c?.[1]?.p?.text).toBe(rawOutput.output ?? header);
+  }
+});
+
+test("a dispatch links only to an observed job, and follows its actual outcome", () => {
+  const jobs = new ShellJobs(() => {});
+  const tool = call({ rawOutput: { command_id: "worker" }, rawInput: { CommandLine: "build" } });
+  jobs.observe(tool, 550, true);
+  const running = buildToolNode(tool, { ...context, jobs });
+  expect(running.p).toMatchObject({ status: "running", age: 700 });
+  expect(running.c?.[0]?.c?.at(-1)?.c?.at(-1)?.p).toMatchObject({ actions: { click: "jobs.open=tc" } });
+  jobs.observe(call({ name: "command_status", toolCallId: "poll", rawInput: { CommandId: "worker" },
+    rawOutput: { exit_code: 7 } }), 800, true);
+  expect(buildToolNode(tool, { ...context, jobs }).p).toMatchObject({ status: "error", exit: 7, took: 600 });
+  jobs.reset();
+  expect(JSON.stringify(buildToolNode(tool, { ...context, jobs }))).not.toContain("jobs.open=");
+});
+
 test("a pending title is not a traced shell command or an elapsed execution", () => {
   const tool = call({ title: "Requesting approval", status: "pending", endedAt: undefined });
   const run = buildToolNode(tool, context).c![0]!;
   expect(run.c).toMatchObject([{ k: "code", p: { text: "Requesting approval" } }]);
+});
+
+function bash(overrides: Partial<ToolBlock>): ToolBlock {
+  return call({
+    name: "mcp_omp_omp_bash", title: "Run mcp_omp_omp_bash", kind: "other",
+    rawInput: { command: "build", background: true, toolSummary: "Build project" }, ...overrides,
+  });
+}
+
+test("OMP Bash approval shows the entire untrimmed source, not a shell summary or preview", () => {
+  const command = "  printf '%s' hello\n".repeat(8) + "echo last\n";
+  const tool = bash({
+    status: "in_progress", rawInput: { command }, pendingApproval: {
+      title: "Run on host?", selectedOptionId: "once", options: [{ kind: "allow_once", optionId: "once", name: "Allow" }],
+    },
+  });
+  const node = buildToolNode(tool, context);
+  expect(node.p).toMatchObject({ command, status: "ask", collapsed: false, ask: { text: "Run on host?" } });
+  const source = node.c![0]!.c![0]!;
+  expect(source).toMatchObject({ k: "code", p: { text: command } });
+  expect(source.p?.preview).toBeUndefined();
+});
+
+test("OMP Bash follows local snapshots past the ACP launch acknowledgement and stops at process exit", () => {
+  const jobs = new ShellJobs(() => {});
+  const snapshot = { tool: "omp_bash", jobId: "worker", status: "running", elapsedMs: 20, pid: 17, output: "first" };
+  const tool = bash({ rawOutput: snapshot, content: [{ type: "content", content: { type: "text", text: JSON.stringify(snapshot) } }] });
+  const draw = () => buildToolNode(tool, { ...context, jobs });
+  jobs.observe(tool, 550, true);
+  const started = draw();
+  expect(started.p).toMatchObject({ status: "running", command: "build", intent: "Build project" });
+  expect(started.p?.took).toBeUndefined();
+  expect(started.c?.[0]?.c?.[0]).toMatchObject({ k: "shell", p: { presentation: { executing: true } } });
+  expect(started.c?.[0]?.c?.[1]?.p).toMatchObject({ text: "first", follow: true });
+  expect(JSON.stringify(started)).toContain("jobs.open=tc");
+  const printed = "Command exited with code 9.\n\nCommand output:\nnot a receipt";
+  tool.rawOutput = { ...snapshot, output: printed, elapsedMs: 220 };
+  jobs.observe(tool, 750, true);
+  expect(draw().c?.[0]?.c?.[1]?.p?.text).toBe(printed);
+  expect(draw().p?.exit).toBeUndefined();
+  tool.rawOutput = { ...snapshot, status: "failed", exitCode: 7, output: "failed\n", elapsedMs: 370 };
+  jobs.observe(tool, 900, true);
+  const done = draw();
+  expect(done.p).toMatchObject({ status: "error", exit: 7, took: 370 });
+  expect(done.p?.age).toBeUndefined();
+  expect(done.c?.[0]?.c?.[0]?.p?.presentation).toMatchObject({ executing: false });
+  expect(done.c?.[0]?.c?.[1]?.p?.text).toBe("failed");
+  expect(done.c?.[0]?.c?.[2]?.c?.[1]?.p?.stopped).toBe(370);
+});
+
+test("replay decodes only complete OMP Bash text and never revives a historical dispatch", () => {
+  const snapshot = { tool: "omp_bash", status: "cancelled", output: "before stop", elapsedMs: 42, pid: 9, truncated: true };
+  const saved = (text: string) => bash({
+    name: "other", endedAt: undefined, content: [{ type: "content", content: { type: "text", text } }],
+  });
+  const cancelled = saved(JSON.stringify(snapshot));
+  const node = buildToolNode(cancelled, context);
+  expect(node.p).toMatchObject({ name: "bash", status: "cancelled", took: 42 });
+  expect(node.c?.[0]?.c?.[1]?.p?.text).toBe("before stop");
+  expect(JSON.stringify(node)).toContain("PID 9");
+  expect(node.c?.[0]?.c?.[2]?.c?.at(-1)?.p?.spans).toContainEqual(expect.objectContaining({ s: "warning" }));
+  expect(toolOutcome(cancelled)).toBe("stopped");
+  const failed = saved(JSON.stringify({ ...snapshot, status: "failed" }));
+  expect(toolOutcome(failed)).toBe("failed");
+  expect(buildToolNode(failed, context).p?.status).toBe("error");
+  const launch = saved(JSON.stringify({ ...snapshot, status: "running", jobId: "prior" }));
+  const receipt = buildToolNode(launch, context);
+  expect(receipt.p).toMatchObject({ status: "done", took: 42 });
+  expect(JSON.stringify(receipt)).toContain("Final status unavailable");
+  expect(JSON.stringify(receipt)).not.toContain("jobs.open=");
+  for (const text of [`log: ${JSON.stringify(snapshot)}`, JSON.stringify({ ...snapshot, tool: "other" }),
+    JSON.stringify({ ...snapshot, elapsedMs: "42" })]) {
+    expect(buildToolNode(saved(text), context).p?.status).toBe("done");
+  }
+});
+
+test("another MCP server cannot claim OMP Bash through its title or result", () => {
+  const tool = bash({ name: "mcp_other_omp_bash", rawOutput: { tool: "omp_bash", status: "running", output: "x", elapsedMs: 1 } });
+  expect(isOmpBash(tool)).toBe(false);
+  expect(buildToolNode(tool, context).p?.name).not.toBe("bash");
+  expect(isOmpBash(bash({ name: "other", rawInput: { ServerName: "other", ToolName: "omp_bash" } }))).toBe(false);
 });

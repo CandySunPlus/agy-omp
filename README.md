@@ -25,7 +25,7 @@ agy-omp              # Start a session
 agy-omp --continue   # Or continue the latest session
 ```
 
-Use `/review` to inspect changes or `/btw question` to ask a separate question. From the shell, run `agy-omp mcp list` to inspect MCP configuration.
+Use `/review` to inspect changes or `/btw question` to ask a separate question. From the shell, run `agy-omp mcp list` to inspect MCP configuration or `agy-omp usage` to check quota and local usage.
 
 <details>
 <summary>See startup and the slash command menu in Tern (same local fixture)</summary>
@@ -37,13 +37,81 @@ Use `/review` to inspect changes or `/btw question` to ask a separate question. 
 </details>
 
 <details>
-<summary>Inspect session and MCP options (CLI capture, v1.3.1)</summary>
+<summary>Inspect CLI options and subcommands (<code>agy-omp --help</code>)</summary>
 
-![agy-omp --help showing session, model, mode and workspace options](site/launch.png)
+```text
+agy-omp — OMP-style Tern Surface Protocol UI for Google Antigravity
 
-*CLI excerpt · v1.3.1 · Run `agy-omp --help` to see all options.*
+Usage: agy-omp [options] [initial prompt]
 
-![agy-omp mcp --help](site/mcp.png)
+Options:
+  -c, --continue                  Continue most recent Antigravity session
+  -r, --resume <id>               Resume a specific Antigravity session ID
+  --model <id>                    Initial model ID
+  --mode <id>                     Initial execution mode (default|plan|accept-edits|auto|yolo)
+  --lang <lang>                   UI language (auto|en|zh)
+  --cwd <dir>                     Workspace directory (default: current directory)
+  --add-dir <dir>                 Add extra workspace directory (repeatable)
+  --mcp-config <path>             Load extra MCP config JSONC file (repeatable)
+  --no-project-mcp                Disable auto-discovery of project .agents/mcp_config*.json files
+  --agent <name>                  Antigravity agent profile
+  --sandbox                       Run Antigravity with terminal sandbox enabled
+  --dangerously-skip-permissions  Auto-approve tool permission requests
+  --no-splash                     Skip the animated startup splash screen
+  -v, --version                   Show version
+  -h, --help                      Show this help
+
+Commands:
+  mcp [list] [options]            Inspect project, global, and plugin MCP server status
+  usage [options]                 Show Antigravity quota and local usage history summary
+  update [check] [options]        Check for updates and install the latest release + Tern plugin
+```
+
+```text
+agy-omp mcp — Inspect project, global, and plugin MCP servers
+
+Usage: agy-omp mcp [list] [options]
+
+Options:
+  --cwd <dir>                     Workspace directory (default: current directory)
+  --mcp-config <path>             Load extra MCP config JSONC file (repeatable)
+  --no-project-mcp                Disable auto-discovery of project .agents/mcp_config*.json files
+  --json                          Print machine-readable JSON output
+  -h, --help                      Show this help
+```
+
+```text
+agy-omp usage — Antigravity quota and local usage history
+
+Usage: agy-omp usage [options]
+
+Options:
+  --model <id>                    Initial model ID
+  --lang <lang>                   UI language (auto|en|zh)
+  --agy-bin <path>                Override path to agy binary
+  --json                          Print machine-readable JSON output
+  -h, --help                      Show this help
+```
+
+```text
+agy-omp update — Check for and install agy-omp + Tern plugin updates
+
+Usage: agy-omp update [check] [options]
+
+Options:
+  check, -c, --check              Check for updates without installing
+  -v, --version <ver>             Target release version or tag (default: latest)
+  -f, --force                     Reinstall even if already up to date or in source checkout
+  --no-plugin                     Skip updating the Tern Luau plugin
+  --plugin-only                   Update only the Tern Luau plugin
+  --bin-dir <dir>                 Override launcher directory
+  --install-dir <dir>             Override installation directory
+  --tern-plugin-dir <dir>         Copy Tern plugin directly into <dir>/agy-omp
+  --repo <owner/repo>             GitHub repository (default: CandySunPlus/agy-omp)
+  --archive <path>                Install update from a local release archive
+  --json                          Print machine-readable JSON output
+  -h, --help                      Show this help
+```
 
 </details>
 
@@ -174,6 +242,7 @@ Features & Command Palette (`Ctrl+Shift+P` / `Cmd+K`) commands:
 - **Continue latest Antigravity (OMP UI) session**
 - **Native Tern session recovery & hibernation (OSC 7577)**: active `agy-omp` sessions emit authenticated OSC 7577 resume reports so Tern's daemon natively restores panes across restarts/crashes and supports idle hibernation/wake
 - **Exit resume hint**: exiting an active `agy-omp` session prints an `agy-omp --resume <sessionId>` command in the terminal scrollback
+- **Tern quota widget (`Antigravity Usage`)**: `host.luau` + `widget.css` polls `agy-omp usage --json` to show 5h and 7d Antigravity quota in Tern's widget bar (`ring` concentric rings, `bar`, or `text` styles)
 
 You can bind any preferred shortcuts to these commands in **Settings › Keyboard**.
 
@@ -207,6 +276,23 @@ When agy delegates work, open a tray card or the agents pill for details. `Ctrl+
 
 When the main turn ends, choose **Follow up** on a linked, idle child. Check the recipient above the draft before sending; `Esc` clears the address. While that prompt runs, Stop cancels only that child prompt. This does not interrupt workers owned by an active parent turn. Direct answers that are not sent back to the parent may not be available after resume.
 
+### Optional OMP enhancements (standalone only)
+
+Open `/settings omp`. Each feature is off by default. Start a new session to register newly enabled tools; disabling revokes access immediately. Tools require HTTP MCP support and won't replace an existing server named `omp`. They run in the local client, outside agy's terminal sandbox. Enable them only in trusted workspaces.
+
+- **Next prompt**: search the OMP catalog and choose a `provider/id` independently of the agy chat model. After a successful main turn with no draft or queue, the selected model receives clipped text from up to eight recent visible messages. Known secrets are redacted; tool output, reasoning and attachments are excluded. The text may still contain private information and model charges may apply. `Tab` / `→` fills the draft without sending. Typing hides the suggestion; clearing the draft restores the same choice without another request. `Esc` dismisses a visible suggestion. `Alt+↑/↓` cycles alternatives. Failure or timeout (default 5 seconds) leaves the editor alone.
+- **Semantic Find**: new sessions ask agy to start with `omp_find` for unfamiliar behavior and cross-file flows, not for known files or exact lookups. If ranking fails, times out or gives no useful hits, agy is directed to `omp_grep` for identifiers or `omp_glob` for filenames, or native search if unavailable. Partial results and unranked matches come first; only gaps need more searches. A denied request is not a fallback. Find uses the separately installed OMP CLI and its own search configuration. Queries and code snippets may be sent to its provider.
+- **Read-only workspace tools**: `omp_read` takes 1-based inclusive line ranges. `rg` enables `omp_grep` and `omp_glob`, and `ast-grep` enables `omp_ast_grep`. `omp_lsp` requires `rg` and a `tsserver` installation with the classic TypeScript language service. It supports TS/JS definitions, references and hover without project plugins or `tsconfig`. Tools are limited to the current workspace and omitted when dependencies are absent.
+- **Create files** (`omp_write`) and **Edit files** (`omp_edit`) are independent switches. After `/new`, send a regular workspace change request in the main chat (not a slash command or subagent). Watch new UTF-8 text or changes to existing lines appear as agy drafts them (up to 16 files and 512 KiB per batch; edited files up to 2 MiB). Review all files in a batch together under one-shot approval before saving; **YOLO saves automatically**. Rejecting, cancelling, or turning off the switch discards and revokes the active batch. Drafts stage changes, detect conflicts, and roll back failed batches without overwriting concurrent saves, while edits preserve line endings and the final newline. Drafts are unavailable in plan mode, with the terminal sandbox enabled, or when `AGY_OMP_GUIDANCE=0`.
+- **Track tasks**: `omp_todo` lets agy group multi-step work into phases and update the checklist in the conversation and above the composer. New sessions encourage its use, but agy can still report native steps or skip the checklist. No OMP CLI or hooks are required.
+- **Host Bash**: `omp_bash` runs non-interactive commands with `/bin/bash` from the workspace root on macOS/Linux. **This is not a sandbox**: commands have your account's access, including outside the workspace. YOLO automatically approves each command once, including background launches. Outside YOLO each command needs explicit approval. No permanent permission is saved. Not registered when the terminal sandbox is explicitly enabled at launch. Output streams to the command card; only a bounded snapshot goes back to agy. Use `Esc` to interrupt a foreground turn. Ask for a background job to keep it running after the reply; use `/jobs` to stop it. The timeout is 120 seconds by default (one hour for background jobs), at most one hour. Turning off Host Bash, clearing the session, switching sessions or exiting stops local jobs.
+
+agy chooses whether to call MCP. Native tools keep their usual approvals for operations outside the enabled draft tools, including binary files, deletions, renames and edits that cannot be expressed as a unique block of whole lines. A denied, cancelled or failed draft is not a reason to retry through another tool.
+
+`Ctrl+O` expands tool results. For paginated results apply `next` to the original arguments to read the next range or page. For broad Find results, narrow the directory or read the indicated lines.
+
+In `/usage` → Details, click **OMP Tools usage** or press `T` to compare completed, failed and stopped calls, returned text sizes and elapsed times. Mixed sessions label this section **Tool usage**. Press `R` to retry a quota refresh. Find's reported model tokens are separate from the main conversation. A tool's result size is not a token count.
+
 ## Slash Commands & Shortcuts (`agy-omp`)
 
 | Command / Key | Action |
@@ -223,7 +309,7 @@ When the main turn ends, choose **Follow up** on a linked, idle child. Check the
 | `/usage` (`/quota`) or `Alt+U` | Account quota, session usage and a rolling year of activity. `Tab` opens details. With usage display enabled, new completed turns contribute daily per-model counts locally, not message text. |
 | `/sessions` (`/resume`) / `/fork` | Page through sessions, search local transcripts, resume or fork. `Alt+E` shows known branches. |
 | `/btw question` · `/tan task` | Start an independent side question or tangent without inheriting main history or granting tool permissions. Omit arguments for history. Focus to follow up; `Esc` returns. |
-| `/jobs` | Inspect background command status, elapsed time and reported output. No independent process control. |
+| `/jobs` | Inspect background commands and output. Stop a selected local `omp_bash` job with `x`. Native jobs are read-only. |
 | `/review` · `/git` | Comment on lines or files, press `P` to draft selected feedback, or compare media revisions. |
 | `/plan-review [file]` | Review a plan, `S` to save as, arrows to choose a model. Confirmation prepares a draft without sending it. |
 | `/mcp add [name]` | Add a project-local server. Saved disabled; review before trusting and enabling. |
@@ -231,7 +317,7 @@ When the main turn ends, choose **Follow up** on a linked, idle child. Check the
 | `/config` (`/settings`) | Open unified settings & ACP config picker (`Ctrl+O` toggles all tool outputs). Choose Inherit agy, On or Off under Session & ACP → Terminal sandbox, then restart `agy-omp`. Auto mode and `--sandbox` force it on; Off prevents YOLO from selecting Auto. |
 | `/agents` · `Ctrl+S` | Agent Hub or tray focus. `Enter` opens a child, `V` toggles the public conversation, `/` searches and `[` / `]` page. Use the composer breadcrumbs to return to ancestors. |
 | `/hub` | Open the work tape on tray hosts, or Activity on older hosts. |
-| `Ctrl+T` | Expand or collapse the live task checklist. When agy reports steps, progress also appears above the composer and is restored on resume. |
+| `Ctrl+T` | Expand or collapse the live task checklist. Progress from agy steps or `omp_todo` also appears above the composer and is restored on resume. |
 | `/config` → Display & Chat → Startup scene | Choose Particle Tide (default), Orbital Dawn, Warp Gate, or Neon Terrain for the next launch. Press `Enter`, Space, or `Esc` to skip |
 | `/update` | Check for updates (`/update` or `/update check`) or install the latest release + Tern plugin (`/update apply`) |
 | `/help` or `?` (empty prompt) | Show commands, skills & shortcuts modal (`Esc` twice clears draft; `Alt+Up` / `Shift+Up` or clicking a queued item edits it before dispatch) |
@@ -246,7 +332,7 @@ Visual overviews of the runtime boundaries, module dependency layers, and reques
 
 ### System Architecture & Runtime Boundaries
 
-Dual-runtime architecture for Google Antigravity (`agy acp --process-per-session`): the transparent ACP proxy (`agy-acp-omp`) and standalone TSP client (`agy-omp`) share `src/acp/*` and `src/commands/*`, while standalone mode embeds the loopback `agy_ask` HTTP MCP server and persists local state (`settings`, `forks.sqlite`, `usage.sqlite`, and `panes/*.json` for the Luau recovery plugin).
+Dual-runtime architecture for Google Antigravity (`agy acp --process-per-session`): the transparent ACP proxy (`agy-acp-omp`) and standalone TSP client (`agy-omp`) share `src/acp/*`, `src/commands/*`, and `src/tsp/resume.ts` (signed OSC 7577 native recovery). Standalone mode hosts the shared loopback `LocalMcp` HTTP server (`agy_ask` forms and opt-in `omp` tools backed by local `omp`, `rg`, `ast-grep`, `tsserver`, phased `omp_todo`, streamed `omp_write`/`omp_edit` drafts with batch host approval, and separately approved `omp_bash`), pairs with the Luau plugin (`host.luau` / `window.luau` / `widget.css` polling `agy-omp usage --json` and syncing `tern-locale.json`), and persists `settings.json`, `forks.sqlite`, and `usage.sqlite`.
 
 ![agy-omp System Architecture](docs/diagrams/architecture.svg)
 
@@ -254,7 +340,7 @@ Source HTML: [docs/diagrams/architecture.html](docs/diagrams/architecture.html)
 
 ### Core Module Layers & Dependencies
 
-Four dependency ranks showing `src/acp/*` and `src/editor/*` as shared fan-in hubs (`3 IN`), `src/commands/registry.ts` as a shared leaf module, and the cross-layer cycle where `src/git/client.ts` imports four `src/ui/*` helpers (`diff-util.ts`, `media.ts`, `review-path.ts`, `transcript.ts`).
+Four dependency ranks (`7` nodes, `14` edges) showing the collapsed shared leaf layer (`editor/*`, `tsp/*`, `commands/*`, `5 IN`), `src/acp/*` (`3 IN`) connecting to `src/tools/*` (`2 IN`, covering workspace lookup, host Bash, and draft staging), and the cross-layer cycle where `src/git/client.ts` imports four `src/ui/*` helpers (`diff-util.ts`, `media.ts`, `review-path.ts`, `transcript.ts`).
 
 ![agy-omp Core Module Dependency Graph](docs/diagrams/modules.svg)
 
@@ -262,7 +348,7 @@ Source HTML: [docs/diagrams/modules.html](docs/diagrams/modules.html)
 
 ### User Request to TSP Render Flow
 
-End-to-end decision flow from composer submission (`submitComposer()` / `submitPromptText()`): local overlays and isolated `/btw` / `/tan` side turns, `Queue` vs `Steer` handling while busy, `session/request_permission` and loopback `agy_ask` callbacks, and incremental `tsp/differ` terminal rendering.
+End-to-end decision flow from composer submission (`submitComposer()` / `submitPromptText()`): local overlays and isolated `/btw` / `/tan` side turns, `Queue` vs `Steer` handling while busy (paused while `pendingQuestion` is active), unified host approvals (`bash` / `draft`) and loopback `LocalMcp` callbacks (`agy_ask`, paginated read-only `omp` tools, phased `omp_todo`, streamed `omp_write`/`omp_edit` drafts, and `omp_bash`), incremental `tsp/differ` rendering, per-tool `/usage` accounting, and optional `omp/prediction` follow-up previews.
 
 ![agy-omp Core Interaction Flow](docs/diagrams/flow.svg)
 

@@ -1,11 +1,15 @@
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { QueuedMessageMode } from "../acp/agy-settings.ts";
+import type { DraftView } from "../acp/draft-stream.ts";
+import { draftKind } from "../acp/drafts.ts";
+import type { ShellJobs } from "../acp/jobs.ts";
 import type { ProjectMcpMode } from "../acp/omp-settings.ts";
+import { ompToolNode } from "./omp-tools.ts";
 import type { SubagentView } from "../acp/subagents.ts";
+import type { TodoEntry } from "../acp/todo.ts";
 import type {
   AcpPermissionOption,
-  AcpPlanEntry,
   AcpToolCallContent,
   AcpToolCallLocation,
   AcpToolKind,
@@ -22,15 +26,17 @@ import {
 } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
 import { AGY_OMP_VERSION } from "../version.ts";
-import { buildActivity, extractToolExitCode, toolCancelled, toolDenied, toolFailed } from "./activity.ts";
+import { buildActivity, extractToolExitCode, toolAction, toolCancelled, toolDenied, toolFailed } from "./activity.ts";
 import { formatDiffStat, getToolDiff } from "./diff-util.ts";
-import { isWebTool, type McpCall, mcpCall, type ReadLocation, readLocation, record } from "./tool-input.ts";
+import { draftBody } from "./draft.ts";
+import { type McpCall, type ReadLocation, readLocation, record } from "./tool-input.ts";
 import { argumentSummary, jsonResult, outputValue, readExcerpt, searchResults, toolErrorText, webResults } from "./tool-results.ts";
 import { buildJobWait } from "./jobs.ts";
+import { checklistPhases } from "./todo.ts";
 import { buildTaskBatch, taskBatchEnd, taskState } from "./task-batch.ts";
 import { agentTool, taskBrief, taskModel } from "./task-brief.ts";
 import { replyFigures, writtenFigure } from "./reply-figures.ts";
-import { shellCwd, shellInput, shellOutput, shellText } from "./shell.ts";
+import { isOmpBash, shellCwd, shellInput, type ShellOutput, shellOutput, shellText } from "./shell.ts";
 import type { FleetState } from "./fleet.ts";
 import { appendThread, buildFleetReceipt, buildFleetSent, type FleetIndex, fleetIndex, markFleetReferences } from "./fleet-thread.ts";
 import type { SplashStyle } from "./splash/art.ts";
@@ -50,6 +56,7 @@ export interface ThoughtBlock {
 }
 
 export interface ToolBlock {
+  draft?: DraftView;
   jobWait?: readonly import("../acp/jobs.ts").ShellJob[];
   openJob?: string;
   id: string;
@@ -89,7 +96,7 @@ export type TranscriptItem =
       marks?: PromptMark[];
     }
   | { id: string; kind: "thought"; at: number; data: ThoughtBlock }
-  | { id: string; kind: "plan"; at: number; entries: AcpPlanEntry[]; status: "running" | "done" | "unfinished" }
+  | { id: string; kind: "plan"; at: number; entries: TodoEntry[]; status: "running" | "done" | "unfinished" }
   | { id: string; kind: "turn"; at: number; durationMs: number; turn: TurnSummary }
   | { id: string; kind: "tool"; at: number; data: ToolBlock }
   | { id: string; kind: "receipt"; at: number; agent: SubagentView }
@@ -147,6 +154,16 @@ export interface UiSettings {
   hostChips?: Array<"place" | "git" | "pull">;
   defaultMode?: string;
   projectMcpMode?: ProjectMcpMode;
+  ompPredictionModel?: string;
+  ompPrediction?: boolean;
+  ompAlternatives?: boolean;
+  ompPredictionTimeoutMs?: number;
+  ompFind?: boolean;
+  ompTools?: boolean;
+  ompTodo?: boolean;
+  ompBash?: boolean;
+  ompWrite?: boolean;
+  ompEdit?: boolean;
 }
 
 export interface ToastData {
@@ -160,6 +177,7 @@ export interface ToastData {
 }
 
 export interface TranscriptContext {
+  jobs?: Pick<ShellJobs, "get">;
   reader?: TspNode[];
   supportsAnsiKind?: boolean;
   supportsCodeKind?: boolean;
@@ -783,36 +801,7 @@ function buildPlanToolNode(
         p: {
           key: "list",
           mode: "full",
-          phases: [
-            {
-              id: "plan",
-              items: item.entries.map((entry, idx) => ({
-                id: `i${idx}`,
-                text: entry.content,
-                status:
-                  entry.status === "completed"
-                    ? "done"
-                    : entry.status === "in_progress" && item.status === "running"
-                      ? "active"
-                      : "pending",
-                ...(entry.priority === "high" || entry.priority === "medium"
-                  ? {
-                      note: [
-                        {
-                          t: t(
-                            locale,
-                            entry.priority === "high"
-                              ? "transcript.plan.priorityHigh"
-                              : "transcript.plan.priorityMedium",
-                          ),
-                          s: entry.priority === "high" ? "warning" : "muted",
-                        },
-                      ],
-                    }
-                  : {}),
-              })),
-            },
-          ],
+          phases: checklistPhases(item.entries, { locale, running: item.status === "running" }),
         },
       },
       ...(next ? [{ id: `${baseId}.remaining`, k: "text", p: {
@@ -822,32 +811,91 @@ function buildPlanToolNode(
   };
 }
 
+// Count logical rows without allocating one string per line. A final LF ends
+// the last row; it does not add another empty row.
+function lineCount(text: string): number {
+  let count = text && !text.endsWith("\n") ? 1 : 0;
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) count++;
+  return count;
+}
+
+function lineLabel(locale: Locale, count: number): string {
+  return count === 1 ? t(locale, "git.review.oneLine") : t(locale, "git.review.lines", { count });
+}
+
+function buildDraftNode(
+  base: string, tool: ToolBlock, kind: DraftView["kind"], ctx: TranscriptContext, locale: Locale,
+): TspNode {
+  const view = tool.draft;
+  const denied = toolDenied(tool);
+  const cancelled = !denied && toolCancelled(tool);
+  const failed = !cancelled && (!!view?.error || toolFailed(tool));
+  const discarded = cancelled || failed;
+  const approval = !discarded && view && tool.pendingApproval;
+  const streaming = !!view?.live && !approval && !discarded;
+  const status = cancelled ? "cancelled" : failed ? "error" : streaming ? "running" : mapToolStatus(tool.status);
+  const finished = !approval && (discarded || status === "done");
+  const children = view ? draftBody(base, view, ctx, streaming, guessLangFromPath) : [];
+  const title = t(locale, kind === "edit" ? "draft.edit" : "draft.write");
+  const reason = denied ? t(locale, "transcript.tool.denied") : view?.error ||
+    (failed ? t(locale, "transcript.tool.failed") : undefined);
+  return {
+    id: base, k: "tool",
+    p: {
+      key: base, name: kind, role: `omp.tool.${kind}`, frame: "card",
+      title: discarded ? `${title} · ${t(locale, "draft.discarded")}` :
+        streaming ? `${title} · ${t(locale, "draft.streaming")}` : title,
+      status, at: tool.startedAt,
+      ...(reason ? { intent: reason } : {}),
+      ...(discarded ? { tone: cancelled ? "info" : denied ? "warning" : "error" } : {}),
+      ...(denied ? { approved: "denied" } : tool.approved ? { approved: tool.approved } : {}),
+      collapsible: finished && children.length > 0,
+      collapsed: finished && !ctx.toolsExpandedAll,
+      preview: finished && children.length ? { lines: Math.max(3, ctx.settings.toolPreviewLines || 10) } : "none",
+      ...(approval ? buildInlineApprovalProps({ ...approval, title: t(locale, "draft.review") }, locale) : {}),
+    },
+    c: children,
+  };
+}
+
+// A draft is mounted before ACP allocates a call ID. Keep its local identity
+// distinct from the call namespace and stable through approval and completion.
+export function toolNodeId(tool: ToolBlock): string {
+  return tool.draft ? `main.draft:${tool.id}` : `main.tool:${tool.toolCallId}`;
+}
+
 export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: FleetIndex): TspNode {
   const locale = localeFromSettings(ctx.settings, ctx.locale);
-  const baseId = `main.tool:${tool.toolCallId}`;
+  const baseId = toolNodeId(tool);
+  const draft = tool.draft?.kind ?? draftKind(tool.name);
+  if (draft) return buildDraftNode(baseId, tool, draft, ctx, locale);
   if (tool.subagent) return buildTaskNode(baseId, tool, tool.subagent, ctx, locale, index ?? fleetIndex(ctx.subagents ?? [tool.subagent]));
   if (tool.jobWait?.length && !tool.pendingApproval && !tool.media?.length && tool.status !== "failed" && tool.status !== "cancelled") {
     return buildJobWait(baseId, tool, tool.jobWait, ctx, locale);
   }
+  const enhanced = ompToolNode(baseId, tool, ctx.cwd, !!ctx.toolsExpandedAll, locale);
+  if (enhanced) return enhanced;
   const mapped = mapToolPresentation(tool, ctx.cwd, locale);
-  const exitCode = extractToolExitCode(tool);
+  const shell = mapped.ompName === "bash" ? shellOutput(tool, locale) : undefined;
+  const exitCode = shell ? shell.exitCode : extractToolExitCode(tool);
   const denied = toolDenied(tool);
   const cancelled = !denied && toolCancelled(tool);
-  const tspStatus = cancelled ? "cancelled" : toolFailed(tool) ? "error" : mapToolStatus(tool.status);
-  const previewLines = Math.max(3, ctx.settings.toolPreviewLines || 10);
+  const output = record(tool.rawOutput);
+  const tspStatus = cancelled ? "cancelled" : toolFailed(tool, exitCode ?? 0) ? "error" : mapToolStatus(tool.status);
+  let previewLines = Math.max(3, ctx.settings.toolPreviewLines || 10);
   const took = tool.endedAt !== undefined ? Math.max(0, tool.endedAt - tool.startedAt) : undefined;
   const age =
     tspStatus === "running" || tspStatus === "pending"
       ? Math.max(0, ctx.now - tool.startedAt)
       : undefined;
 
-  if (mapped.ompName === "bash") {
+  if (shell) {
     return buildBashToolNode(
       baseId,
       tool,
       mapped,
       tspStatus,
-      exitCode,
+      shell,
       previewLines,
       age,
       took,
@@ -908,7 +956,6 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: F
   }
   const richOutput = bodyChildren.length > 0;
   const hasWebBody = mapped.ompName === "web" && bodyChildren.some(node => node.p?.role === "omp.tool.excerpt");
-  const output = record(tool.rawOutput);
   const mcpOutput = mapped.mcp ? record(output?.result) ?? output : undefined;
   const structured = mcpOutput?.structuredContent ?? mcpOutput?.structured_content;
 
@@ -941,16 +988,25 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: F
     }
   }
 
+  // A rejected operation can accompany successful changes. Keep the ACP
+  // diffs beside the error, never reconstruct them from attempted input.
+  const failedEdit = failed && !denied && !cancelled && mapped.ompName === "edit" && hasDiff;
+  let showWriteSource = !failed && !multiDiff && mapped.ompName === "write" && !tool.media?.length;
   for (const part of tool.content) {
-    if (failed || (richOutput && (mapped.ompName !== "web" || hasWebBody))) break;
+    if (failedEdit) {
+      if (part.type !== "diff") continue;
+    } else if (failed || (richOutput && (mapped.ompName !== "web" || hasWebBody))) break;
     if (part.type === "diff") {
+      // A creation's all-additions diff would repeat the entire source.
+      if (showWriteSource && !part.oldText && !part.newText.includes("\0")) continue;
       const diff = getToolDiff(part);
-      diffPaths?.add(part.path);
       totalAdded += diff.added;
       totalRemoved += diff.removed;
       if (diff.hunks.length > 0) {
+        showWriteSource = false;
         const lang = guessLangFromPath(part.path);
-        if (multiDiff) {
+        if (diffPaths) {
+          diffPaths.add(resolve(ctx.cwd, part.path));
           const key = `file.${childIdx}`;
           bodyChildren.push({
             id: `${baseId}.${key}`, k: "text",
@@ -989,19 +1045,34 @@ export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: F
   }
 
   if (!failed && tspStatus === "done" && !tool.pendingApproval && !tool.media?.length && ctx.supportsMdKind !== false) {
-    if (hasDiff) {
+    if (hasDiff && !showWriteSource) {
       for (const part of tool.content) {
         if (part.type !== "diff") continue;
         const figure = writtenFigure(`${baseId}.figure.${bodyChildren.length}`, part.path, part.newText);
         if (figure) bodyChildren.push(figure);
       }
-    } else if (mapped.ompName === "write") {
-      const input = record(tool.rawInput);
-      const path = input?.TargetFile ?? input?.Path ?? input?.path ?? tool.locations[0]?.path;
-      const text = input?.CodeContent ?? input?.Content ?? input?.content;
-      if (typeof path === "string" && typeof text === "string") {
-        const figure = writtenFigure(`${baseId}.figure`, path, text);
-        if (figure) bodyChildren.push(figure);
+    }
+  }
+  if (showWriteSource) {
+    const part = tool.content[firstDiff];
+    const diff = part?.type === "diff" ? part : undefined;
+    const input = record(tool.rawInput);
+    const path = diff?.path ?? mapped.rawFilePath;
+    const text = diff?.newText ?? input?.CodeContent ?? input?.Content ?? input?.content;
+    if (typeof text === "string" && !text.includes("\0")) {
+      const count = lineCount(text);
+      meta.push(lineLabel(locale, count));
+      if (diff && !diff.oldText) totalAdded = count;
+      if (count) {
+        const lang = guessLangFromPath(path);
+        bodyChildren.unshift({
+          id: `${baseId}.source`, k: "code",
+          p: { key: "source", role: "omp.tool.write.source", numbers: true, text, ...(lang ? { lang } : {}) },
+        });
+        const figure = path && tspStatus === "done" && !tool.pendingApproval && ctx.supportsMdKind !== false &&
+          writtenFigure(`${baseId}.figure`, path, text);
+        if (figure) bodyChildren.unshift(figure);
+        previewLines = figure ? 26 : 8;
       }
     }
   }
@@ -1248,7 +1319,7 @@ function buildBashToolNode(
   tool: ToolBlock,
   mapped: ReturnType<typeof mapToolPresentation>,
   tspStatus: string,
-  exitCode: number | undefined,
+  output: ShellOutput,
   previewLines: number,
   age: number | undefined,
   took: number | undefined,
@@ -1257,15 +1328,39 @@ function buildBashToolNode(
 ): TspNode {
   const input = record(tool.rawInput) ?? {};
   const raw = record(tool.rawOutput) ?? {};
-  const command = mapped.command ?? strField(input, ["commandLine", "command_line", "script"]) ??
+  const local = isOmpBash(tool);
+  const command = local && typeof input.command === "string" ? input.command :
+    mapped.command ?? strField(input, ["commandLine", "command_line", "script"]) ??
     (typeof tool.rawInput === "string" ? tool.rawInput : undefined);
-  const commandText = shellText(command || tool.title || t(locale, "transcript.bash.commandFallback"));
+  // Do not trim, unwrap or silently strip part of the source being approved.
+  const commandText = local && command
+    ? command.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ch => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`)
+    : shellText(command || tool.title || t(locale, "transcript.bash.commandFallback"));
   const summary = shellText(tool.intent ?? strField(input, ["toolSummary", "description", "intent"]) ?? "");
   const cwd = shellCwd(ctx.cwd, strField(raw, ["cwd"]) ?? strField(input, ["Cwd", "cwd", "WorkingDirectory", "workingDirectory", "working_directory"]));
+  let exitCode = output.exitCode;
   const timedOut = raw.timedOut === true || raw.timed_out === true;
   const note = tool.note ?? (timedOut ? t(locale, "transcript.bash.timedOut") : undefined);
-  const { text, truncated } = shellOutput(tool, exitCode, locale);
-  const source = shellInput(`${baseId}.run.input`, tool, commandText, cwd, !!ctx.supportsShellKind && !!command);
+  // A completed launch can still have a running process. Only the session's
+  // job registry can resolve links (by ACP call id, not by command handle).
+  const job = (local || tool.name === "run_command") && !tool.pendingApproval ? ctx.jobs?.get(tool.toolCallId) : undefined;
+  const bash = output.bash;
+  // Saved background acknowledgements have no attached process to follow.
+  const dispatched = bash?.status === "running" && !job && tool.status === "completed" && bash !== tool.rawOutput;
+  if (bash && !tool.pendingApproval && tool.approved !== "denied") {
+    tspStatus = dispatched ? "done" : bash.status === "running" ? "running" : bash.status === "cancelled" ? "cancelled"
+      : bash.status === "failed" || exitCode ? "error" : "done";
+    took = tspStatus === "running" ? undefined : bash.elapsedMs;
+    age = took === undefined ? Math.max(bash.elapsedMs, ctx.now - (job?.startedAt ?? tool.startedAt)) : undefined;
+  } else if (job && (tspStatus === "done" || tspStatus === "running")) {
+    tspStatus = job.status === "failed" ? "error" : job.status === "completed" ? "done"
+      : job.status === "cancelled" ? "cancelled" : "running";
+    exitCode = job.exitCode;
+    took = job.endedAt === undefined ? undefined : Math.max(0, job.endedAt - job.startedAt);
+    age = took === undefined ? Math.max(0, ctx.now - job.startedAt) : undefined;
+  }
+  const text = output.text;
+  const source = shellInput(`${baseId}.run.input`, tool, commandText, cwd, !!ctx.supportsShellKind && !!command, tspStatus === "running");
   const runChildren: TspNode[] = [source];
   if (text) {
     runChildren.push({
@@ -1282,8 +1377,10 @@ function buildBashToolNode(
     const word = failed
       ? timedOut ? t(locale, "transcript.bash.timedOut")
         : exitCode ? t(locale, "transcript.tool.exit", { code: exitCode }) : t(locale, "transcript.bash.failed")
+      : dispatched ? t(locale, "jobs.dispatched")
       : tspStatus === "done" ? t(locale, "transcript.bash.done")
-      : tspStatus === "cancelled" ? t(locale, "transcript.bash.cancelled") : t(locale, "transcript.bash.running");
+      : tspStatus === "cancelled" ? t(locale, "transcript.bash.cancelled")
+      : job?.status === "queued" ? t(locale, "jobs.queued") : t(locale, "transcript.bash.running");
     if (failed) intent = `${summary || t(locale, "transcript.tool.bash")} · ${word}`;
     const stateTone = tone ?? (tspStatus === "done" ? "success" : tspStatus === "cancelled" ? "muted" : "pending");
     const foot: TspNode[] = [{
@@ -1299,12 +1396,26 @@ function buildBashToolNode(
     }
     const facts: string[] = [];
     if (cwd && source.k !== "shell") facts.push(shellText(cwd));
-    if (typeof raw.pid === "number") facts.push(`PID ${raw.pid}`);
-    const job = strField(raw, ["command_id", "commandId", "CommandId"]);
-    if (job) facts.push(t(locale, "transcript.bash.job", { id: shellText(job) }));
+    const pid = bash?.pid ?? raw.pid;
+    if (typeof pid === "number") facts.push(`PID ${pid}`);
+    const handle = job?.commandId ?? bash?.jobId ?? job?.id ?? strField(raw, ["command_id", "commandId", "CommandId", "task_id", "taskId", "TaskId"]);
+    if (handle) {
+      const label = t(locale, "transcript.bash.job", { id: shellText(handle) });
+      if (job) foot.push({
+        id: `${baseId}.run.foot.job`, k: "text",
+        p: { key: "job", role: "omp.run.job", spans: [{ t: label, s: "accent" }], actions: { click: `jobs.open=${job.id}` } },
+      });
+      else facts.push(label);
+    }
+    // Tern's ANSI follow + child preview clips from the head and keeps the
+    // entire snapshot available for per-card expansion.
+    if (text && !ctx.toolsExpandedAll) {
+      const hidden = lineCount(text) - previewLines;
+      if (hidden > 0) facts.push(`↑ ${lineLabel(locale, hidden)}`);
+    }
     const spans: { t: string; s: string }[] = [];
     if (facts.length) spans.push({ t: facts.join(" · "), s: "muted" });
-    if (truncated) spans.push({ t: t(locale, "transcript.truncated"), s: "warning" });
+    if (output.truncated) spans.push({ t: t(locale, "transcript.truncated"), s: "warning" });
     if (spans.length) foot.push({
       id: `${baseId}.run.foot.2`, k: "text",
       p: { key: "facts", role: "omp.run.facts", spans, wrap: "word" },
@@ -1638,6 +1749,7 @@ function mapToolPresentation(
   access?: "read" | "write" | "execute";
   mcp?: McpCall;
   file?: ReadLocation;
+  rawFilePath?: string;
 } {
   const rawName = (tool.name ?? "").toLowerCase();
   const input =
@@ -1654,14 +1766,15 @@ function mapToolPresentation(
   let command: string | undefined;
   let href: string | undefined;
 
-  const mcp = mcpCall(tool);
-  if (mcp) {
+  const action = toolAction(tool);
+  if (typeof action === "object") {
+    const mcp = action;
     return {
       ompName: "mcp", verb: mcp.server ? `${mcp.server}/${mcp.method}` : mcp.method, targetKind: "text", mcp,
       access: tool.kind === "execute" ? "execute" : tool.kind === "edit" ? "write" : undefined,
     };
   }
-  if (isWebTool(tool)) {
+  if (action === "web") {
     const search = rawName.includes("search");
     const url = strField(input, ["url", "Url", "URL"]);
     const target = (search ? strField(input, ["query", "Query", "SearchQuery"]) : url) ?? tool.title;
@@ -1671,12 +1784,7 @@ function mapToolPresentation(
     };
   }
 
-  if (
-    tool.kind === "execute" ||
-    rawName.includes("command") ||
-    rawName.includes("bash") ||
-    rawName.includes("shell")
-  ) {
+  if (action === "bash") {
     ompName = "bash";
     englishVerb = "Bash";
     verb = t(locale, "transcript.tool.bash");
@@ -1693,13 +1801,13 @@ function mapToolPresentation(
     verb = t(locale, tool.kind === "move" ? "transcript.tool.move" : "transcript.tool.delete");
     access = "write";
     targetKind = "path";
-  } else if (rawName.includes("write") || rawName.includes("create")) {
+  } else if (action === "write") {
     ompName = "write";
     englishVerb = "Write";
     verb = t(locale, "transcript.tool.write");
     access = "write";
     targetKind = "path";
-  } else if (tool.kind === "edit" || rawName.includes("edit") || rawName.includes("replace")) {
+  } else if (action === "edit") {
     ompName = "edit";
     englishVerb = "Edit";
     verb = t(locale, "transcript.tool.edit");
@@ -1777,7 +1885,7 @@ function mapToolPresentation(
     target = tool.title;
   }
 
-  return { ompName, verb, target, targetKind, command, href, access, file };
+  return { ompName, verb, target, targetKind, command, href, access, file, rawFilePath };
 }
 
 function strField(obj: Record<string, unknown>, keys: string[]): string | undefined {

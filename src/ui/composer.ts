@@ -2,7 +2,8 @@ import { type AgyQuotaSnapshot, formatQuotaSummarySeg, formatResetCountdown, sel
 import type { ShellJob } from "../acp/jobs.ts";
 import { buildJobLines } from "./jobs.ts";
 import type { SubagentView } from "../acp/subagents.ts";
-import type { AcpPermissionOption, AcpPlanEntry, AcpUsageUpdate } from "../acp/types.ts";
+import type { TodoEntry } from "../acp/todo.ts";
+import type { AcpPermissionOption, AcpUsageUpdate } from "../acp/types.ts";
 import { type AttachedImage, formatImageMeta, type PastedTextChip } from "../editor/clipboard.ts";
 import { type DetectedSecret, maskSecretPreview } from "../editor/secrets.ts";
 import type { EditorDecor } from "../editor/state.ts";
@@ -12,6 +13,7 @@ import type { TspNode, TspPropNode } from "../tsp/types.ts";
 import type { DiffHunk } from "./diff-util.ts";
 import { type FleetState, fleetStatus } from "./fleet.ts";
 import { DEFAULT_HOST_CHIPS } from "./prefs.ts";
+import { checklistPhases } from "./todo.ts";
 import type { UiSettings } from "./transcript.ts";
 import { buildPills, buildTray } from "./tray.ts";
 
@@ -139,6 +141,7 @@ export interface ComposerContext {
   cursor: number;
   decor: EditorDecor[];
   ghost?: string;
+  predictionHint?: string;
   attachedImages?: AttachedImage[];
   pastedTexts?: PastedTextChip[];
   busy: boolean;
@@ -170,7 +173,7 @@ export interface ComposerContext {
   supportsButtonsKind?: boolean;
   dockApproval?: DockApprovalData | null;
   secretPaste?: SecretPastePromptData | null;
-  planEntries?: AcpPlanEntry[];
+  planEntries?: TodoEntry[];
   jobs?: readonly ShellJob[];
   subagents?: readonly SubagentView[];
   fleet?: FleetState;
@@ -321,14 +324,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
         key: "todo",
         mode: "hud",
         role: "omp.hud.todo",
-        phases: [{
-          id: "plan",
-          items: ctx.planEntries.map((entry, idx) => ({
-            id: `p${idx}`,
-            text: entry.content,
-            status: entry.status === "completed" ? "done" : entry.status === "in_progress" ? "active" : "pending",
-          })),
-        }],
+        phases: checklistPhases(ctx.planEntries),
       },
     });
   }
@@ -693,7 +689,7 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           cursor: ctx.cursor,
           ...(ctx.decor.length > 0 ? { decor: ctx.decor } : {}),
           ...(ctx.ghost ? { ghost: ctx.ghost } : {}),
-          placeholder: editorPlaceholder,
+          placeholder: !ctx.draftText && ctx.ghost ? ctx.ghost : editorPlaceholder,
           sendable:
             !ctx.connecting &&
             !ctx.hasPendingPermission &&
@@ -703,6 +699,10 @@ export function buildDockRegion(ctx: ComposerContext): TspNode {
           maxLines: 18,
         },
       },
+      ...(ctx.predictionHint ? [{
+        id: "dock.prediction.hint", k: "text",
+        p: { key: "prediction", tone: "muted", text: `${ctx.predictionHint}  Alt+↑↓  Tab` },
+      }] : []),
     ],
   });
 

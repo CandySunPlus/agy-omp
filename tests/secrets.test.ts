@@ -57,6 +57,75 @@ describe("Secret paste detection & redaction", () => {
     expect(detectSecretsInText(sample)).toEqual([]);
   });
 
+  test("keeps bare credentials with labels, Markdown delimiters and matching names", () => {
+    for (const line of [
+      "password=WinterMeadowLantern(prod)",
+      "apiKey: WinterMeadowLantern(staging)",
+      "password = WinterMeadowLantern (prod)",
+      "const token = WinterMeadowLantern (staging)",
+      "| password: WinterMeadowLantern | production |",
+      "|apiKey:WinterMeadowLantern|staging|",
+      "token: WinterMeadowLantern [prod]",
+      "token: WinterMeadowLantern & backup",
+      "token: WinterMeadowLantern <staging>",
+      "password: WinterMeadowLantern;",
+      "class Session {\n  // | password: WinterMeadowLantern | backup |\n}",
+      "winterMeadowPassword: WinterMeadowPassword",
+      "pendingSecretPaste: PendingSecretPaste",
+      "const token = A9bF23cD4eF5aB6c7D();",
+      "private token: A9bF23cD4eF5aB6c7D;",
+      "capture({ token: A9bF23cD4eF5aB6c7D })",
+    ]) {
+      const raw = line.match(/[:=] *(\w+)/)![1]!;
+      expect(detectSecretsInText(line).map(s => s.raw)).toEqual([raw]);
+    }
+  });
+
+  test("recognizes source references without exempting the same strings as credentials", () => {
+    const source = [
+      "private pendingSecretPaste: PendingSecretPaste | null = null;",
+      "this.resumeToken = captureAndScrubResumeToken(process.env);",
+      "const secrets = detectSecretsInText(normalized);",
+      "const token = formatPasteToken(n, lineCount, charCount);",
+      "capture({ token: currentSessionToken })",
+      "interface Extension { tokenizer: TokenizerExtensionFunction; }",
+      "type State = { token: CurrentSessionToken }",
+      "type Callback = (token: CurrentSessionToken | undefined) => void;",
+      "function getToken(name: string, token: CurrentSessionToken) {",
+      "  return { token: currentSessionToken };",
+      "}",
+      "const map = (key: string, token: RendererTokenMap[K]) => key;",
+      "fn({a:1,token: currentSessionToken})",
+      "const token = sessionState.currentValue;",
+      "const token = currentSessionState.currentValue;",
+      'const token = currentSessionToken ?? "";',
+      "const token = currentSessionToken",
+      "class Session {",
+      "  sessionToken = currentSessionToken;",
+      "  private token = defaultSessionToken;",
+      "  readonly token: CurrentSessionToken",
+      "}",
+      'switch (key) { case "token":\n  handleSomethingVeryLong(); }',
+    ].join("\n");
+    expect(detectSecretsInText(source)).toEqual([]);
+
+    for (const assignment of [
+      "export API_TOKEN=currentSessionToken",
+      "API_TOKEN=currentSessionToken (production)",
+      "token = currentSessionToken",
+      "token: currentSessionToken",
+      'const token = "currentSessionToken";',
+      "capture({ token: 'currentSessionToken' })",
+      '{"token":"currentSessionToken"}',
+      "const password = `currentSessionToken`;",
+    ]) {
+      const input = `${source}\n${assignment}`;
+      expect(redactSecretsInText(input, detectSecretsInText(input))).toBe(
+        `${source}\n${assignment.replace("currentSessionToken", "[REDACTED:credential]")}`,
+      );
+    }
+  });
+
   test("redacts multiple secret spans cleanly without offset drift and masks preview edges", () => {
     const input =
       "export OPENAI_KEY=sk-proj-1234567890abcdefghijklmnop\nDB=postgres://admin:S3cr3tDbPass88@localhost:5432/app\n";

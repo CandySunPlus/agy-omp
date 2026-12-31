@@ -1,7 +1,7 @@
 import type { AcpPromptResult, AcpSessionUpdate, AcpTurnUsage } from "../acp/types.ts";
 import { type Locale, t } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
-import { toolCancelled, toolDenied, toolFailed } from "./activity.ts";
+import { toolOutcome } from "./activity.ts";
 import { buildActionButton, formatCompact, formatDuration } from "./composer.ts";
 import { getToolDiff } from "./diff-util.ts";
 import { fleetLive } from "./fleet.ts";
@@ -65,6 +65,7 @@ export class TurnTrace implements Trace {
   outcome?: TurnOutcome;
   promptId: string;
   private tools = new Set<ToolBlock>();
+  directTodos = 0;
   private feedbackAt: number;
   private working = false;
   private counts?: ReturnType<typeof countActivity>;
@@ -175,15 +176,16 @@ export class TurnTrace implements Trace {
     const result = this.outcome;
     const reason = cancelled ? "cancelled" : result?.stopReason ?? "end_turn";
     const paths = new Set<string>();
-    let added = 0, removed = 0, done = 0, failed = 0, stopped = 0;
+    let added = 0, removed = 0, done = this.directTodos, failed = 0, stopped = 0;
     for (const tool of this.tools) {
       if (reason === "end_turn" && isPendingQuestionTool(tool)) continue;
       if (tool.status === "pending" || tool.status === "in_progress") {
         tool.status = reason === "error" ? "failed" : "cancelled";
         tool.endedAt = now;
       }
-      if (toolDenied(tool) || toolCancelled(tool)) stopped++;
-      else if (toolFailed(tool)) failed++;
+      const outcome = toolOutcome(tool);
+      if (outcome === "stopped") stopped++;
+      else if (outcome === "failed") failed++;
       else {
         done++;
         for (const part of tool.content) {
@@ -208,8 +210,8 @@ export class TurnTrace implements Trace {
 function countActivity(tools: Set<ToolBlock>) {
   const counts = { reads: 0, edits: 0, commands: 0, other: 0, failed: 0, stopped: 0, running: 0 };
   for (const tool of tools) {
-    if (toolCancelled(tool) || toolDenied(tool)) counts.stopped++;
-    else if (toolFailed(tool)) counts.failed++;
+    const outcome = toolOutcome(tool);
+    if (outcome !== "completed") counts[outcome]++;
     else if (tool.status !== "completed") counts.running++;
     else if (tool.kind === "read" || tool.name === "read_file") counts.reads++;
     else if (tool.kind === "edit" || tool.content.some(p => p.type === "diff")) counts.edits++;

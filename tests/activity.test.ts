@@ -3,8 +3,9 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildActivity } from "../src/ui/activity.ts";
 import { buildToolNode, type ToolBlock, type TranscriptItem } from "../src/ui/transcript.ts";
+import { TurnTrace } from "../src/ui/turn.ts";
 
-function call(id: string, overrides: Partial<ToolBlock> = {}): TranscriptItem {
+function call(id: string, overrides: Partial<ToolBlock> = {}): Extract<TranscriptItem, { kind: "tool" }> {
   return {
     kind: "tool",
     id: `tool:${id}`,
@@ -41,6 +42,55 @@ function render(tool: ToolBlock, toolsExpandedAll = false) {
     now: 500,
   });
 }
+
+test("turn counts match shell failures and partial edits without interpreting unrelated results", () => {
+  const text = "Duration: 1s\r\nCommand exited with code 3.\r\n\r\nCommand output:\r\nfailed";
+  const trace = new TurnTrace("model", 100, "prompt", () => {});
+  const track = (id: string, overrides: Partial<ToolBlock>) => {
+    const item = call(id, overrides);
+    trace.track(item.data);
+    return render(item.data);
+  };
+  const shell = track("shell", { kind: "execute", name: "run_command",
+    content: [{ type: "content", content: { type: "text", text } }] });
+  expect(shell.p).toMatchObject({ status: "error", exit: 3 });
+  for (const [id, rawOutput] of [
+    ["edit", { rejected: "Bad hunk" }],
+    ["apply_patch", { rejected: " ", details: { rejected: "Bad hunk" } }],
+  ] as const) {
+    const edit = track(id, { kind: "other", name: id, rawOutput,
+      content: [{ type: "diff", path: "ok.ts", oldText: "a", newText: "b" }] });
+    expect(edit.p).toMatchObject({ status: "error", meta: ["+1 −1"] });
+    expect(edit.c?.[0]?.p?.text).toBe("Bad hunk");
+    expect(edit.c?.[1]?.k).toBe("diff");
+  }
+  track("denied", { kind: "edit", approved: "denied", rawOutput: { rejected: "Denied" } });
+  track("cancelled", { kind: "edit", status: "cancelled", rawOutput: { rejected: "Aborted" } });
+  expect(track("blank", { kind: "edit", rawOutput: { rejected: "\n" } }).p?.status).toBe("done");
+  expect(track("read", { rawOutput: text }).p?.status).toBe("done");
+  expect(track("mcp", { kind: "edit", name: "mcp__docs__edit",
+    rawOutput: { rejected: "a record", details: { rejected: "another" } } }).p?.status).toBe("done");
+  expect(track("command", { kind: "execute", name: "mcp__docs__run_command", rawOutput: text }).p?.status).toBe("done");
+  expect(trace.finish(500, false)).toMatchObject({ done: 4, failed: 3, stopped: 2 });
+});
+
+test("live counts keep pending questions separate and stop denied or cancelled failures", () => {
+  const trace = new TurnTrace("model", 100, "prompt", () => {});
+  trace.observe({ sessionUpdate: "plan", entries: [] }, 200);
+  const question = call("question", { name: "ask_question", status: "pending", endedAt: undefined }).data;
+  const running = call("run", { status: "in_progress", endedAt: undefined }).data;
+  trace.track(question);
+  trace.track(running);
+  trace.track(call("cancelled", { status: "failed", rawOutput: { status: "aborted", error: "stopped" } }).data);
+  trace.track(call("failed", { exitCode: 1 }).data);
+  expect(trace.progress(31_000)).toMatchObject({ reads: 0, running: 2, failed: 1, stopped: 1 });
+  running.status = "failed";
+  running.approved = "denied";
+  trace.track(running);
+  expect(trace.progress(32_000)).toMatchObject({ reads: 0, running: 1, failed: 1, stopped: 2 });
+  expect(trace.finish(33_000, false)).toMatchObject({ done: 0, failed: 1, stopped: 2 });
+  expect(question.status).toBe("pending");
+});
 
 describe("exploration activity", () => {
   test("keeps native tool details and timing as a mixed run grows", () => {

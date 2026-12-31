@@ -2,6 +2,7 @@ import { dirname, relative, resolve } from "node:path";
 import { detectSecretsInText, redactSecretsInText } from "../editor/secrets.ts";
 import { type Locale, t } from "../i18n/index.ts";
 import type { TspNode } from "../tsp/types.ts";
+import { editRejection } from "./activity.ts";
 import { readHeader, record } from "./tool-input.ts";
 import type { ToolBlock } from "./transcript.ts";
 
@@ -102,9 +103,9 @@ function errorMessage(value: unknown): string | undefined {
 export function toolErrorText(tool: ToolBlock, fallback: string): string {
   const out = record(tool.rawOutput);
   const result = record(out?.result) ?? out;
-  const body = contentText(tool.content) || contentText(result?.content ?? result?.contents) ||
+  let message = editRejection(tool, out) ?? errorMessage(out?.error) ?? errorMessage(result?.error) ?? errorMessage(result);
+  message ??= contentText(tool.content) || contentText(result?.content ?? result?.contents) ||
     contentText(tool.rawOutput) || contentText(result?.output) || contentText(result?.text) || contentText(result?.stderr);
-  let message = errorMessage(out?.error) ?? errorMessage(result?.error) ?? errorMessage(result) ?? body;
   if (!message) return fallback;
   if (/^\s*[\[{]/.test(message)) {
     try {

@@ -1,15 +1,19 @@
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import * as runtime from "../src/omp/runtime.ts";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpClient } from "../src/acp/client.ts";
+import { newSessionGuidance } from "../src/acp/conversation.ts";
 import type { AcpContentBlock, AcpPromptResult, AcpSessionUpdate } from "../src/acp/types.ts";
 import { AgyOmpApp } from "../src/app.ts";
+import * as clipboard from "../src/editor/clipboard.ts";
 import type { AttachedImage } from "../src/editor/clipboard.ts";
 import type { EditorState } from "../src/editor/state.ts";
 import type { KeyEvent, TspEvent, TspNode } from "../src/tsp/types.ts";
 import type { ToastData, TranscriptItem, UiSettings } from "../src/ui/transcript.ts";
 import type { TurnTrace } from "../src/ui/turn.ts";
+import { sessionUsage } from "../src/ui/usage-dashboard.ts";
 import { UsageHistory } from "../src/usage-history.ts";
 
 interface DeferredPrompt {
@@ -217,6 +221,25 @@ test("only new, capable ACP sessions receive guidance; user turns and replay sta
       "_meta.antigravity.systemPrompt.append",
       expect.stringContaining("progress message"),
     );
+    const caps = { _meta: { antigravity: { systemPrompt: { append: true } } } };
+    const routes = (tools: Parameters<typeof newSessionGuidance>[3]) =>
+      newSessionGuidance(caps, undefined, false, tools)._meta?.antigravity?.systemPrompt?.append;
+    const findOnly = routes(["omp_find"]);
+    expect(findOnly).toContain("native text search");
+    expect(findOnly).not.toMatch(/omp_grep|omp_glob|omp_read|omp_lsp/);
+    const localOnly = routes(["omp_grep", "omp_glob", "omp_read"]);
+    expect(localOnly).not.toMatch(/omp_find|omp_lsp|omp_ast_grep/);
+    expect(localOnly).toContain("omp_read");
+    const both = routes(["omp_find", "omp_read", "omp_glob", "omp_grep", "omp_lsp", "omp_ast_grep"]);
+    expect(both).toMatch(/omp_find.*before listing/);
+    expect(both).toMatch(/timeout.*omp_grep.*omp_glob/);
+    expect(both).toMatch(/definitions.*omp_lsp/);
+    expect(both).toMatch(/Structural.*omp_ast_grep/);
+    expect(both).toMatch(/Never bypass a denial/);
+    const bash = routes(["omp_bash"]);
+    expect(bash).toMatch(/omp_bash.*run_command/);
+    expect(bash).not.toMatch(/read-only MCP|omp_find|omp_read/);
+    expect(both).not.toContain("omp_bash");
     const prompt: AcpContentBlock[] = [{ type: "text", text: "/review changes" }];
     await client.prompt("s", prompt);
     expect(calls[2]).toEqual({ sessionId: "s", prompt: [{ type: "text", text: "/review changes" }] });
@@ -231,6 +254,306 @@ test("only new, capable ACP sessions receive guidance; user turns and replay sta
   } finally {
     if (original === undefined) delete process.env.AGY_OMP_GUIDANCE;
     else process.env.AGY_OMP_GUIDANCE = original;
+  }
+});
+
+test("session/load keeps Find's reported duration without timing replayed tool updates", async () => {
+  const { internal } = createHarness();
+  const send = (update: AcpSessionUpdate) => internal.handleSessionUpdate("saved", update);
+  internal.acp.loadSession = async sessionId => {
+    send({ sessionUpdate: "tool_call", toolCallId: "native", name: "read_file", status: "in_progress" });
+    send({ sessionUpdate: "tool_call_update", toolCallId: "native", status: "failed" });
+    send({ sessionUpdate: "tool_call", toolCallId: "find", title: "Run mcp_omp_omp_find", status: "in_progress" });
+    send({
+      sessionUpdate: "tool_call_update", toolCallId: "find", status: "completed",
+      content: [{ type: "content", content: {
+        type: "text", text: JSON.stringify({ tool: "omp_find", query: "load", hits: [], elapsedMs: 125 }),
+      } }],
+    });
+    return { sessionId, configOptions: [] };
+  };
+  await internal.resumeSession("saved");
+  const tools = sessionUsage(internal.items, true).tools;
+  expect(tools?.[0]).toMatchObject({ name: "read_file", failed: 1 });
+  expect(tools?.[0]).not.toHaveProperty("elapsedMs");
+  expect(tools?.[1]).toMatchObject({ name: "omp_find", completed: 1, elapsedMs: 125 });
+
+  try {
+    const now = Date.now();
+    setSystemTime(now);
+    send({ sessionUpdate: "tool_call", toolCallId: "live", name: "read_file", status: "in_progress" });
+    setSystemTime(now + 75);
+    send({ sessionUpdate: "tool_call_update", toolCallId: "live", status: "completed" });
+    expect(sessionUsage(internal.items, true).tools?.[0]).toMatchObject({ completed: 1, failed: 1, elapsedMs: 75 });
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("copy on a replayed OMP read preserves indentation rather than copying the MCP envelope", () => {
+  const { internal } = createHarness();
+  const text = "  return price;\n";
+  let copied = "";
+  internal.tsp.copyToClipboard = value => { copied = value; };
+  internal.handleSessionUpdate("sess-1", {
+    sessionUpdate: "tool_call", toolCallId: "read", title: "Run mcp_omp_omp_read", kind: "other",
+    status: "completed", content: [{ type: "content", content: {
+      type: "text", text: JSON.stringify({ tool: "omp_read", path: "price.ts", start: 2, end: 2, totalLines: 3, truncated: false, text }),
+    } }],
+  });
+  internal.handleTspEvent({ ev: "action", act: "copy", id: "main.tool:read" });
+  expect(copied).toBe(text);
+});
+
+describe("optional follow-up suggestions", () => {
+  const config = { ompPrediction: true, ompPredictionModel: "example/model", ompAlternatives: true };
+
+  async function pendingPrediction(h = createHarness(config)) {
+    const { app, internal, promptCalls } = h;
+    const started = Promise.withResolvers<Parameters<typeof runtime.runOmp>[1]>();
+    const reply = Promise.withResolvers<string>();
+    using runner = spyOn(runtime, "runOmp").mockImplementation((_, opts) => {
+      started.resolve(opts);
+      return reply.promise;
+    });
+    internal.editor.setText("Fix the color");
+    internal.handleKey(keyEvt("enter"));
+    await flushMicrotasks();
+    internal.handleSessionUpdate("sess-1", { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "private" } });
+    internal.handleSessionUpdate("sess-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fixed." } });
+    promptCalls[0].resolve({ stopReason: "end_turn" });
+    const { signal, workspace, input } = await started.promise;
+    return {
+      ...h, signal, workspace, input,
+      async publish() {
+        reply.resolve("Run the tests\nShow me the changes");
+        await flushMicrotasks();
+      },
+      checkDismissed() {
+        expect(app["prediction"].text).toBeUndefined();
+        internal.handleKey(keyEvt("tab"));
+        expect(internal.editor.text).toBe("");
+        expect(promptCalls).toHaveLength(1);
+      },
+    };
+  }
+
+  test("a side thread taking and releasing focus in one frame invalidates a late suggestion", async () => {
+    const h = await pendingPrediction();
+    h.app["handleSideCommand"]("btw", "history");
+    h.app["sideTurns"]!.threads.set(1, { id: 1, kind: "btw", turns: [
+      { question: "Side question", answer: "Answer", status: "done", startedAt: 1, tools: new Map() },
+    ] });
+    h.internal.handleTspEvent({ ev: "action", act: "btw.focus=1" });
+    expect(h.app["sideTurns"]!.focused).toBe(1);
+    h.internal.handleTspEvent({ ev: "action", act: "btw.exit=1" });
+    expect(h.signal.aborted).toBe(true);
+    await h.publish();
+    h.checkDismissed();
+  });
+
+  test("addressing a worker discards the main draft suggestion even after unaddressing", async () => {
+    const worker = delegated();
+    Object.assign(worker.internal.settings, config);
+    const h = await pendingPrediction(worker);
+    await h.publish();
+    expect(h.app["prediction"].text).toBe("Run the tests");
+    worker.action("agent.steer", "worker");
+    expect(h.app["fleet"].to).toBe("worker");
+    worker.action("agent.unaddress");
+    h.checkDismissed();
+  });
+
+  test("resolving permission before a late result does not revive a suggestion", async () => {
+    const h = await pendingPrediction();
+    const permission = h.app["handlePermissionRequest"]({
+      sessionId: "sess-1", toolCall: { toolCallId: "test", title: "Run tests" },
+      options: [{ optionId: "deny", name: "Deny", kind: "reject_once" }],
+    });
+    h.app["resolvePermission"]("deny");
+    await permission;
+    expect(h.signal.aborted).toBe(true);
+    await h.publish();
+    h.checkDismissed();
+  });
+
+  for (const kind of ["image", "text"] as const) {
+    test(`a delayed clipboard ${kind} ${kind === "image" ? "discards" : "hides"} a published suggestion`, async () => {
+      const app = createHarness(config);
+      const content = Promise.withResolvers<clipboard.ClipboardReadResult>();
+      using read = spyOn(clipboard, "readClipboard").mockReturnValue(content.promise);
+      const paste = app.app["handleClipboardPaste"]();
+      const h = await pendingPrediction(app);
+      await h.publish();
+      content.resolve(kind === "image"
+        ? { kind, mimeType: "image/png", bytes: new Uint8Array([1]), path: "draft.png" }
+        : { kind, text: "pasted" });
+      await paste;
+      if (kind === "image") {
+        const id = h.internal.attachedImages[0].id;
+        h.internal.handleTspEvent({ ev: "action", act: "remove", id: `dock.composer.chips.img:${id}` });
+        expect(h.internal.attachedImages).toHaveLength(0);
+        h.checkDismissed();
+      } else {
+        expect(h.internal.editor.text).toBe("pasted");
+        h.internal.handleTspEvent({ ev: "undo", id: "dock.composer.line.input" });
+        h.internal.handleKey(keyEvt("tab"));
+        expect(h.internal.editor.text).toBe("Run the tests");
+      }
+    });
+  }
+
+  for (const [label, text, collapsed, remove] of [
+    ["10 lines", "line\n".repeat(9) + "end", false, false],
+    ["11 lines", "line\n".repeat(10) + "end", true, true],
+    ["1000 characters", "x".repeat(1000), false, false],
+    ["1001 characters", "x".repeat(1001), true, false],
+  ] as const) {
+    test(`pasting ${label} hides the selected alternative until ${remove ? "chip removal" : "undo"}`, async () => {
+      const { app, internal, publish } = await pendingPrediction();
+      await publish();
+      using request = spyOn(app["prediction"], "request");
+      internal.handleKey(keyEvt("down", { alt: true }));
+      internal.handlePaste(text);
+      expect(internal.editor.text).toBe(collapsed ? app["pastedTexts"][0].token : text);
+      expect(JSON.stringify(internal.buildRegions().dock)).not.toContain('"ghost":');
+      if (remove) {
+        internal.handleTspEvent({ ev: "action", act: `remove-paste=${app["pastedTexts"][0].n}` });
+      } else {
+        internal.handleTspEvent({ ev: "undo", id: "dock.composer.line.input" });
+      }
+      expect(internal.editor.text).toBe("");
+      expect(JSON.stringify(internal.buildRegions().dock)).toContain('"ghost":"Show me the changes"');
+      internal.handleKey(keyEvt("tab"));
+      expect(internal.editor.text).toBe("Show me the changes");
+      expect(request).not.toHaveBeenCalled();
+    });
+  }
+
+  test("pasting and undoing a text chip in one frame aborts a pending prediction", async () => {
+    const h = await pendingPrediction();
+    h.internal.handlePaste("x".repeat(1001));
+    h.internal.handleTspEvent({ ev: "undo", id: "dock.composer.line.input" });
+    expect(h.signal.aborted).toBe(true);
+    await h.publish();
+    h.checkDismissed();
+  });
+
+  test("clearing a draft restores the selected alternative without another model request", async () => {
+    const { app, internal, publish } = await pendingPrediction();
+    await publish();
+    using request = spyOn(app["prediction"], "request");
+    const dock = () => JSON.stringify(internal.buildRegions().dock);
+    internal.handleKey(keyEvt("down", { alt: true }));
+    internal.handleKey(keyEvt("x", { text: "x" }));
+    internal.handleKey(keyEvt("y", { text: "y" }));
+    internal.handleKey(keyEvt("backspace"));
+    expect(internal.editor.text).toBe("x");
+    expect(dock()).not.toContain('"ghost":');
+    internal.handleKey(keyEvt("backspace"));
+    expect(dock()).toContain('"ghost":"Show me the changes"');
+    internal.handleKey(keyEvt("tab"));
+    expect(internal.editor.text).toBe("Show me the changes");
+    internal.handleKey(keyEvt("u", { ctrl: true }));
+    expect(internal.editor.text).toBe("");
+    expect(dock()).not.toContain('"ghost":');
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  test("native edits hide a suggestion until the draft is empty; Esc dismisses it permanently", async () => {
+    const h = await pendingPrediction();
+    await h.publish();
+    const replace = (text: string) => {
+      const len = h.internal.editor.text.length;
+      h.internal.handleTspEvent({ ev: "edit", id: "dock.composer.line.input", from: 0, to: len, text, cursor: text.length, len });
+    };
+    replace("试试");
+    expect(JSON.stringify(h.internal.buildRegions().dock)).not.toContain('"ghost":');
+    replace("");
+    expect(JSON.stringify(h.internal.buildRegions().dock)).toContain('"ghost":"Run the tests"');
+    h.internal.handleKey(keyEvt("escape"));
+    replace("别的内容");
+    replace("");
+    h.checkDismissed();
+  });
+
+  test("returning from draft history cannot revive a pending prediction", async () => {
+    const h = await pendingPrediction();
+    h.internal.handleKey(keyEvt("up"));
+    expect(h.internal.editor.text).toBe("Fix the color");
+    h.internal.handleKey(keyEvt("down"));
+    expect(h.signal.aborted).toBe(true);
+    await h.publish();
+    h.checkDismissed();
+  });
+
+  test("same-session reload cancels before the new session is ready", async () => {
+    const h = await pendingPrediction();
+    const loading = Promise.withResolvers<{ sessionId: string }>();
+    h.internal.acp.loadSession = () => loading.promise;
+    const reload = h.app["reloadActiveSession"]({ busyTitle: "", busyBody: "", failTitle: "", onSuccess() {} });
+    expect(h.signal.aborted).toBe(true);
+    loading.resolve({ sessionId: "sess-1" });
+    expect(await reload).toBe(true);
+    expect(h.internal.sessionId).toBe("sess-1");
+    await h.publish();
+    h.checkDismissed();
+  });
+
+  test("a local model switch and an upstream mode change invalidate outstanding suggestions", async () => {
+    const h = await pendingPrediction();
+    h.app["configOptions"] = [{ id: "model", name: "Model", type: "select", currentValue: "old" }];
+    await h.internal.applyPrefsChange("model", "new");
+    expect(h.signal.aborted).toBe(true);
+    await h.publish();
+    h.checkDismissed();
+
+    const next = await pendingPrediction();
+    await next.publish();
+    next.internal.handleSessionUpdate("sess-1", { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+    next.checkDismissed();
+  });
+
+  for (const key of ["tab", "right", "escape", "typing"]) {
+    test(`completed main turn: ${key} updates only the draft, never sends a suggestion`, async () => {
+      const { internal, promptCalls, publish, workspace, input } = await pendingPrediction();
+      await publish();
+      expect(workspace).toBe(process.env.XDG_CONFIG_HOME!);
+      expect(JSON.parse(input!)).toEqual([
+        { role: "user", text: "Fix the color" }, { role: "assistant", text: "Fixed." },
+      ]);
+      expect(internal.editor.text).toBe("");
+      const dock = () => JSON.stringify(internal.buildRegions().dock);
+      expect(dock()).toContain('"ghost":"Run the tests"');
+      internal.handleKey(keyEvt("down", { alt: true }));
+      expect(dock()).toContain('"ghost":"Show me the changes"');
+      internal.handleKey(key === "typing" ? keyEvt("x", { text: "x" }) : keyEvt(key));
+      expect(dock()).not.toContain('"ghost":');
+      expect(internal.editor.text).toBe(key === "typing" ? "x" : key === "escape" ? "" : "Show me the changes");
+      expect(promptCalls).toHaveLength(1);
+    });
+  }
+
+  for (const stop of ["draft", "queue", "cancelled", "disabled", "error"]) {
+    test(`${stop} suppresses prediction`, async () => {
+      const { internal, promptCalls, app } = createHarness({ ...config, ompPrediction: stop !== "disabled" });
+      using request = spyOn(app["prediction"], "request");
+      internal.editor.setText("Fix it");
+      internal.handleKey(keyEvt("enter"));
+      await flushMicrotasks();
+      internal.handleSessionUpdate("sess-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Result" } });
+      if (stop === "draft") internal.editor.setText("already typing");
+      if (stop === "queue") internal.queuedPrompts.push({ text: "next" });
+      if (stop === "error") promptCalls[0].reject(new Error("not available"));
+      else promptCalls[0].resolve({ stopReason: stop === "cancelled" ? "cancelled" : "end_turn" });
+      await flushMicrotasks();
+      expect(request).not.toHaveBeenCalled();
+      if (stop === "queue") {
+        expect(promptTextOf(promptCalls[1])).toBe("next");
+        promptCalls[1].resolve({ stopReason: "cancelled" });
+        await flushMicrotasks();
+      }
+    });
   }
 });
 

@@ -1,4 +1,7 @@
+import { MAX_DRAFT_BYTES, MAX_DRAFT_FILES, MAX_EDIT_BYTES } from "../tools/draft-contract.ts";
+import { withDraftTicket } from "./draft-stream.ts";
 import type { AcpInitializeResult } from "./types.ts";
+import type { RegisteredTool } from "./omp-tools.ts";
 
 const guidance = [
   "Follow the user's requested format and language. Keep simple answers direct; no boilerplate.",
@@ -17,16 +20,68 @@ interface SessionMeta extends Record<string, unknown> {
   antigravity?: { systemPrompt?: { append?: string } };
 }
 
+function workspaceGuidance(tools: readonly RegisteredTool[]): string {
+  const routes: string[] = [];
+  if (tools.includes("omp_find")) {
+    const grep = tools.includes("omp_grep") ? "omp_grep" : "native text search";
+    const glob = tools.includes("omp_glob") ? "omp_glob" : "native file search";
+    routes.push(
+      "Locating behavior, architecture or cross-file flows: call omp_find FIRST, before listing files. Describe behavior; pass likely identifiers as grep_keywords. Skip for known locations or exact lookups.",
+      `Find unavailable, timeout, failure or no useful hits: switch to ${grep} for identifiers or ${glob} for filenames in scope. Use hits and lexicalFallback first; only fill gaps in partial results. Never repeat the same Find.`,
+    );
+  }
+  if (tools.includes("omp_grep")) routes.push("Exact text, symbol names or regex: omp_grep.");
+  if (tools.includes("omp_glob")) routes.push("File names and path patterns: omp_glob.");
+  if (tools.includes("omp_read")) routes.push("Known files: omp_read on targeted line ranges.");
+  if (tools.includes("omp_lsp")) routes.push("TS/JS definitions, references or hover at a known position: omp_lsp.");
+  if (tools.includes("omp_ast_grep")) routes.push("Structural code patterns: omp_ast_grep.");
+  if (routes.length) {
+    routes.unshift("Workspace lookup: use these read-only MCP tools (server omp) instead of native lookups or shell (cat, rg, find) when available.");
+    routes.push("Merge next into the original arguments to continue.");
+  }
+  const write = tools.includes("omp_write");
+  const edit = tools.includes("omp_edit");
+  if (tools.includes("omp_todo")) {
+    routes.push("For 3+ steps or multiple requested tasks, use omp_todo (server omp) instead of update_steps. Initialize before work, list each requested item separately, and mark each done before moving on. Verify completion before finishing. Skip trivial requests.");
+    if (write || edit) routes.push("Update omp_todo before the first draft frame or after a successful submission. Mark file changes done only after they are saved.");
+  }
+  if (tools.includes("omp_bash")) {
+    routes.push("Use omp_bash (server omp) instead of run_command for non-interactive Git commands, builds and tests. Host Bash runs outside the agy sandbox. Use background=true only for requested background jobs; do not append &.");
+  }
+  if (write || edit) {
+    routes.push(
+      `Requested local changes in main chat: take T only from ${withDraftTicket("", "T").trim()} on the current prompt's final line. With T, use drafts (server omp) instead of native tools or shell. Keep plans and examples out of drafts.`,
+      `Batch: one kind, one frame per workspace-relative path, ≤${MAX_DRAFT_FILES} files and ≤${MAX_DRAFT_BYTES / 1024} KiB including markers. After any progress note, stream adjacent frames only in visible assistant text (literal UTF-8, no fences). Substitute T and path. Put markers alone at column zero. Preserve whitespace; LF before a marker is a separator.`,
+    );
+    if (write) routes.push(
+      "New files → omp_write. Defaults: LF, final newline unless empty. Specify exceptions as path arrays crlf and noFinalNewline.\n<<<WRITE T path>>>\nfile contents\n<<<END T>>>",
+    );
+    if (edit) routes.push(
+      `Existing files (≤${MAX_EDIT_BYTES / 1024 / 1024} MiB) → omp_edit. Match one unique, nonempty block of complete lines exactly. To delete it, put END immediately after WITH. Line endings are preserved.\n<<<EDIT T path>>>\nold lines\n<<<WITH T>>>\nreplacement lines\n<<<END T>>>`,
+    );
+    routes.push(
+      "Immediately submit the batch for approval in one matching tool call, alone: {ticket:T, paths:[...]} in frame order. Keep contents in frames only. On success, use nextTicket as T for the next batch this turn.",
+      "Use native tools when the ticket is absent or the operation is unsupported (including binaries, file deletion and renames). On denial, cancellation, draft failure, conflict or workspace restriction, stop and report it. Never bypass with another tool.",
+    );
+  } else {
+    routes.push("Use native edits/writes. Never bypass a denial, cancellation or workspace restriction with another tool.");
+  }
+  return "\n- " + routes.join("\n- ");
+}
+
+export function canAppendGuidance(capabilities: AcpInitializeResult["agentCapabilities"]): boolean {
+  return capabilities?._meta?.antigravity?.systemPrompt?.append === true &&
+    process.env.AGY_OMP_GUIDANCE !== "0";
+}
+
 // agy persists the append. Send it only on session/new, never on replay or user turns.
 export function newSessionGuidance(
   capabilities: AcpInitializeResult["agentCapabilities"],
   meta?: SessionMeta,
   interactiveForms = false,
+  tools?: readonly RegisteredTool[],
 ): { _meta?: SessionMeta } {
-  if (
-    capabilities?._meta?.antigravity?.systemPrompt?.append !== true ||
-    process.env.AGY_OMP_GUIDANCE === "0"
-  ) return {};
+  if (!canAppendGuidance(capabilities)) return {};
   const agy = meta?.antigravity ?? {};
   if (typeof agy !== "object" || Array.isArray(agy)) return {};
   const prompt = agy.systemPrompt ?? {};
@@ -34,8 +89,11 @@ export function newSessionGuidance(
   const prior = prompt.append ?? "";
   if (typeof prior !== "string" || prior.includes(guidance)) return {};
   const base = prior ? `${prior}\n\n${guidance}` : guidance;
-  const append = interactiveForms
+  let append = interactiveForms
     ? `${base}\n- For a consequential choice only the user can make, use the agy_ask MCP tool ask with {html: "<form>…</form>"}. Use labelled inputs, fieldset/legend, select, textarea or a booldeck of cards. Never ask for secrets. Respect cancellation.`
     : base;
-  return { _meta: { ...meta, antigravity: { ...agy, systemPrompt: { ...prompt, append } } } };
+  if (tools?.length) append += workspaceGuidance(tools);
+  return { _meta: { ...meta, antigravity: {
+    ...agy, ...(tools?.length ? { eagerMcpServers: ["omp"] } : {}), systemPrompt: { ...prompt, append },
+  } } };
 }
