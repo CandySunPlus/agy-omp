@@ -7,6 +7,8 @@ export interface DraftView {
   kind: DraftKind;
   files: readonly DraftFile[];
   live: boolean;
+  /** Set by host preparation, never by the model or history replay. */
+  external?: boolean;
   error?: string;
 }
 

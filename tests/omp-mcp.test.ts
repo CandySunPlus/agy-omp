@@ -457,6 +457,107 @@ test("the streamed batch, review and committed bytes agree, and the next ticket 
   });
 });
 
+async function withExternalDraft(run: (app: AgyOmpApp, cwd: string, path: string) => Promise<void>) {
+  await withWorkspace(async (app, cwd) => {
+    const outside = await mkdtemp(join(await realpath(tmpdir()), "agy-outside-"));
+    try {
+      await run(app, cwd, join(outside, "notes.txt"));
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+}
+
+test("an external write and edit each need a fresh decision, with full paths inline and in the modal", async () => {
+  await withExternalDraft(async (app, cwd, path) => {
+    const { server, message, emit, url } = await draftWorkspace(app);
+    app["inFlightPrompts"].add(1);
+    server.beginTurn();
+    const ticket = server.beginDraft()!;
+    const write = { ticket, paths: ["local.txt", path] };
+    message(write.paths.map(p => `<<<WRITE ${ticket} ${p}>>>\nfirst\n<<<END ${ticket}>>>`).join("\n"));
+    const decision = emit("write", "write", write)();
+    const warning = app["t"]("draft.reviewExternal");
+    const card = app["buildRegions"]().main.c!.find(node => node.p?.role === "omp.tool.write")!;
+    expect(card.p).toMatchObject({ status: "ask", ask: { text: warning, always: false } });
+    expect(card.c?.[2]?.p?.spans).toContainEqual({ t: path, s: "path" });
+    expect(app["pendingPermission"]?.options.map(o => o.kind)).toEqual(["allow_once", "reject_once"]);
+    expect(await Bun.file(path).exists()).toBeFalse();
+    app["resolvePermission"]("option", "once");
+    expect(await decision).toEqual({ outcome: "selected", optionId: "once" });
+    const receipt = page(await call(url, 1, "omp_write", write));
+    expect(receipt.paths).toEqual(write.paths);
+    expect(await readFile(join(cwd, "local.txt"), "utf8")).toBe("first\n");
+    expect(await readFile(path, "utf8")).toBe("first\n");
+    app["handleSessionUpdate"]("original", { sessionUpdate: "tool_call_update", toolCallId: "write", status: "completed" });
+
+    // With no upstream permission request, the host must still review the new ticket.
+    app["settings"].permissionStyle = "modal";
+    const edit = { ticket: receipt.nextTicket, paths: [path] };
+    message(`<<<EDIT ${edit.ticket} ${path}>>>\nfirst\n<<<WITH ${edit.ticket}>>>\nsecond\n<<<END ${edit.ticket}>>>`);
+    emit("edit", "edit", edit);
+    const ready = Promise.withResolvers<void>();
+    app["scheduleRender"] = () => { if (app["pendingPermission"]) ready.resolve(); };
+    const result = call(url, 2, "omp_edit", edit);
+    await Promise.race([ready.promise, result]);
+    const modal = JSON.stringify(app["buildRegions"]().layer);
+    expect(modal).toContain(warning);
+    expect(modal).toContain(path);
+    expect(await readFile(path, "utf8")).toBe("first\n");
+    app["resolvePermission"]("option", "once");
+    expect(page(await result).paths).toEqual(edit.paths);
+    expect(await readFile(path, "utf8")).toBe("second\n");
+    expect((await call(url, 3, "omp_edit", edit)).isError).toBeTrue();
+  });
+});
+
+test("denying or cancelling an external batch leaves both targets untouched", async () => {
+  await withExternalDraft(async (app, cwd, path) => {
+    const { server, message, emit, url } = await draftWorkspace(app);
+    app["inFlightPrompts"].add(1);
+    app["acp"].cancel = () => {};
+    for (const [id, reason] of ["deny", "cancel"].entries()) {
+      server.beginTurn();
+      const ticket = server.beginDraft()!;
+      const args = { ticket, paths: ["local.txt", path] };
+      message(args.paths.map(p => `<<<WRITE ${ticket} ${p}>>>\ntext\n<<<END ${ticket}>>>`).join("\n"));
+      const decision = emit(reason, "write", args)();
+      expect(app["pendingPermission"]?.overlay.title).toBe(app["t"]("draft.reviewExternal"));
+      if (reason === "deny") app["resolvePermission"]("deny");
+      else app["cancelTurn"]();
+      expect(await decision).toEqual({ outcome: "selected", optionId: "deny" });
+      expect((await call(url, id, "omp_write", args)).isError).toBeTrue();
+      expect(await Bun.file(join(cwd, "local.txt")).exists()).toBeFalse();
+      expect(await Bun.file(path).exists()).toBeFalse();
+    }
+  });
+});
+
+test("switching to YOLO approves the pending external write and auto-approves a subsequent host edit", async () => {
+  await withExternalDraft(async (app, _cwd, path) => {
+    const { server, message, emit, url } = await draftWorkspace(app);
+    app["inFlightPrompts"].add(1);
+    server.beginTurn();
+    const ticket = server.beginDraft()!;
+    const args = { ticket, paths: [path] };
+    message(`<<<WRITE ${ticket} ${path}>>>\nfirst\n<<<END ${ticket}>>>`);
+    const decision = emit("write", "write", args)();
+    expect(app["pendingPermission"]?.hostKind).toBe("draft");
+    await app["selectMode"]("yolo", false);
+    expect(app["pendingPermission"]).toBeNull();
+    expect(await decision).toEqual({ outcome: "selected", optionId: "once" });
+    const receipt = page(await call(url, 1, "omp_write", args));
+    expect(await readFile(path, "utf8")).toBe("first\n");
+    app["handleSessionUpdate"]("original", { sessionUpdate: "tool_call_update", toolCallId: "write", status: "completed" });
+    const edit = { ticket: receipt.nextTicket, paths: [path] };
+    message(`<<<EDIT ${edit.ticket} ${path}>>>\nfirst\n<<<WITH ${edit.ticket}>>>\nsecond\n<<<END ${edit.ticket}>>>`);
+    emit("edit", "edit", edit);
+    expect(page(await call(url, 2, "omp_edit", edit)).paths).toEqual(edit.paths);
+    expect(await readFile(path, "utf8")).toBe("second\n");
+    expect(app["pendingPermission"]).toBeNull();
+  });
+});
+
 test("draft denial, disabled settings, plan mode and cancellation revoke the entire batch", async () => {
   await withWorkspace(async (app, cwd) => {
     const { server, url, emit, message } = await draftWorkspace(app);

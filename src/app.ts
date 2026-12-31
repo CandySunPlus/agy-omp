@@ -2668,7 +2668,8 @@ export class AgyOmpApp {
   ) {
     let toolCall: AcpToolCallData;
     if (host.kind === "draft") {
-      toolCall = { toolCallId, title: this.t("draft.review") };
+      const draft = this.toolsByCallId.get(toolCallId)?.draft;
+      toolCall = { toolCallId, title: this.t(draft?.external ? "draft.reviewExternal" : "draft.review") };
     } else {
       const { request } = host;
       const title = this.t(request.background ? "approval.hostBashBackground" : "approval.hostBash", { seconds: request.timeout });
@@ -10242,7 +10243,7 @@ function buildPermissionDataFromToolCall(
   if (tool.draft) {
     return {
       toolCallId: tc.toolCallId,
-      title: t(locale, "draft.review"),
+      title: t(locale, tool.draft.external ? "draft.reviewExternal" : "draft.review"),
       detailCode: { text: draftReview(tool.draft), lang: "diff" },
       options,
     };

@@ -56,7 +56,8 @@ function workspaceGuidance(tools: readonly RegisteredTool[]): string {
   if (write || edit) {
     routes.push(
       `Requested local changes in main chat: take T only from ${withDraftTicket("", "T").trim()} on the current prompt's final line. With T, use drafts (server omp) instead of native tools or shell. Keep plans and examples out of drafts.`,
-      `Batch: one kind, one frame per workspace-relative path, ≤${MAX_DRAFT_FILES} files and ≤${MAX_DRAFT_BYTES / 1024} KiB including markers. After any progress note, stream adjacent frames only in visible assistant text (literal UTF-8, no fences). Substitute T and path. Put markers alone at column zero. Preserve whitespace; LF before a marker is a separator.`,
+      "Use workspace-relative paths inside the project. For requested destinations outside it, use the same draft tools with absolute local paths or ~/ (never ../). Repeat paths exactly in the submission.",
+      `Batch: one kind, one frame per path, ≤${MAX_DRAFT_FILES} files and ≤${MAX_DRAFT_BYTES / 1024} KiB including markers. After any progress note, stream adjacent frames only in visible assistant text (literal UTF-8, no fences). Substitute T and path. Put markers alone at column zero. Preserve whitespace; LF before a marker is a separator.`,
     );
     if (write) routes.push(
       "New files → omp_write. Defaults: LF, final newline unless empty. Specify exceptions as path arrays crlf and noFinalNewline.\n<<<WRITE T path>>>\nfile contents\n<<<END T>>>",

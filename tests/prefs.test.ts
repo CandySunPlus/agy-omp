@@ -188,7 +188,7 @@ describe("Native OMP Prefs Builder", () => {
         const draft = row(`ui:${id}`);
         expect(draft.label).toContain(tool);
         expect(draft.hint).toContain("/new");
-        expect(draft.hint).toContain(locale === "en" ? "YOLO saves automatically" : "YOLO 模式自动保存");
+        expect(draft.hint).toContain(locale === "en" ? "YOLO saves automatically, even outside the workspace" : "YOLO 模式自动保存，包括工作区外的文件");
       }
       for (const id of ["ompPrediction", "ompFind"]) {
         expect(row(`ui:${id}`).hint).toContain(locale === "en" ? "quota" : "额度");

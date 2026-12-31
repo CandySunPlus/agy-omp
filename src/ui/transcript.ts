@@ -852,7 +852,9 @@ function buildDraftNode(
       collapsible: finished && children.length > 0,
       collapsed: finished && !ctx.toolsExpandedAll,
       preview: finished && children.length ? { lines: Math.max(3, ctx.settings.toolPreviewLines || 10) } : "none",
-      ...(approval ? buildInlineApprovalProps({ ...approval, title: t(locale, "draft.review") }, locale) : {}),
+      ...(approval ? buildInlineApprovalProps({
+        ...approval, title: t(locale, view?.external ? "draft.reviewExternal" : "draft.review"),
+      }, locale) : {}),
     },
     c: children,
   };

@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import {
   chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync,
-  rmSync, statSync, symlinkSync, writeFileSync,
+  realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareDraft } from "../src/tools/draft-files.ts";
 
@@ -70,10 +70,75 @@ test("edits expose only the matched lines and preserve BOM, CRLF, EOF and execut
   expect(readdirSync(cwd).sort()).toEqual(["a", "b"]);
 });
 
+test("mixed writes preview resolved external targets without creating directories, then edit both files", () => {
+  const cwd = workspace(), outside = workspace();
+  const path = join(outside, "new", "sub", "b");
+  const target = join(realpathSync(outside), "new", "sub", "b");
+  const draft = prepareDraft(cwd, "write", [first, { ...second, path }]);
+  expect(draft.external).toBe(true);
+  expect(draft.files.map(file => file.path)).toEqual(["a", target]);
+  expect(readdirSync(outside)).toEqual([]);
+  draft.commit(signal);
+  expect(readFileSync(path, "utf8")).toBe("second");
+
+  const edit = prepareDraft(cwd, "edit", [
+    { path, before: "second", after: "changed" },
+    { path: "a", before: "first", after: "updated" },
+  ]);
+  expect(edit.external).toBe(true);
+  expect(edit.files[0]?.path).toBe(target);
+  edit.commit(signal);
+  expect(readFileSync(path, "utf8")).toBe("changed");
+  expect(readFileSync(join(cwd, "a"), "utf8")).toBe("updated");
+});
+
+test("absolute workspace paths remain internal and cannot alias another target or directory", () => {
+  const cwd = workspace();
+  const absolute = { ...second, path: join(cwd, "a") };
+  expect(prepareDraft(cwd, "write", [absolute]).external).toBe(false);
+  for (const batch of [[first, absolute], [absolute, { ...first, path: "a/b" }], [{ ...first, path: "a/b" }, absolute]]) {
+    expect(() => prepareDraft(cwd, "write", batch)).toThrow(/conflicting/i);
+  }
+});
+
+test("home expansion displays the resolved destination and detects absolute aliases without writing", () => {
+  const cwd = workspace();
+  const name = `agy-draft-${crypto.randomUUID()}`;
+  const home = { ...first, path: `~/${name}/a` };
+  const absolute = join(homedir(), name, "a");
+  const draft = prepareDraft(cwd, "write", [home]);
+  expect(draft.external).toBe(true);
+  expect(draft.files[0]?.path).toBe(join(realpathSync(homedir()), name, "a"));
+  expect(() => prepareDraft(cwd, "write", [home, { ...second, path: absolute }])).toThrow(/conflicting/i);
+  expect(existsSync(join(homedir(), name))).toBe(false);
+});
+
+test.skipIf(process.platform !== "darwin")("system temp aliases share a single resolved external destination", () => {
+  const cwd = workspace();
+  for (const base of ["/var/tmp", "/tmp"]) {
+    const path = join(base, `agy-draft-${crypto.randomUUID()}`);
+    const target = "/private" + path;
+    const file = { ...first, path };
+    expect(prepareDraft(cwd, "write", [file]).files[0]?.path).toBe(target);
+    expect(() => prepareDraft(cwd, "write", [file, { ...second, path: target }])).toThrow(/conflicting/i);
+  }
+});
+
+test.skipIf(process.platform !== "win32")("local drive spellings cannot alias targets in one batch", () => {
+  const cwd = workspace(), outside = workspace();
+  const path = join(outside, "file.txt");
+  const alias = path.replaceAll("\\", "/").toUpperCase();
+  expect(() => prepareDraft(cwd, "write", [{ ...first, path }, { ...second, path: alias }])).toThrow(/conflicting/i);
+});
+
 test("rejects unsafe, conflicting and oversized drafts before creating any files", () => {
   const cwd = workspace();
-  for (const path of ["", ".", "./a", "a/../b", "a//b", "a/", "/tmp/out", "C:/out", "a\\b", "a\0b", "a/.git/config",
-    ".env.local", "a/key.pem", "a/.ssh/id_rsa", "credentials.json"]) {
+  for (const path of ["", ".", "./a", "a/../b", "a//b", "a/", "a\\b", "a\0b", "a/.git/config",
+    ".env.local", "a/key.pem", "a/.ssh/id_rsa", "credentials.json", "/", "~", "~/", "~user/a", "~/../a",
+    "~/.env", "~/a/./b", "~/a//b", "~/nul.txt", "~/a:b", "//server/share/a", "\\\\server\\share\\a",
+    "\\\\?\\C:\\a", "\\\\.\\NUL", "C:out", `${cwd}/../out`, `${cwd}/.git/config`, `${cwd}/a.key`,
+    ...(process.platform === "darwin" ? ["/.vol/123/456/x"] : []),
+    ...(process.platform === "win32" ? ["/tmp/out", "C:/a/../out", "C:\\a\\CON"] : ["C:/out", "C:\\out"])]) {
     expect(() => prepareDraft(cwd, "write", [{ path, after: "x" }])).toThrow();
   }
   for (const after of ["x\0", "\ud800", "\r\n", "\x1b[0m", "好".repeat(180_000)]) {
@@ -137,6 +202,47 @@ test("rejects symlink ancestors, including a parent replaced after approval", ()
   expect(readdirSync(outside)).toEqual([]);
 });
 
+test("external ancestors must not be links, replaced directories or newly occupied after approval", () => {
+  const cwd = workspace(), outside = workspace(), other = workspace();
+  const sub = join(outside, "sub");
+  const files = [first, { ...second, path: join(sub, "new", "b") }];
+  const missing = prepareDraft(cwd, "write", files);
+  mkdirSync(sub);
+  expect(() => missing.commit(signal)).toThrow();
+  const existing = prepareDraft(cwd, "write", files);
+  renameSync(sub, join(outside, "original"));
+  symlinkSync(other, sub, process.platform === "win32" ? "junction" : "dir");
+  expect(() => existing.commit(signal)).toThrow();
+  expect(() => prepareDraft(cwd, "write", files)).toThrow();
+  expect(readdirSync(other)).toEqual([]);
+  expect(readdirSync(cwd)).toEqual([]);
+});
+
+test("mixed rollback removes external directories and preserves the competing internal save", () => {
+  const cwd = workspace(), outside = workspace();
+  const a = join(outside, "new", "dir", "a"), b = join(cwd, "b");
+  const draft = prepareDraft(cwd, "write", [{ ...first, path: a }, second]);
+  const race = duringCommit(() => existsSync(a), () => writeFileSync(b, "user"));
+  expect(() => draft.commit(race)).toThrow(/exists/);
+  expect(readFileSync(b, "utf8")).toBe("user");
+  expect(readdirSync(outside)).toEqual([]);
+});
+
+test("mixed edit rollback restores the external original if a competing internal save wins", () => {
+  const cwd = workspace(), outside = workspace();
+  const a = join(outside, "a"), b = join(cwd, "b");
+  writeFileSync(a, "old");
+  writeFileSync(b, "old");
+  const inode = statSync(a).ino;
+  const draft = prepareDraft(cwd, "edit", [{ ...edits[0]!, path: a }, edits[1]!]);
+  const race = duringCommit(() => readFileSync(a, "utf8") === "first", () => writeFileSync(b, "user"));
+  expect(() => draft.commit(race)).toThrow();
+  expect(statSync(a).ino).toBe(inode);
+  expect(readFileSync(a, "utf8")).toBe("old");
+  expect(readFileSync(b, "utf8")).toBe("user");
+  expect(readdirSync(outside)).toEqual(["a"]);
+});
+
 test.skipIf(process.platform === "win32")("a parent swap during publication cannot redirect the next save or rollback", () => {
   const cwd = workspace(), outside = workspace(), sub = join(cwd, "sub"), original = join(cwd, "original");
   mkdirSync(sub);
@@ -157,6 +263,9 @@ test.skipIf(process.platform === "win32")("refuses live and dangling leaf symlin
     symlinkSync(join(outside, file.path), join(cwd, file.path));
     expect(() => prepareDraft(cwd, "edit", [file])).toThrow();
     expect(() => prepareDraft(cwd, "write", [{ path: file.path, after: "x" }])).toThrow();
+    const path = join(cwd, file.path);
+    expect(() => prepareDraft(outside, "edit", [{ ...file, path }])).toThrow();
+    expect(() => prepareDraft(outside, "write", [{ path, after: "x" }])).toThrow();
   }
   expect(readFileSync(join(outside, "a"), "utf8")).toBe("old");
 });
