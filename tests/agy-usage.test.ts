@@ -8,6 +8,7 @@ import {
   selectActiveQuotaGroup,
 } from "../src/acp/agy-usage.ts";
 import {
+  AgyOmpApp,
   QUOTA_POLL_MIN_INTERVAL_MS,
   QUOTA_TURN_MIN_INTERVAL_MS,
   shouldRefreshQuota,
@@ -89,6 +90,28 @@ describe("agy-usage quota helpers", () => {
     expect(tsvSnap?.groups[0]?.buckets[1]?.window).toBe("5h");
 
     expect(parseAgyUsageJson("not json or tsv")).toBeNull();
+  });
+
+  test("missing and out-of-range fractions never imply a full or empty quota", () => {
+    const parse = (buckets: unknown[]) => parseAgyUsageJson(JSON.stringify({
+      command: { data: { groups: [{ name: "Gemini", buckets }] } },
+    }));
+    expect(parse([{}, { remaining_fraction: 1.1 }, { remainingFraction: -1 }])).toBeNull();
+    expect(parse([{}, { remaining_fraction: 0 }])?.groups[0]?.buckets.map(b => b.remainingPct)).toEqual([0]);
+    expect(parseAgyUsageJson("Gemini\tWeekly\t-1%\nGemini\tWeekly\t123%")).toBeNull();
+  });
+
+  test("a failed refresh labels the last successful snapshot without updating its time or the live chip", async () => {
+    const app = new AgyOmpApp({ cwd: process.cwd(), splash: false, agyBinary: "/nonexistent/agy-test" });
+    app["scheduleRender"] = () => {};
+    const good = parseAgyUsageJson(SAMPLE_AGY_JSON, nowMs)!;
+    app["quota"] = good;
+    await app["refreshQuota"](true);
+    const stale = app["buildUsagePanelData"]().snapshot!;
+    expect(stale.error).toBeTruthy();
+    expect(stale.fetchedAt).toBe(nowMs);
+    expect(stale.groups).toEqual(good.groups);
+    expect(formatQuotaSummarySeg(stale, "Gemini")).toBeNull();
   });
 
   test("selectActiveQuotaGroup matches Gemini/Orchestrator vs Claude/GPT models", () => {

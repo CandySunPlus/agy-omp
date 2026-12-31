@@ -103,6 +103,8 @@ export interface UsagePanelData {
   sessionUsage: AcpUsageUpdate | null;
   turnCount: number;
   tab?: "overview" | "details";
+  toolsExpanded?: boolean;
+  columns?: number;
   activity?: Activity;
   session?: SessionUsage;
   supportsTabsKind?: boolean;
@@ -436,7 +438,7 @@ export function buildLayerRegion(ctx: LayerContext): TspNode {
   } else if (ctx.overlay.type === "context") {
     children.push(buildContextOverlay(ctx.overlay.data, locale, buildFileTreeNodes));
   } else if (ctx.overlay.type === "usage") {
-    children.push(buildUsageOverlay(ctx.overlay.data, locale));
+    children.push(buildUsageOverlay({ ...ctx.overlay.data, columns: ctx.columns }, locale));
   } else if (ctx.overlay.type === "ask") {
     children.push(buildAskOverlay(ctx.overlay.state, locale, ctx.supportsButtonKind, ctx));
   } else if (ctx.overlay.type === "paste-preview") {

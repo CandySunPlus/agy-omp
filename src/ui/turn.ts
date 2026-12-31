@@ -65,6 +65,7 @@ export class TurnTrace implements Trace {
   outcome?: TurnOutcome;
   promptId: string;
   private tools = new Set<ToolBlock>();
+  directTodos = 0;
   private feedbackAt: number;
   private working = false;
   private counts?: ReturnType<typeof countActivity>;
@@ -175,7 +176,7 @@ export class TurnTrace implements Trace {
     const result = this.outcome;
     const reason = cancelled ? "cancelled" : result?.stopReason ?? "end_turn";
     const paths = new Set<string>();
-    let added = 0, removed = 0, done = 0, failed = 0, stopped = 0;
+    let added = 0, removed = 0, done = this.directTodos, failed = 0, stopped = 0;
     for (const tool of this.tools) {
       if (reason === "end_turn" && isPendingQuestionTool(tool)) continue;
       if (tool.status === "pending" || tool.status === "in_progress") {
