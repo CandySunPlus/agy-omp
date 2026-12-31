@@ -22,9 +22,10 @@ function tail(text: string, lines: number): string {
   }
   const prefix = start ? "…\n" : "";
   const visible = text.slice(start);
-  if (visible.length <= 8192) return prefix + visible;
-  // A very long line must not push its neighbours out of the window.
+  // Apply the same per-line budget from the first chunk. Switching at the
+  // total budget would suddenly collapse an already wrapped line.
   const width = Math.floor(8192 / lines);
+  if (visible.length <= width) return prefix + visible;
   return prefix + visible.split("\n").map(line => {
     if (line.length <= width) return line;
     let from = line.length - width;

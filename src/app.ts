@@ -20,7 +20,7 @@ import {
 } from "./acp/agy-settings.ts";
 import { type AgyQuotaSnapshot, fetchAgyUsage, formatQuotaSummarySeg } from "./acp/agy-usage.ts";
 import { UsageHistory } from "./usage-history.ts";
-import { type Activity, buildActivity, sessionUsage, usageScroll } from "./ui/usage-dashboard.ts";
+import { type Activity, buildActivity, completedTodo, sessionUsage, usageScroll } from "./ui/usage-dashboard.ts";
 import {
   getYoloModeDescription,
   isModeConfigOption,
@@ -269,6 +269,7 @@ import {
   type ThoughtBlock,
   type ToastData,
   type ToolBlock,
+  toolNodeId,
   toRelativePath,
   type TranscriptItem,
   type UiSettings,
@@ -486,6 +487,7 @@ type HostApproval = { kind: "bash"; request: BashRequest } | { kind: "draft" };
 
 interface PendingPermission {
   toolCallId: string;
+  nodeId: string;
   hostKind?: HostApproval["kind"];
   options: AcpPermissionOption[];
   overlay: PermissionOverlayData;
@@ -540,26 +542,6 @@ export const AGY_OMP_SURFACE_CSS = `
 /* Meter labels sit above the card, outside its layout box. */
 .sf + .sf.sf-col[data-role='omp.editor']:has(> .sf-meter) {
   margin-top: 10px;
-}
-/* The folded caption and quota share one row. Anchor it to the card, not
-   the space left by the context meter or the editor during folding. */
-.sf.sf-col[data-id='dock.composer'][data-role='omp.editor']:is(.sf-folded *) {
-  position: relative;
-  box-sizing: border-box;
-  height: 32px;
-  min-height: 0;
-  padding: 0;
-}
-.sf.sf-meter[data-role='omp.composer.context']:is(.sf-folded *) {
-  position: absolute;
-}
-.sf.sf-row[data-id='dock.composer.bar'][data-role='omp.composer.bar']:is(.sf-folded *) {
-  position: absolute;
-  inset: 4px 10px;
-  width: auto;
-  height: auto;
-  margin: 0;
-  align-items: center;
 }
 /* Cap the clickable row, then let only its preview yield space to the controls. */
 [data-role='omp.queue'] {
@@ -690,6 +672,7 @@ export class AgyOmpApp {
   private childTurn?: ChildTurn;
   private loadingSessionId?: string;
   private pendingSteps = new Map<string, AcpToolCallData>();
+  private todoUsage = new Map<string, ReturnType<typeof completedTodo>>();
   private latestPlanEntries: TodoEntry[] = [];
   private todoEntries: TodoEntry[] = [];
   private todoOwnsPlan = false;
@@ -2139,6 +2122,7 @@ export class AgyOmpApp {
     if (!preview) return;
     this.draftPreview = undefined;
     if (bound?.draft) {
+      bound.id = preview.data.id;
       bound.startedAt = preview.at;
       const index = this.items.indexOf(preview);
       if (index >= 0) this.items.splice(index, 1);
@@ -2215,6 +2199,7 @@ export class AgyOmpApp {
             const index = this.items.findLastIndex(item => item.kind === "tool" && item.data === tool);
             if (index >= 0) this.items.splice(index, 1);
           }
+          this.todoUsage.set(id, completedTodo(call, tool));
           this.todoEntries = entries;
           this.todoOwnsPlan = true;
         } else if (this.todoOwnsPlan) return;
@@ -2545,6 +2530,7 @@ export class AgyOmpApp {
         rawOutput: data.rawOutput,
         intent: extractIntent(data.rawInput),
       };
+      this.todoUsage.delete(data.toolCallId);
       this.toolsByCallId.set(data.toolCallId, tool);
       this.items.push({
         id: `tool:${data.toolCallId}`,
@@ -2753,6 +2739,7 @@ export class AgyOmpApp {
     return new Promise((resolve) => {
       const perm: PendingPermission = {
         toolCallId: params.toolCall.toolCallId,
+        nodeId: toolNodeId(tool),
         hostKind,
         options: params.options,
         overlay,
@@ -2774,7 +2761,7 @@ export class AgyOmpApp {
       if (useInline) {
         queueMicrotask(() => {
           if (!this.disposed) {
-            this.tsp.reveal(`main.tool:${tool.toolCallId}`, "end");
+            this.tsp.reveal(perm.nodeId, "end");
           }
         });
       }
@@ -3509,6 +3496,7 @@ export class AgyOmpApp {
         this.todoEntries = [];
         this.todoOwnsPlan = false;
         this.toolsByCallId.clear();
+        this.todoUsage.clear();
         this.resetSessionWork();
         this.stopSubagents();
         this.pendingSteps.clear();
@@ -4108,6 +4096,7 @@ export class AgyOmpApp {
       this.activePlanItem = null;
       this.latestPlanEntries = [];
       this.toolsByCallId.clear();
+      this.todoUsage.clear();
       this.pendingSteps.clear();
       this.compactionSummaries.clear();
       this.usage = null;
@@ -4196,6 +4185,7 @@ export class AgyOmpApp {
     this.todoEntries = [];
     this.todoOwnsPlan = false;
     this.toolsByCallId.clear();
+    this.todoUsage.clear();
     this.resetSessionWork();
     this.stopSubagents();
     this.pendingSteps.clear();
@@ -4816,7 +4806,7 @@ export class AgyOmpApp {
   }
 
   private buildUsagePanelData(): UsagePanelData {
-    const session = sessionUsage(this.items, this.settings.showUsage);
+    const session = sessionUsage(this.items, this.settings.showUsage, this.todoUsage);
     return {
       snapshot: this.quota,
       loading: this.quotaLoading,
@@ -5194,7 +5184,7 @@ export class AgyOmpApp {
   }
 
   private openContextPanel(): void {
-    const session = sessionUsage(this.items, this.settings.showUsage);
+    const session = sessionUsage(this.items, this.settings.showUsage, this.todoUsage);
     const data: ContextPanelData = {
       session,
       sessionId: this.sessionId,
@@ -5209,7 +5199,7 @@ export class AgyOmpApp {
       usage: this.usage,
       turnCount: session.turnCount,
       skillCount: this.commands.getSkills().length,
-      toolCount: this.toolsByCallId.size,
+      toolCount: this.toolsByCallId.size + this.todoUsage.size,
       touchedFiles: this.collectTouchedFiles(),
       supportsRuleKind: this.tsp?.hasKind?.("rule") ?? false,
       supportsProgressKind: this.tsp?.hasKind?.("progress") ?? false,
@@ -5223,7 +5213,7 @@ export class AgyOmpApp {
   }
 
   private openSessionInfoPanel(): void {
-    const session = sessionUsage(this.items, this.settings.showUsage);
+    const session = sessionUsage(this.items, this.settings.showUsage, this.todoUsage);
     const data: SessionInfoData = {
       session,
       locale: this.getLocale(),
@@ -5242,7 +5232,7 @@ export class AgyOmpApp {
       promptCount: this.items.filter((it) => it.kind === "prompt").length,
       replyCount: this.items.filter((it) => it.kind === "reply").length,
       thoughtCount: this.items.filter((it) => it.kind === "thought").length,
-      toolCount: this.toolsByCallId.size,
+      toolCount: this.toolsByCallId.size + this.todoUsage.size,
       touchedFilesCount: this.collectTouchedFiles().length,
       skillCount: this.commands.getSkills().length,
       logCount: this.logger.getEntries().length,
@@ -8207,7 +8197,7 @@ export class AgyOmpApp {
     if (
       this.pendingPermission &&
       ev.ev === "action" &&
-      ev.id === `main.tool:${this.pendingPermission.toolCallId}`
+      ev.id === this.pendingPermission.nodeId
     ) {
       if (ev.act === "deny") {
         this.resolvePermission("deny");
@@ -8513,16 +8503,16 @@ export class AgyOmpApp {
       if (
         ev.act === "copy" &&
         typeof ev.id === "string" &&
-        ev.id.startsWith("main.tool:")
+        (ev.id.startsWith("main.tool:") || ev.id.startsWith("main.draft:"))
       ) {
-        const callId = ev.id.slice("main.tool:".length);
-        const tool = this.toolsByCallId.get(callId);
-        if (tool) {
+        for (const tool of this.toolsByCallId.values()) {
+          if (toolNodeId(tool) !== ev.id) continue;
           const copied = extractToolCopyText(tool, this.getLocale());
           if (copied) {
             this.tsp.copyToClipboard(copied);
             this.showToast("success", this.t("toast.copiedTool"));
           }
+          break;
         }
         return;
       }
@@ -9853,7 +9843,7 @@ export class AgyOmpApp {
             item.data.subagent?.state !== "running" &&
             item.data.subagent?.state !== "delegated"
           ) {
-            settleIds.add(`main.tool:${item.data.toolCallId}`);
+            settleIds.add(toolNodeId(item.data));
           }
           break;
         }

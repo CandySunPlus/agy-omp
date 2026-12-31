@@ -842,7 +842,7 @@ function buildDraftNode(
   return {
     id: base, k: "tool",
     p: {
-      key: `tool:${tool.toolCallId}`, name: kind, role: `omp.tool.${kind}`, frame: "card",
+      key: base, name: kind, role: `omp.tool.${kind}`, frame: "card",
       title: discarded ? `${title} · ${t(locale, "draft.discarded")}` :
         streaming ? `${title} · ${t(locale, "draft.streaming")}` : title,
       status, at: tool.startedAt,
@@ -858,9 +858,15 @@ function buildDraftNode(
   };
 }
 
+// A draft is mounted before ACP allocates a call ID. Keep its local identity
+// distinct from the call namespace and stable through approval and completion.
+export function toolNodeId(tool: ToolBlock): string {
+  return tool.draft ? `main.draft:${tool.id}` : `main.tool:${tool.toolCallId}`;
+}
+
 export function buildToolNode(tool: ToolBlock, ctx: TranscriptContext, index?: FleetIndex): TspNode {
   const locale = localeFromSettings(ctx.settings, ctx.locale);
-  const baseId = `main.tool:${tool.toolCallId}`;
+  const baseId = toolNodeId(tool);
   const draft = tool.draft?.kind ?? draftKind(tool.name);
   if (draft) return buildDraftNode(baseId, tool, draft, ctx, locale);
   if (tool.subagent) return buildTaskNode(baseId, tool, tool.subagent, ctx, locale, index ?? fleetIndex(ctx.subagents ?? [tool.subagent]));

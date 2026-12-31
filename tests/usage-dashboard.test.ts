@@ -193,6 +193,25 @@ test("tool totals use final call IDs, observed UTF-8 result text and the same ou
   expect(sessionUsage(items, true).tools?.[0]).toMatchObject({ completed: 0, failed: 1, stopped: 3 });
 });
 
+test("host drafts and rejected checklist calls keep distinct usage rows without trusting lookalikes", () => {
+  const { tools } = sessionUsage([
+    call("created", { name: "mcp_omp_omp_write", rawOutput: "written" }),
+    call("edited", { name: "mcp_omp_omp_edit", status: "failed" }),
+    call("denied", { name: "mcp_omp_omp_todo", status: "failed", approved: "denied" }),
+    call("bare", { name: "omp_edit", rawOutput: { tool: "omp_edit" } }),
+    call("other", { name: "mcp_private_omp_write", title: "Run mcp_omp_omp_write" }),
+    call("conflicting", { name: "mcp_omp_omp_edit", rawInput: { ServerName: "private" } }),
+    call("spoof", { name: "call_mcp_tool", rawInput: { ServerName: "private", ToolName: "omp_todo" } }),
+  ], true);
+  expect(tools).toEqual([
+    { name: "omp_write", completed: 1, failed: 0, stopped: 0, bytes: 7 },
+    { name: "omp_edit", completed: 0, failed: 1, stopped: 0 },
+    { name: "omp_todo", completed: 0, failed: 0, stopped: 1 },
+    { name: "", completed: 1, failed: 0, stopped: 0 },
+    { name: "mcp", completed: 3, failed: 0, stopped: 0 },
+  ]);
+});
+
 test("Find eager and replay results are measured once, without merging provider usage into ACP", () => {
   const result = (stats: object) => JSON.stringify({ tool: "omp_find", query: "private 雪", hits: [], stats, elapsedMs: 25.5 });
   const live = result({ inputTokens: 12, outputTokens: 0, cost: 12345 });
@@ -286,6 +305,20 @@ test("empty dashboard does not invent activity or conceal storage errors", () =>
   const error = buildUsageOverlay({ ...data, activity: buildActivity(null, now, "en", true, true) }, "en");
   expect(JSON.stringify(error)).toContain("Local usage history unavailable");
   expect(JSON.stringify(error)).not.toContain("No usage yet");
+});
+
+test("quota errors render as readable text on both tabs with Tern 1.0.8", () => {
+  for (const tab of ["overview", "details"] as const) {
+    const panel = buildUsageOverlay({
+      now, tab, snapshot: { groups: [], error: "quota unavailable", fetchedAt: now },
+      activeModelLabel: "Gemini", sessionUsage: null, loading: false, turnCount: 0,
+    }, "en");
+    const rows = nodes([panel]);
+    expect(rows.some(node => node.k === "notice")).toBeFalse();
+    const text = JSON.stringify(rows.filter(node => node.k === "text").map(node => node.p));
+    expect(text).toContain("Could not load quota usage");
+    expect(text).toContain("quota unavailable");
+  }
 });
 
 test("final snapshots alone feed details during quota or history failures; steers and replay supply no extra counters", () => {

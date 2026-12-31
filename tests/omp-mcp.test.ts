@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { diffChildren } from "../src/tsp/differ.ts";
 import { AgyOmpApp } from "../src/app.ts";
 import { loadMcpInventory } from "../src/acp/project-mcp.ts";
 import type { AcpMcpServer, AcpToolCallData } from "../src/acp/types.ts";
@@ -111,7 +112,10 @@ test("Todo alone is eager, renders live phases, and resumes from the last acknow
     ];
     expect(cards?.[0]?.c?.[0]?.p?.phases).toMatchObject(phases);
     expect(dock.c?.find(n => n.id === "dock.activity")?.c?.find(n => n.k === "checklist")?.p?.phases).toMatchObject(phases);
+    const usage = () => app["buildUsagePanelData"]().session?.tools;
+    expect(usage()).toMatchObject([{ name: "omp_todo", completed: 2 }]);
     await app["startNewSession"]();
+    expect(usage()).toBeUndefined();
     const fresh = app["ompServer"]!;
     fresh.beginTurn(app["todoEntries"]);
     expect(page(await call(fresh.start().url, 4, "omp_todo", { op: "view" })).entries).toEqual([]);
@@ -119,6 +123,11 @@ test("Todo alone is eager, renders live phases, and resumes from the last acknow
       sessionUpdate: "tool_call", toolCallId: "replay", title: "MCP Tool omp_todo", status: "completed",
       content: [{ type: "content", content: done.content[0] }],
     });
+    expect(usage()).toEqual([{
+      name: "omp_todo", completed: 1, failed: 0, stopped: 0, bytes: Buffer.byteLength(done.content[0].text),
+    }]);
+    send("replay", done);
+    expect(usage()).toMatchObject([{ name: "omp_todo", completed: 1 }]);
     app["finishPlan"]();
     fresh.beginTurn(app["todoEntries"]);
     const continued = await call(fresh.start().url, 5, "omp_todo", { op: "done", task: "Verify" });
@@ -193,6 +202,12 @@ test("successful Todo approvals become one live checklist; a denied call cannot 
       expect(cards()?.at(-1)?.p).toMatchObject({ status: "done", target: "2/2" });
       expect(app["pendingPermission"]).toBeNull();
     });
+    const usage = app["buildUsagePanelData"]().session?.tools;
+    expect(usage).toMatchObject([{ name: "omp_todo", completed: 3, failed: 0, stopped: 1 }]);
+    expect(usage?.[0]?.bytes).toBeGreaterThan(0);
+    expect(usage?.[0]?.elapsedMs).toBeGreaterThanOrEqual(0);
+    app["openContextPanel"]();
+    expect(app["overlay"]).toMatchObject({ type: "context", data: { toolCount: 4 } });
   });
 });
 
@@ -222,6 +237,40 @@ async function draftWorkspace(app: AgyOmpApp) {
   };
   return { server, url, emit, message };
 }
+
+test("inline approval updates the mounted edit preview and routes decisions to the bound call", async () => {
+  await withWorkspace(async (app, cwd) => {
+    const { server, message, emit, url } = await draftWorkspace(app);
+    app["inFlightPrompts"].add(1);
+    server.beginTurn();
+    const args = { ticket: server.beginDraft()!, paths: ["sample.ts"] };
+    const { ticket } = args;
+    message(`<<<EDIT ${ticket} sample.ts>>>\nconst price = 321;\n<<<WITH ${ticket}>>>\nconst price = 42;\n<<<END ${ticket}>>>`);
+    const card = () => app["buildRegions"]().main.c!.find(n => n.p?.role === "omp.tool.edit")!;
+    const preview = card();
+    expect(preview.p?.status).toBe("running");
+    const ask = emit("submit", "edit", args);
+    const bound = card();
+    let revealed = "";
+    app["tsp"].reveal = id => { revealed = id; };
+    const decision = ask();
+    await Promise.resolve();
+    const review = card();
+    expect(revealed).toBe(preview.id);
+    expect(review.p).toMatchObject({ status: "ask", key: preview.p?.key, collapsed: false });
+    expect(review.c![1]?.p?.hunks).toMatchObject([{ lines: ["-const price = 321;", "+const price = 42;"] }]);
+    const ops = [...diffChildren("main", [preview], [bound]), ...diffChildren("main", [bound], [review])];
+    expect(ops.some(([op]) => op === "add" || op === "del")).toBeFalse();
+
+    app["handleTspEvent"]({ ev: "action", act: "deny", id: "main.tool:unrelated" });
+    expect(app["pendingPermission"]?.toolCallId).toBe("submit");
+    app["handleTspEvent"]({ ev: "action", act: "deny", id: preview.id });
+    expect(app["pendingPermission"]).toBeNull();
+    expect(await decision).toEqual({ outcome: "selected", optionId: "deny" });
+    expect((await call(url, 1, "omp_edit", args)).isError).toBeTrue();
+    expect(await readFile(join(cwd, "sample.ts"), "utf8")).toBe("// local\nconst price = 321;\n");
+  });
+});
 
 test("a streamed edit survives local Todo done/start, still requires approval, and replays without raw frames", async () => {
   await withWorkspace(async (app, cwd) => {
@@ -375,6 +424,11 @@ test("the streamed batch, review and committed bytes agree, and the next ticket 
     expect(await readFile(join(cwd, paths[1]!), "utf8")).toBe("one\r\ntwo");
     expect(await Bun.file(join(cwd, "extra.md")).exists()).toBeFalse();
     app["handleSessionUpdate"]("original", { sessionUpdate: "tool_call_update", toolCallId: "write", status: "completed" });
+    let copied = "";
+    app["tsp"].copyToClipboard = text => { copied = text; };
+    const saved = app["buildRegions"]().main.c!.find(n => n.p?.role === "omp.tool.write")!;
+    app["handleTspEvent"]({ ev: "action", act: "copy", id: saved.id });
+    expect(copied).toBe(review!);
     const next = result.nextTicket;
     const edit = { ticket: next, paths: ["numbers.txt"] };
     message(`<<<EDIT ${next} numbers.txt>>>\ntwo\n<<<WITH ${next}>>>\nsecond\n<<<END ${next}>>>`);

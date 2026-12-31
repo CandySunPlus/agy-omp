@@ -118,3 +118,20 @@ test("discarded drafts cannot present stale approval or success, even without an
   expect(cancelled.p?.status).toBe("cancelled");
   expect(JSON.stringify(buildToolNode(call(undefined, { status: "completed" }), ctx))).not.toContain("raw-ticket");
 });
+
+test("growing one line through the draft budget never shrinks the visible edit", () => {
+  const context = { ...ctx, settings: { ...ctx.settings, toolPreviewLines: 10 } };
+  const last = (length: number) => {
+    const draft: DraftView = { kind: "edit", live: true, files: [
+      { path: "long.txt", before: "old", after: "one\n\ntwo\n" + "x".repeat(length) + "!" },
+    ] };
+    const diff = buildToolNode(call(draft), context).c![1]!;
+    const lines = (diff.p?.hunks as { lines: string[] }[])[0]!.lines;
+    expect(lines.slice(0, -1)).toEqual(["-old", "+one", "+", "+two"]);
+    return lines.at(-1)!;
+  };
+  const before = last(7680);
+  const after = last(8640);
+  expect(after.length).toBeGreaterThanOrEqual(before.length);
+  expect(after).toEndWith("!");
+});

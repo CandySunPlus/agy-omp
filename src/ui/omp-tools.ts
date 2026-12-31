@@ -73,7 +73,7 @@ function mcpPayload(tool: Pick<AcpToolCallData, "rawOutput" | "content">, method
   }
 }
 
-export function isTodoCall(call: AcpToolCallData): boolean {
+export function isTodoCall(call: Pick<AcpToolCallData, "name" | "title" | "kind" | "rawInput">): boolean {
   const input = record(call.rawInput);
   const server = input?.ServerName ?? input?.serverName ?? input?.server;
   const method = input?.ToolName ?? input?.toolName;

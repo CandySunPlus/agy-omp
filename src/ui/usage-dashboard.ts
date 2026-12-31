@@ -1,15 +1,15 @@
 import { type AgyQuotaBucket, type AgyQuotaGroup, formatResetCountdown, selectActiveQuotaGroup } from "../acp/agy-usage.ts";
-import type { AcpTurnUsage, AcpUsageUpdate } from "../acp/types.ts";
+import { draftKind } from "../acp/drafts.ts";
+import type { AcpToolCallData, AcpTurnUsage, AcpUsageUpdate } from "../acp/types.ts";
 import { type Locale, type MessageKey, t } from "../i18n/index.ts";
-import { isToolName } from "../tools/results.ts";
 import type { TspNode, TspScrollBy } from "../tsp/types.ts";
 import { calendarStart, counters, type DailyUsage, daysAgo, localDay, modelName, reported } from "../usage-history.ts";
 import { type ToolOutcome, toolOutcome } from "./activity.ts";
 import { buildActionButton, formatCompact, formatDuration, wrapButtonsGroup } from "./composer.ts";
-import { ompToolUsage } from "./omp-tools.ts";
+import { isTodoCall, ompToolUsage } from "./omp-tools.ts";
 import { isOmpBash } from "./shell.ts";
 import type { ContextPanelData, FileTreeNode, UsagePanelData } from "./overlays.ts";
-import { record } from "./tool-input.ts";
+import { mcpCall, record } from "./tool-input.ts";
 import { outputValue } from "./tool-results.ts";
 import type { ToolBlock, TranscriptItem } from "./transcript.ts";
 
@@ -53,16 +53,24 @@ interface ToolUsage {
   outputTokens?: number;
 }
 
-// Only the ACP identifier is a native name. Titles, arguments and MCP server
-// names may contain private text; only the OMP presenter can identify OMP.
-function nativeName(name: string) {
+// Keep OMP labels reserved for recognized calls. Never display arbitrary
+// titles, arguments or MCP server names as native tools.
+function toolName(tool: ToolBlock) {
+  if (isOmpBash(tool)) return "omp_bash";
+  if (isTodoCall(tool)) return "omp_todo";
+  const { name } = tool;
+  const draft = draftKind(name);
+  if (draft) {
+    const call = mcpCall(tool);
+    if (call?.server === "omp" && call.method === `omp_${draft}`) return call.method;
+  }
   if (/^(?:mcp(?:$|[._:/-])|(?:call_|execute_)mcp_tool$)/i.test(name)) return "mcp";
-  return /^[a-zA-Z][\w.-]{0,63}$/.test(name) && !isToolName(name) ? modelName(name) : "";
+  return /^[a-zA-Z][\w.-]{0,63}$/.test(name) && !name.startsWith("omp_") ? modelName(name) : "";
 }
 
-function resultBytes(tool: ToolBlock) {
+function resultBytes(tool: Pick<AcpToolCallData, "content" | "rawOutput">) {
   let bytes: number | undefined;
-  for (const part of tool.content) {
+  for (const part of tool.content ?? []) {
     if (part.type === "content" && part.content.type === "text" && typeof part.content.text === "string") {
       bytes = (bytes ?? 0) + Buffer.byteLength(part.content.text);
     }
@@ -84,19 +92,26 @@ const measurementFields: readonly (keyof ToolBlock)[] = [
   "content", "rawOutput", "rawInput", "status", "approved", "exitCode", "name", "title", "kind", "media",
 ];
 type ToolMeasurement = Pick<ToolUsage, "bytes" | "elapsedMs" | "inputTokens" | "outputTokens"> & {
-  snapshot: readonly unknown[];
   label: string;
   outcome: ToolOutcome;
 };
-const measurements = new WeakMap<ToolBlock, ToolMeasurement>();
+const measurements = new WeakMap<ToolBlock, ToolMeasurement & { snapshot: readonly unknown[] }>();
+
+// A checklist replaces its tool cards. Retain measurements, never the previous plans.
+export function completedTodo(call: AcpToolCallData, tool?: ToolBlock): ToolMeasurement {
+  return {
+    label: "omp_todo", outcome: "completed", bytes: resultBytes(tool ?? call),
+    elapsedMs: tool?.endedAt == null ? undefined : tool.endedAt - tool.startedAt,
+  };
+}
 
 function measureTool(tool: ToolBlock): ToolMeasurement {
   const m = measurements.get(tool);
   if (m && measurementFields.every((field, i) => m.snapshot[i] === tool[field])) return m;
   const omp = ompToolUsage(tool);
-  const result: ToolMeasurement = {
+  const result = {
     snapshot: measurementFields.map(field => tool[field]),
-    label: omp?.method ?? (isOmpBash(tool) ? "omp_bash" : nativeName(tool.name)),
+    label: omp?.method ?? toolName(tool),
     outcome: toolOutcome(tool),
     bytes: omp?.bytes ?? resultBytes(tool), elapsedMs: omp?.elapsedMs,
     inputTokens: omp?.inputTokens, outputTokens: omp?.outputTokens,
@@ -105,23 +120,25 @@ function measureTool(tool: ToolBlock): ToolMeasurement {
   return result;
 }
 
-function toolUsage(calls: Map<string, ToolBlock>) {
+function toolUsage(calls: Map<string, ToolBlock>, todos?: ReadonlyMap<string, ToolMeasurement>) {
   const tools = new Map<string, ToolUsage>();
-  for (const tool of calls.values()) {
-    if (tool.status === "pending" || tool.status === "in_progress" || tool.pendingApproval) continue;
-    const m = measureTool(tool);
+  function count(m: ToolMeasurement, elapsed = m.elapsedMs) {
     let row = tools.get(m.label);
     if (!row) {
       row = { name: m.label, completed: 0, failed: 0, stopped: 0 };
       tools.set(m.label, row);
     }
     row[m.outcome]++;
-    const elapsed = tool.endedAt == null ? m.elapsedMs : tool.endedAt - tool.startedAt;
     if (elapsed != null && Number.isFinite(elapsed) && elapsed >= 0) row.elapsedMs = (row.elapsedMs ?? 0) + elapsed;
     if (reported(m.bytes)) row.bytes = (row.bytes ?? 0) + m.bytes;
     if (reported(m.inputTokens)) row.inputTokens = (row.inputTokens ?? 0) + m.inputTokens;
     if (reported(m.outputTokens)) row.outputTokens = (row.outputTokens ?? 0) + m.outputTokens;
   }
+  for (const tool of calls.values()) {
+    if (tool.status === "pending" || tool.status === "in_progress" || tool.pendingApproval) continue;
+    count(measureTool(tool), tool.endedAt == null ? undefined : tool.endedAt - tool.startedAt);
+  }
+  for (const [id, todo] of todos ?? []) if (!calls.has(id)) count(todo);
   return [...tools.values()];
 }
 
@@ -142,7 +159,9 @@ export interface SessionUsage {
 
 // Only finalized local turns supply ACP counters. Replayed tool results can
 // still supply their own measurements, independent of the turn summary.
-export function sessionUsage(items: readonly TranscriptItem[], enabled: boolean): SessionUsage {
+export function sessionUsage(
+  items: readonly TranscriptItem[], enabled: boolean, todos?: ReadonlyMap<string, ToolMeasurement>,
+): SessionUsage {
   let calls: Map<string, ToolBlock> | undefined;
   const session: SessionUsage = { turnCount: 0, totals: { turns: 0 }, turns: [] };
   for (const item of items) {
@@ -156,7 +175,7 @@ export function sessionUsage(items: readonly TranscriptItem[], enabled: boolean)
       usage, tools: done + failed + stopped, contextPct,
     });
   }
-  if (calls) session.tools = toolUsage(calls);
+  if (calls || (enabled && todos?.size)) session.tools = toolUsage(calls ?? new Map(), todos);
   return session;
 }
 
@@ -570,9 +589,9 @@ function usageBody(data: UsagePanelData, locale: Locale): TspNode[] {
   const groups = snapshot?.groups ?? [];
   const active = snapshot && selectActiveQuotaGroup(snapshot, data.activeModelLabel);
   const reports = groups.map((group, i) => quotaGroup(group, i, group === active, data, locale));
-  if (snapshot?.error) reports.unshift({
-    id: `${base}.error`, k: "notice", p: { key: "error", tone: "error", title: t(locale, "usage.errorTitle"), body: snapshot.error },
-  });
+  if (snapshot?.error) reports.unshift(
+    text(`${base}.error`, `${t(locale, "usage.errorTitle")}\n${snapshot.error}`, "omp.usage.none", "error"),
+  );
   if (!reports.length && !data.loading) reports.push(text(`${base}.none`, t(locale, "usage.noQuotas"), "omp.usage.none"));
   const session = sessionNodes(data, locale);
   if (data.tab === "details") return [...reports, ...(activity?.details ?? []), ...session];
