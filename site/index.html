@@ -2,116 +2,193 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>agy-omp — Antigravity inside Tern</title>
-  <meta name="description" content="Launch Google Antigravity in a standalone Tern surface with optional local OMP tools, track 5h/7d quota in Tern, or connect to built-in ACP chat via agy-acp-omp.">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>agy-omp — Antigravity in Tern</title>
+  <meta name="description" content="Run Google Antigravity in Tern. Review changes, resume sessions, or connect to built-in ACP chat.">
   <link rel="icon" href="mark.svg">
+  <link rel="preload" href="fonts/newsreader-latin-standard-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/instrument-sans-latin-standard-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
   <script defer src="site.js"></script>
+  <script type="module" src="knot.js"></script>
 </head>
-<body>
+<body id="top">
+<a class="skip" href="#modes" data-zh="跳到使用指南">Skip to guide</a>
 <header>
-  <a class="brand" href="./"><img src="mark.svg" width="32" height="32" alt="">agy-omp</a>
-  <nav><a href="#modes">Modes</a><a href="#capabilities">Capabilities</a><a href="#install">Install</a><a href="#cli">CLI</a><a href="https://github.com/CandySunPlus/agy-omp/blob/main/README.zh-CN.md">中文</a></nav>
-  <a class="repo" href="https://github.com/CandySunPlus/agy-omp">GitHub ↗</a>
+  <a class="brand" href="#top"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="4" aria-hidden="true"><path d="M3 25 15 5q1-2 2 0l12 20M11 26l5-9 5 9"/></svg>agy-omp</a>
+  <nav>
+    <a href="#modes" data-zh="使用指南">Guide</a>
+    <a href="#cli" data-zh="命令">Commands</a>
+    <a href="#changelog" data-zh="更新日志">Changelog</a>
+    <a class="repo" href="https://github.com/CandySunPlus/agy-omp">GitHub</a>
+  </nav>
+  <button id="language" data-zh="EN">中文</button>
 </header>
 <main>
-  <section class="hero">
-    <div>
-      <small><i></i> AGY-OMP / TERMINAL UI + ACP PROXY</small>
-      <h1>Antigravity<br>inside <em>Tern.</em></h1>
-      <p>Run Google Antigravity in a dedicated Tern surface or bring it into built-in ACP chat — with live quota rings, diff review and optional local OMP tools.</p>
-      <div class="actions"><a class="primary" href="#install">Get started ↓</a><a href="https://github.com/CandySunPlus/agy-omp#readme">Read docs ↗</a></div>
-    </div>
-    <div class="art" aria-hidden="true">
-      <svg viewBox="-300 -250 600 500" fill="none">
-        <defs><linearGradient id="ink" x2="1" y2=".45"><stop stop-color="#cbafff"/><stop offset=".48" stop-color="#79bdff"/><stop offset="1" stop-color="#66ffd0"/></linearGradient></defs>
-        <circle r="223" stroke="#324244" stroke-dasharray="2 7"/>
-        <g id="coil" stroke="url(#ink)" stroke-width="1.15"></g>
-        <path d="M-271 -182h16m-8 -8v16M250 182h16m-8 -8v16M230 -169h10m-5 -5v10M-220 184h10m-5 -5v10" stroke="#96c8bd"/>
-      </svg>
-    </div>
-  </section>
-  <section id="modes">
-    <small>01 / WORKFLOWS</small>
-    <h2>Choose your interface.</h2>
-    <div class="pair">
-      <article>
-        <code>❯ agy-omp</code>
-        <h3>Standalone surface</h3>
-        <p>Start in a Tern pane with native session recovery. Fold tool runs, inspect changes line by line, follow child agents and open a side thread with <b>/btw</b> while work continues.</p>
-        <a href="https://github.com/CandySunPlus/agy-omp#conversation-display">Explore the UI ↗</a>
-      </article>
-      <article>
-        <code>⇄ agy-acp-omp</code>
-        <h3>Built-in ACP chat</h3>
-        <p>Add the proxy as a custom agent. Pick a planner, worker and <b>YOLO</b> mode in Tern, inject project MCP configs and run zero-token <b>/usage</b> or <b>/mcp</b> commands.</p>
-        <a href="https://github.com/CandySunPlus/agy-omp#two-ways-to-use">Configure the proxy ↗</a>
-      </article>
-    </div>
-    <figure id="preview">
-      <div class="bar">
-        <button aria-pressed="true" data-view="welcome">Welcome</button>
-        <button aria-pressed="false" data-view="startup">Startup</button>
-        <button aria-pressed="false" data-view="commands">Slash commands</button>
+  <div class="hero">
+    <div class="intro">
+      <div class="copy">
+        <h1 lang="en">Antigravity <em>in Tern.</em></h1>
+        <h1 lang="zh-CN" hidden>在 Tern 里使用<br>Antigravity</h1>
+        <p data-zh="逐行审阅改动，继续上次会话。可选独立终端面板或 Tern 内置的 ACP 聊天。">Review changes and resume sessions in a dedicated pane or in Tern’s built-in ACP chat.</p>
+        <div class="actions">
+          <a class="install" href="#install"><span data-zh="安装 agy-omp">Install agy-omp</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1v13m-6-6 6 6 6-6"/></svg></a>
+          <a href="https://github.com/CandySunPlus/agy-omp#readme" data-doc="main/README.zh-CN.md" data-zh="阅读文档">Read docs</a>
+        </div>
       </div>
-      <a id="startup" hidden href="startup.png"><img src="startup.png" alt="Starting Antigravity splash screen in Tern" width="1152" height="720"></a>
-      <a id="commands" hidden href="commands.png"><img src="commands.png" alt="Native agy-omp command suggestions after typing a slash" width="1152" height="720"></a>
-      <a id="welcome" href="welcome.png"><img src="welcome.png" alt="The native agy-omp welcome screen with a blank composer in Tern" width="1080" height="640"></a>
-      <figcaption>Captured in Tern 1.0.2 (agy-omp 1.3.1) · A local ACP fixture supplies the empty session and model label. No live model is connected.</figcaption>
-    </figure>
-  </section>
-  <section id="capabilities">
-    <small>02 / BUILT FOR TERN</small>
-    <h2>Quota visibility and local OMP tools.</h2>
-    <p>The bundled Tern plugin tracks account quota in the window chrome. In standalone mode, open <b>/settings omp</b> to opt in to local workspace tools and streamed approvals — all off by default.</p>
-    <div class="cards">
-      <article>
-        <code>◎ plugin · agy-omp usage</code>
-        <h3>Live quota rings</h3>
-        <p>Show 5-hour and 7-day Antigravity quota in Tern’s widget bar with concentric <b>ring</b>, <b>bar</b> or <b>text</b> styles, inspect rolling activity in <b>/usage</b>, or script <b>agy-omp usage --json</b>.</p>
-      </article>
-      <article>
-        <code>✎ omp_write · omp_edit</code>
-        <h3>Streamed draft review</h3>
-        <p>Watch new UTF-8 files and line edits stream live before touching disk. Review up to 16 files per batch under one-shot approval — or auto-save in <b>YOLO</b> — with conflict checks and atomic rollback.</p>
-      </article>
-      <article>
-        <code>⌕ omp_find · omp_read · omp_lsp</code>
-        <h3>Local lookup &amp; next prompt</h3>
-        <p>Enable paginated read-only cards powered by <b>omp</b>, <b>rg</b>, <b>ast-grep</b> and <b>tsserver</b>, plus optional next-prompt suggestions (<b>Tab</b> to fill, <b>Alt+↑/↓</b> to cycle) from any OMP model.</p>
-      </article>
-      <article>
-        <code>⌘ omp_todo · omp_bash · /jobs</code>
-        <h3>Phased tasks &amp; host Bash</h3>
-        <p>Track phased checklists above the composer (<b>Ctrl+T</b>) and stream host Bash commands in trusted workspaces with per-command approval and background job control in <b>/jobs</b>.</p>
-      </article>
+      <div class="stage" aria-hidden="true">
+        <div class="shadow"></div>
+        <div id="model"><img src="knot.webp" alt="" width="907" height="721" fetchpriority="high"></div>
+      </div>
     </div>
-    <p class="note">Optional OMP tools run locally outside <b>agy</b>’s terminal sandbox and stay off until enabled in <b>/settings omp</b>. <a href="https://github.com/CandySunPlus/agy-omp#optional-omp-enhancements-standalone-only">Read the OMP guide ↗</a> · <a href="https://github.com/CandySunPlus/agy-omp/tree/main/docs/diagrams">Architecture diagrams ↗</a></p>
+    <div class="caption">
+      <div class="jump">
+        <button id="gallery" aria-haspopup="dialog" data-zh="查看完整截图">View screenshots</button>
+        <a href="#demos" data-zh="观看工具演示 ↓">Watch demos ↓</a>
+      </div>
+      <button id="toggle" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2h2v12H4zM10 2h2v12h-2z"/></svg><span>Pause</span></button>
+    </div>
+  </div>
+  <section class="product" id="preview">
+    <div>
+      <h2 data-zh="从一个斜杠开始">Start with a slash.</h2>
+      <p data-zh="用 /btw 另开话题，或通过 /fork 创建会话分支。">Ask a side question with /btw or branch a conversation with /fork.</p>
+      <small data-zh="Tern 1.0.2 · agy-omp 1.3.1 · 本地 ACP 模拟会话">Tern 1.0.2 · agy-omp 1.3.1 · Local ACP fixture</small>
+    </div>
+    <a class="screen" href="commands.png"><img src="commands.png" alt="Tern slash commands" data-alt="Tern 斜杠命令菜单" width="1152" height="720"></a>
+  </section>
+  <dialog aria-labelledby="gallery-title">
+    <div class="bar">
+      <strong id="gallery-title" data-zh="界面截图">Screenshots</strong>
+      <form method="dialog"><button data-zh="关闭 ×">Close ×</button></form>
+    </div>
+    <div class="bar">
+      <button aria-pressed="true" data-view="commands" data-zh="斜杠命令">Slash commands</button>
+      <button aria-pressed="false" data-view="startup" data-zh="启动">Startup</button>
+      <button aria-pressed="false" data-view="welcome" data-zh="欢迎页">Welcome</button>
+    </div>
+    <a id="commands" href="commands.png"><img src="commands.png" alt="Slash command suggestions" data-alt="斜杠命令菜单" width="1152" height="720"></a>
+    <a id="startup" hidden href="startup.png"><img loading="lazy" src="startup.png" alt="Starting Antigravity" data-alt="启动 Antigravity" width="1152" height="720"></a>
+    <a id="welcome" hidden href="welcome.png"><img loading="lazy" src="welcome.png" alt="Welcome screen" data-alt="欢迎页" width="1080" height="640"></a>
+    <p data-zh="Tern 1.0.2 · agy-omp 1.3.1 · 本地 ACP 模拟会话，未连接在线模型。点按图片查看原图。">Tern 1.0.2 · agy-omp 1.3.1 · Local ACP fixture, no live model. Select an image to view it at full size.</p>
+  </dialog>
+  <section id="modes">
+    <h2 data-zh="选择工作方式">Choose your workspace.</h2>
+    <div class="mode">
+      <h3 data-zh="独立终端面板">Dedicated pane</h3>
+      <code>agy-omp</code>
+      <p data-zh="折叠工具输出，用 /review 逐行审阅改动，随时继续上次会话。">Fold tool output, inspect edits with /review and resume sessions.</p>
+      <a href="https://github.com/CandySunPlus/agy-omp#conversation-display" data-doc="main/README.zh-CN.md#会话展示" data-zh="界面指南 ↗">Interface guide ↗</a>
+    </div>
+    <div class="mode">
+      <h3 data-zh="内置聊天">Built-in chat</h3>
+      <code>agy-acp-omp</code>
+      <p data-zh="通过 ACP 接入 Antigravity，分别选择规划和执行模型。用 /mcp 检查项目服务。">Connect via ACP, choose planner and worker models and inspect project servers with /mcp.</p>
+      <a href="https://github.com/CandySunPlus/agy-omp#two-ways-to-use" data-doc="main/README.zh-CN.md#两种使用方式" data-zh="配置代理 ↗">Set up ACP ↗</a>
+    </div>
+    <p class="mode-note" data-zh="代理可加载受信任的项目 MCP 配置，并在本地执行 /usage 和 /mcp，不消耗模型令牌。选择 YOLO 时，代理会自动批准权限请求。">The proxy loads trusted project MCP settings and runs /usage and /mcp locally without spending model tokens. In YOLO mode the proxy approves permission requests automatically.</p>
+    <div class="links">
+      <a href="#demos" data-zh="工具演示 ↓">Watch demos ↓</a>
+      <a href="#capabilities" data-zh="开发版指南 ↓">Dev guide ↓</a>
+      <a href="#install" data-zh="安装稳定版 ↓">Install stable ↓</a>
+    </div>
+  </section>
+  <section id="demos">
+    <div class="section-title">
+      <h2 data-zh="工具演示">Tools in action.</h2>
+      <a href="#unreleased" data-zh="开发版预览 · 未发布">Dev preview · Unreleased</a>
+    </div>
+    <div class="bar">
+      <button aria-pressed="true" data-demo="edit" data-zh="编辑">Edit</button>
+      <button aria-pressed="false" data-demo="write" data-zh="写入">Write</button>
+      <button aria-pressed="false" data-demo="bash">Bash</button>
+      <button aria-pressed="false" data-demo="tasks" data-zh="搜索与任务">Search &amp; Todo</button>
+      <button aria-pressed="false" data-demo="usage" data-zh="统计">Usage</button>
+    </div>
+    <figure id="edit">
+      <figcaption>
+        <h3 data-zh="一起审阅多份改动">Review a batch of edits.</h3>
+        <p data-zh="两份文件的差异逐行展开。草稿完成后，在同一张卡片中确认并保存整批改动。">Follow the diff across two files. When the draft is ready, approve and save both changes in the same card.</p>
+        <a href="media/streaming-edit.mp4" data-zh="打开视频 ↗">Open video ↗</a>
+      </figcaption>
+      <video muted playsinline loop controls preload="none" aria-label="Edit" poster="media/streaming-edit.webp" src="media/streaming-edit.mp4" width="1000" height="510"></video>
+    </figure>
+    <figure id="write" hidden>
+      <figcaption>
+        <h3 data-zh="预览新文件">Preview a new file.</h3>
+        <p data-zh="跟随流式草稿查看新增的每一行。确认前可以检查全文，完成后工具卡片会收起。">Watch the file grow line by line. Inspect the full draft before approving it, then see the tool card collapse.</p>
+        <a href="media/streaming-write.mp4" data-zh="打开视频 ↗">Open video ↗</a>
+      </figcaption>
+      <video muted playsinline loop controls preload="none" aria-label="Write" poster="media/streaming-write.webp" src="media/streaming-write.mp4" width="1000" height="510"></video>
+    </figure>
+    <figure id="bash" hidden>
+      <figcaption>
+        <h3 data-zh="批准本机命令">Approve a shell command.</h3>
+        <p data-zh="确认运行命令，查看输出和状态。本例故意以退出码 7 结束，用于测试失败处理。">Approve the command and follow its output and status. This test deliberately exits with code 7 to exercise failure handling.</p>
+        <a href="media/bash-approval.mp4" data-zh="打开视频 ↗">Open video ↗</a>
+      </figcaption>
+      <video muted playsinline loop controls preload="none" aria-label="Bash" poster="media/bash-approval.webp" src="media/bash-approval.mp4" width="1000" height="410"></video>
+    </figure>
+    <figure id="tasks" hidden>
+      <figcaption>
+        <h3 data-zh="从搜索到验证">Trace a definition.</h3>
+        <p data-zh="在两份 TypeScript 文件中搜索、读取并定位定义。工具列表和任务清单显示两个阶段均已完成。">Follow search, read and definition lookups across two TypeScript files. The checklist shows both phases complete.</p>
+        <a href="media/mcp-tools.webp" data-zh="查看原图 ↗">Full image ↗</a>
+      </figcaption>
+      <img loading="lazy" src="media/mcp-tools.webp" alt="MCP tool calls and completed Todo list" data-alt="MCP 工具调用列表与已完成的任务清单" width="1200" height="431">
+    </figure>
+    <figure id="usage" hidden>
+      <figcaption>
+        <h3 data-zh="按工具查看用量">Compare tool activity.</h3>
+        <p data-zh="按工具查看完成、失败和中止次数，以及结果字节数和耗时。此处为测试数据，不代表账户配额。">Compare completions, failures, stops, result sizes and durations. These are test values. They do not represent account quota.</p>
+        <a href="media/tool-usage.webp" data-zh="查看原图 ↗">Full image ↗</a>
+      </figcaption>
+      <img loading="lazy" src="media/tool-usage.webp" alt="Edit, Write and Todo statistics from a test session" data-alt="测试会话中的编辑、写入与任务统计" width="1200" height="206">
+    </figure>
+    <p class="source" data-zh="Tern 1.0.8 · agy-omp 开发版 988cac7 · 中文测试会话的实际界面，画面经过裁切。">Tern 1.0.8 · agy-omp dev 988cac7 · Cropped captures from Chinese-language test sessions.</p>
   </section>
   <section id="install">
-    <small>03 / QUICK START</small>
-    <h2>Start in your shell.</h2>
-    <p>Install <a href="https://bun.sh/">Bun</a> and Google Antigravity CLI (<b>agy</b>) on your PATH. Open Tern with Native Program Surfaces enabled.</p>
+    <h2 data-zh="安装稳定版">Install the stable release.</h2>
+    <p><a href="https://bun.sh/">Bun</a> <span data-zh="和 Google Antigravity CLI（agy）需加入 PATH。请在">and Google Antigravity CLI (agy) must be on your PATH. In</span> <a href="https://stencil.so/tern">Tern</a><span data-zh=" 中启用 Native Program Surfaces。">, enable Native Program Surfaces.</span></p>
     <div class="bar">
       <button aria-pressed="true" data-platform="sh">Linux / macOS</button>
       <button aria-pressed="false" data-platform="ps">PowerShell</button>
-      <button id="copy" aria-live="polite">Copy</button>
+      <button id="copy" aria-live="polite" data-zh="复制">Copy</button>
     </div>
     <pre id="sh">curl -fsSL https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.sh | bash</pre>
     <pre id="ps" hidden>irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1 | iex</pre>
-    <p>Both installers set up <b>agy-omp</b>, <b>agy-acp-omp</b> and the Tern plugin. Run <b>agy-omp</b> in your project, return with <b>agy-omp --continue</b> or <b>agy-omp --resume &lt;id&gt;</b>, and stay current with <b>agy-omp update</b>.</p>
+    <p data-zh="安装脚本会配置两条启动命令和 Tern 插件。在项目目录运行 agy-omp，使用 agy-omp --continue 继续上次会话，或用 agy-omp --resume &lt;id&gt; 打开指定会话。运行 agy-omp update 更新。">Both installers set up the two launchers and the Tern plugin. Run agy-omp in your project. Continue with agy-omp --continue or reopen a session with agy-omp --resume &lt;id&gt;. Run agy-omp update to upgrade.</p>
+    <p data-zh="在 Tern 小组件栏中，以圆环、条形或文字跟踪 5 小时和每周配额。运行 agy-omp usage --json 可导出配额与本地用量摘要。">Track 5-hour and weekly quotas as rings, a bar or text in Tern’s widget bar. Export a quota and local usage summary with agy-omp usage --json.</p>
+    <a href="https://github.com/CandySunPlus/agy-omp/releases/latest" data-zh="下载最新稳定版 ↗">Download latest release ↗</a>
+  </section>
+  <section id="capabilities">
+    <h2 data-zh="开发版工具预览">Tools in development.</h2>
+    <p data-zh="以下为尚未发布的功能。独立面板的 OMP 工具默认关闭，在 agy 终端沙箱外运行。请仅在可信项目中通过 /settings omp 启用，再新建会话。">These features are unreleased. Optional OMP tools in the dedicated pane run outside the agy terminal sandbox and are off by default. Enable them with /settings omp only in trusted projects, then start a new session.</p>
+    <dl>
+      <dt>omp_edit · omp_write</dt>
+      <dd data-zh="边生成边查看文件草稿。一次最多审阅 16 个文件，确认后保存。YOLO 模式会自动保存。">Watch drafts stream in. Approve up to 16 files together before saving. YOLO saves automatically.</dd>
+      <dt>omp_find · omp_read · omp_lsp</dt>
+      <dd data-zh="按语义、文本或语法结构搜索，分页读取结果，定位 TypeScript 定义和引用。语义搜索可能向服务商发送查询和代码片段。">Search by meaning, text or syntax. Page through results or trace TypeScript references. Semantic search may send queries and code to a provider.</dd>
+      <dt>omp_todo · omp_bash</dt>
+      <dd data-zh="按 Ctrl+T 查看阶段清单。逐条批准在本机运行的命令，用 /jobs 管理后台任务。YOLO 会自动批准命令。">Toggle the phased checklist with Ctrl+T. Approve host Bash commands individually and manage background jobs with /jobs. YOLO approves automatically.</dd>
+      <dt>/usage</dt>
+      <dd data-zh="在详情页查看每种工具的调用次数和返回文本大小，区分搜索模型与主会话的令牌用量。">Compare call counts and result sizes by tool. Find’s reported tokens appear separately from the main conversation.</dd>
+      <dt data-zh="下一条提示建议">Next prompt</dt>
+      <dd data-zh="用 Tab 填入建议，Alt+↑/↓ 切换选项。启用后，所选模型会收到近期消息的部分文本，可能产生费用。">Press Tab to fill a suggestion or Alt+↑/↓ to cycle. When enabled, the selected model receives recent message excerpts and may incur charges.</dd>
+    </dl>
+    <a href="https://github.com/CandySunPlus/agy-omp/blob/dev/README.md#optional-omp-enhancements-standalone-only" data-doc="dev/README.zh-CN.md#可选-omp-增强仅独立客户端" data-zh="开发版 OMP 指南 ↗">OMP guide on dev ↗</a>
   </section>
   <section id="cli">
-    <small>04 / CLI REFERENCE</small>
-    <h2>At the prompt.</h2>
+    <h2 data-zh="命令行参考">Command reference.</h2>
+    <p data-zh="运行 agy-omp --help 或 agy-omp &lt;命令&gt; --help 查看本机版本的选项。">Run agy-omp --help or agy-omp &lt;command&gt; --help to check your installed options.</p>
     <div class="bar">
       <button aria-pressed="true" data-cli="cli-main">agy-omp</button>
       <button aria-pressed="false" data-cli="cli-mcp">mcp</button>
       <button aria-pressed="false" data-cli="cli-usage">usage</button>
       <button aria-pressed="false" data-cli="cli-update">update</button>
     </div>
-    <pre class="cli" id="cli-main"><span class="prompt">❯ agy-omp --help</span>agy-omp — OMP-style Tern Surface Protocol UI for Google Antigravity
+    <div class="cli" id="cli-main">
+      <pre tabindex="0" lang="en"><span>❯ agy-omp --help</span>agy-omp — OMP-style Tern Surface Protocol UI for Google Antigravity
 
 Usage: agy-omp [options] [initial prompt]
 
@@ -136,7 +213,34 @@ Commands:
   mcp [list] [options]            Inspect project, global, and plugin MCP server status
   usage [options]                 Show Antigravity quota and local usage history summary
   update [check] [options]        Check for updates and install the latest release + Tern plugin</pre>
-    <pre class="cli" id="cli-mcp" hidden><span class="prompt">❯ agy-omp mcp --help</span>agy-omp mcp — Inspect project, global, and plugin MCP servers
+      <pre tabindex="0" lang="zh-CN" hidden><span>❯ agy-omp --help</span>agy-omp — 面向 Google Antigravity 的 OMP 风格 Tern 界面客户端
+
+用法：agy-omp [选项] [初始提示词]
+
+选项：
+  -c, --continue                  继续最近的 Antigravity 会话
+  -r, --resume &lt;id&gt;               恢复指定的 Antigravity 会话 ID
+  --model &lt;id&gt;                    初始模型 ID
+  --mode &lt;id&gt;                     初始执行模式 (default|plan|accept-edits|auto|yolo)
+  --lang &lt;lang&gt;                   界面语言 (auto|en|zh)
+  --cwd &lt;dir&gt;                     工作区目录（默认：当前目录）
+  --add-dir &lt;dir&gt;                 添加额外工作区目录（可重复指定）
+  --mcp-config &lt;path&gt;             额外加载指定的 MCP JSONC 配置文件（可重复指定）
+  --no-project-mcp                禁用自动发现项目内的 .agents/mcp_config*.json
+  --agent &lt;name&gt;                  Antigravity 智能体配置名
+  --sandbox                       启用终端沙盒运行 Antigravity
+  --dangerously-skip-permissions  自动批准所有工具权限请求
+  --no-splash                     跳过启动过渡动画界面
+  -v, --version                   显示版本号
+  -h, --help                      显示此帮助信息
+
+子命令：
+  mcp [list] [options]            查看项目、全局与插件 MCP 服务器状态
+  usage [options]                 查看 Antigravity 配额与本地用量统计摘要
+  update [check] [options]        检查并安装最新版 agy-omp 与 Tern 插件</pre>
+    </div>
+    <div class="cli" id="cli-mcp" hidden>
+      <pre tabindex="0" lang="en"><span>❯ agy-omp mcp --help</span>agy-omp mcp — Inspect project, global, and plugin MCP servers
 
 Usage: agy-omp mcp [list] [options]
 
@@ -146,7 +250,19 @@ Options:
   --no-project-mcp                Disable auto-discovery of project .agents/mcp_config*.json files
   --json                          Print machine-readable JSON output
   -h, --help                      Show this help</pre>
-    <pre class="cli" id="cli-usage" hidden><span class="prompt">❯ agy-omp usage --help</span>agy-omp usage — Antigravity quota and local usage history
+      <pre tabindex="0" lang="zh-CN" hidden><span>❯ agy-omp mcp --help</span>agy-omp mcp — 查看项目、全局与插件 MCP 服务器状态
+
+用法：agy-omp mcp [list] [选项]
+
+选项：
+  --cwd &lt;dir&gt;                     工作区目录（默认：当前目录）
+  --mcp-config &lt;path&gt;             额外加载指定的 MCP JSONC 配置文件（可重复指定）
+  --no-project-mcp                禁用自动发现项目内的 .agents/mcp_config*.json
+  --json                          以 JSON 格式输出结果
+  -h, --help                      显示此帮助信息</pre>
+    </div>
+    <div class="cli" id="cli-usage" hidden>
+      <pre tabindex="0" lang="en"><span>❯ agy-omp usage --help</span>agy-omp usage — Antigravity quota and local usage history
 
 Usage: agy-omp usage [options]
 
@@ -156,7 +272,19 @@ Options:
   --agy-bin &lt;path&gt;                Override path to agy binary
   --json                          Print machine-readable JSON output
   -h, --help                      Show this help</pre>
-    <pre class="cli" id="cli-update" hidden><span class="prompt">❯ agy-omp update --help</span>agy-omp update — Check for and install agy-omp + Tern plugin updates
+      <pre tabindex="0" lang="zh-CN" hidden><span>❯ agy-omp usage --help</span>agy-omp usage — Antigravity 配额与本地用量统计
+
+用法：agy-omp usage [选项]
+
+选项：
+  --model &lt;id&gt;                    初始模型 ID
+  --lang &lt;lang&gt;                   界面语言 (auto|en|zh)
+  --agy-bin &lt;path&gt;                指定 agy 可执行文件路径
+  --json                          以 JSON 格式输出结果
+  -h, --help                      显示此帮助信息</pre>
+    </div>
+    <div class="cli" id="cli-update" hidden>
+      <pre tabindex="0" lang="en"><span>❯ agy-omp update --help</span>agy-omp update — Check for and install agy-omp + Tern plugin updates
 
 Usage: agy-omp update [check] [options]
 
@@ -173,9 +301,83 @@ Options:
   --archive &lt;path&gt;                Install update from a local release archive
   --json                          Print machine-readable JSON output
   -h, --help                      Show this help</pre>
-    <p class="note">Run <b>agy-omp --help</b> or <b>agy-omp &lt;command&gt; --help</b> locally for your active UI language (<code>--lang en|zh</code>).</p>
+      <pre tabindex="0" lang="zh-CN" hidden><span>❯ agy-omp update --help</span>agy-omp update — 检查并安装 agy-omp 与 Tern 插件更新
+
+用法：agy-omp update [check] [选项]
+
+选项：
+  check, -c, --check              仅检查是否有新版本，不执行安装
+  -v, --version &lt;ver&gt;             目标发布版本或标签（默认：latest）
+  -f, --force                     即使已是最新或处于源码目录也强制安装
+  --no-plugin                     跳过更新 Tern Luau 插件
+  --plugin-only                   仅更新 Tern Luau 插件
+  --bin-dir &lt;dir&gt;                 指定启动脚本安装目录
+  --install-dir &lt;dir&gt;             指定程序安装目录
+  --tern-plugin-dir &lt;dir&gt;         将 Tern 插件直接复制到 &lt;dir&gt;/agy-omp
+  --repo &lt;owner/repo&gt;             GitHub 仓库（默认：CandySunPlus/agy-omp）
+  --archive &lt;path&gt;                从本地发布归档包安装更新
+  --json                          以 JSON 格式输出结果
+  -h, --help                      显示此帮助信息</pre>
+    </div>
+  </section>
+  <section id="changelog">
+    <h2 data-zh="更新日志">Changelog.</h2>
+    <article id="unreleased">
+      <h3><a href="https://github.com/CandySunPlus/agy-omp/compare/v1.5.4...dev" data-zh="未发布">Unreleased</a></h3>
+      <ul>
+        <li data-zh="独立模式下，可在 /settings omp 中按需开启下一轮提问建议、语义搜索和本地工具。">In standalone mode, use /settings omp to enable prompt suggestions, semantic search and local tools individually.</li>
+        <li data-zh="Write 和 Edit 实时预览多文件改动，同一张卡片直接进入整批审批。YOLO 模式自动保存。">Watch Write and Edit stream changes across files, then review the batch in the same card. YOLO saves automatically.</li>
+        <li data-zh="本机 Bash 实时显示输出，可在 /jobs 中停止后台命令。Todo 按阶段更新清单，恢复会话后保留进度。">Host Bash streams output and lets you stop background jobs in /jobs. Todo groups tasks by phase and restores progress on resume.</li>
+        <li data-zh="本地 MCP 搜索结果按文件和行号展示，可展开查看上下文，长结果支持分页。">Local MCP search results link to files and lines. Expand matches for context and page through long results.</li>
+        <li data-zh="/usage 按工具统计调用次数和返回文本大小，分别列出 Write、Edit 和 Todo。配额加载失败时，两个标签页都会显示原因。">The /usage details show call counts and result sizes by tool, with separate rows for Write, Edit and Todo. Both tabs explain quota errors.</li>
+      </ul>
+    </article>
+    <article id="v1.5.4">
+      <h3><a href="https://github.com/CandySunPlus/agy-omp/releases/tag/v1.5.4">v1.5.4</a><time datetime="2026-12-30">2026-12-30</time></h3>
+      <ul>
+        <li data-zh="新旧配额环样式同时加载时，保留小组件分隔线，避免编辑时多画一圈。">When Tern loads both ring styles, widget dividers stay visible and editing no longer adds an extra ring.</li>
+      </ul>
+    </article>
+    <article id="v1.5.3">
+      <h3><a href="https://github.com/CandySunPlus/agy-omp/releases/tag/v1.5.3">v1.5.3</a><time datetime="2026-12-30">2026-12-30</time></h3>
+      <ul>
+        <li data-zh="配额双环跟随图标定位，避免分隔线挤压外环。">Quota rings follow the icon so dividers no longer squeeze the outer ring.</li>
+      </ul>
+    </article>
+    <article id="v1.5.2">
+      <h3><a href="https://github.com/CandySunPlus/agy-omp/releases/tag/v1.5.2">v1.5.2</a><time datetime="2026-12-30">2026-12-30</time></h3>
+      <ul>
+        <li data-zh="即使 Tern 未加载窗口样式表，也能同时显示两个配额环。">Both quota rings appear even when Tern skips the window stylesheet.</li>
+      </ul>
+    </article>
+    <article id="v1.5.1">
+      <h3><a href="https://github.com/CandySunPlus/agy-omp/releases/tag/v1.5.1">v1.5.1</a><time datetime="2026-12-30">2026-12-30</time></h3>
+      <ul>
+        <li data-zh="配额数据缺失时保留双环轮廓，未知用量不会误标为 0%。">Both ring tracks remain visible when quota data is missing, without labeling unknown usage as 0%.</li>
+      </ul>
+    </article>
+    <article id="v1.5.0">
+      <h3><a href="https://github.com/CandySunPlus/agy-omp/releases/tag/v1.5.0">v1.5.0</a><time datetime="2026-12-30">2026-12-30</time></h3>
+      <ul>
+        <li data-zh="配额小组件可切换双环、进度条和文字。外环显示 5 小时已用比例，内环显示每周已用比例。">Choose rings, a bar or text for the quota widget. The outer ring shows 5-hour usage and the inner ring shows weekly usage.</li>
+      </ul>
+    </article>
+    <article id="v1.4.0">
+      <h3><a href="https://github.com/CandySunPlus/agy-omp/releases/tag/v1.4.0">v1.4.0</a><time datetime="2026-12-23">2026-12-23</time></h3>
+      <ul>
+        <li data-zh="Tern 新增 Antigravity Usage 小组件，可在小组件栏查看 5 小时和每周剩余配额。">The new Antigravity Usage widget shows remaining 5-hour and weekly quotas in Tern.</li>
+        <li data-zh="运行 agy-omp usage 查看配额与本地用量历史，加上 --json 可供脚本读取。">Run agy-omp usage to see quotas and local usage history. Add --json for scripts.</li>
+        <li data-zh="新增中英文上手指南，以及在 Tern 中实拍的启动、欢迎页和斜杠菜单。">Bilingual quick starts now include native Tern captures of startup, the welcome screen and slash commands.</li>
+      </ul>
+    </article>
+    <a href="https://github.com/CandySunPlus/agy-omp/releases" data-zh="查看全部版本 ↗">All releases ↗</a>
   </section>
 </main>
-<footer><span>agy-omp</span><a href="https://github.com/CandySunPlus/agy-omp/tree/main/docs/diagrams">Diagrams ↗</a><a href="https://github.com/CandySunPlus/agy-omp/blob/main/LICENSE">MIT License</a><a href="https://github.com/CandySunPlus/agy-omp/releases">Releases ↗</a></footer>
+<footer>
+  <a href="#top">agy-omp ↑</a>
+  <a href="https://github.com/CandySunPlus/agy-omp/tree/main/docs/diagrams" data-zh="架构图">Diagrams</a>
+  <a href="https://github.com/CandySunPlus/agy-omp/blob/main/LICENSE">MIT</a>
+  <a href="https://github.com/CandySunPlus/agy-omp">GitHub ↗</a>
+</footer>
 </body>
 </html>
