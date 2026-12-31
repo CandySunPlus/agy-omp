@@ -25,7 +25,7 @@ agy-omp              # 新建会话
 agy-omp --continue   # 或继续最近的会话
 ```
 
-运行 `/review` 审阅改动，用 `/btw 问题` 单独提问。在 Shell 中运行 `agy-omp mcp list` 可检查 MCP 配置。
+运行 `/review` 审阅改动，用 `/btw 问题` 单独提问。在 Shell 中运行 `agy-omp mcp list` 可检查 MCP 配置，或运行 `agy-omp usage` 查看配额与本地用量。
 
 <details>
 <summary>查看启动界面和斜杠命令菜单（Tern 原生截图，使用同一本地测试程序）</summary>
@@ -37,13 +37,81 @@ agy-omp --continue   # 或继续最近的会话
 </details>
 
 <details>
-<summary>查看会话和 MCP 命令参数（CLI 截图，v1.3.1）</summary>
+<summary>查看 CLI 参数与子命令（<code>agy-omp --help</code>）</summary>
 
-![agy-omp --help 中的会话恢复、模型、模式和工作区选项](site/launch.png)
+```text
+agy-omp — 面向 Google Antigravity 的 OMP 风格 Tern 界面客户端
 
-*CLI 实拍节选 · v1.3.1 · 在终端运行 `agy-omp --help` 即可查看。*
+用法：agy-omp [选项] [初始提示词]
 
-![agy-omp mcp --help](site/mcp.png)
+选项：
+  -c, --continue                  继续最近的 Antigravity 会话
+  -r, --resume <id>               恢复指定的 Antigravity 会话 ID
+  --model <id>                    初始模型 ID
+  --mode <id>                     初始执行模式 (default|plan|accept-edits|auto|yolo)
+  --lang <lang>                   界面语言 (auto|en|zh)
+  --cwd <dir>                     工作区目录（默认：当前目录）
+  --add-dir <dir>                 添加额外工作区目录（可重复指定）
+  --mcp-config <path>             额外加载指定的 MCP JSONC 配置文件（可重复指定）
+  --no-project-mcp                禁用自动发现项目内的 .agents/mcp_config*.json
+  --agent <name>                  Antigravity 智能体配置名
+  --sandbox                       启用终端沙盒运行 Antigravity
+  --dangerously-skip-permissions  自动批准所有工具权限请求
+  --no-splash                     跳过启动过渡动画界面
+  -v, --version                   显示版本号
+  -h, --help                      显示此帮助信息
+
+子命令：
+  mcp [list] [options]            查看项目、全局与插件 MCP 服务器状态
+  usage [options]                 查看 Antigravity 配额与本地用量统计摘要
+  update [check] [options]        检查并安装最新版 agy-omp 与 Tern 插件
+```
+
+```text
+agy-omp mcp — 查看项目、全局与插件 MCP 服务器状态
+
+用法：agy-omp mcp [list] [选项]
+
+选项：
+  --cwd <dir>                     工作区目录（默认：当前目录）
+  --mcp-config <path>             额外加载指定的 MCP JSONC 配置文件（可重复指定）
+  --no-project-mcp                禁用自动发现项目内的 .agents/mcp_config*.json
+  --json                          以 JSON 格式输出结果
+  -h, --help                      显示此帮助信息
+```
+
+```text
+agy-omp usage — Antigravity 配额与本地用量统计
+
+用法：agy-omp usage [选项]
+
+选项：
+  --model <id>                    初始模型 ID
+  --lang <lang>                   界面语言 (auto|en|zh)
+  --agy-bin <path>                指定 agy 可执行文件路径
+  --json                          以 JSON 格式输出结果
+  -h, --help                      显示此帮助信息
+```
+
+```text
+agy-omp update — 检查并安装 agy-omp 与 Tern 插件更新
+
+用法：agy-omp update [check] [选项]
+
+选项：
+  check, -c, --check              仅检查是否有新版本，不执行安装
+  -v, --version <ver>             目标发布版本或标签（默认：latest）
+  -f, --force                     即使已是最新或处于源码目录也强制安装
+  --no-plugin                     跳过更新 Tern Luau 插件
+  --plugin-only                   仅更新 Tern Luau 插件
+  --bin-dir <dir>                 指定启动脚本安装目录
+  --install-dir <dir>             指定程序安装目录
+  --tern-plugin-dir <dir>         将 Tern 插件直接复制到 <dir>/agy-omp
+  --repo <owner/repo>             GitHub 仓库（默认：CandySunPlus/agy-omp）
+  --archive <path>                从本地发布归档包安装更新
+  --json                          以 JSON 格式输出结果
+  -h, --help                      显示此帮助信息
+```
 
 </details>
 
@@ -174,6 +242,7 @@ tern plugin install github.com/CandySunPlus/agy-omp/plugin
 - **继续最近的 Antigravity (OMP 界面) 会话**（`Continue latest Antigravity (OMP UI) session`）
 - **Tern 原生会话恢复与休眠（OSC 7577）**：活动中的 `agy-omp` 会话通过带签名的 OSC 7577 协议上报恢复指令，由 Tern 守护进程原生接管重启/崩溃恢复及空闲休眠唤醒
 - **退出恢复提示**：退出活动中的 `agy-omp` 会话时，会在终端滚动区打印对应的 `agy-omp --resume <sessionId>` 恢复命令
+- **Tern 配额小组件（`Antigravity Usage`）**：`host.luau` 与 `widget.css` 定时调用 `agy-omp usage --json`，在 Tern 小组件栏中以双同心环（`ring`）、进度条（`bar`）或文本（`text`）样式展示 5 小时与每周配额
 
 你可以在 **Settings › Keyboard** 中为以上命令自由绑定快捷键。
 

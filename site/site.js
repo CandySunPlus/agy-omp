@@ -11,7 +11,7 @@ for (let i = 0; i < 90; i++) {
 
 const copy = document.querySelector('#copy')
 let timer
-for (const key of ['platform', 'shot', 'view']) {
+for (const key of ['platform', 'cli', 'view']) {
   const buttons = document.querySelectorAll(`[data-${key}]`)
   for (const button of buttons) {
     button.onclick = () => {
@@ -24,7 +24,7 @@ for (const key of ['platform', 'shot', 'view']) {
   }
 }
 copy.onclick = async () => {
-  const command = document.querySelector('pre:not([hidden])')
+  const command = document.querySelector('#install pre:not([hidden])')
   try {
     await navigator.clipboard.writeText(command.textContent)
     copy.textContent = 'Copied!'

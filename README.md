@@ -25,7 +25,7 @@ agy-omp              # Start a session
 agy-omp --continue   # Or continue the latest session
 ```
 
-Use `/review` to inspect changes or `/btw question` to ask a separate question. From the shell, run `agy-omp mcp list` to inspect MCP configuration.
+Use `/review` to inspect changes or `/btw question` to ask a separate question. From the shell, run `agy-omp mcp list` to inspect MCP configuration or `agy-omp usage` to check quota and local usage.
 
 <details>
 <summary>See startup and the slash command menu in Tern (same local fixture)</summary>
@@ -37,13 +37,81 @@ Use `/review` to inspect changes or `/btw question` to ask a separate question. 
 </details>
 
 <details>
-<summary>Inspect session and MCP options (CLI capture, v1.3.1)</summary>
+<summary>Inspect CLI options and subcommands (<code>agy-omp --help</code>)</summary>
 
-![agy-omp --help showing session, model, mode and workspace options](site/launch.png)
+```text
+agy-omp — OMP-style Tern Surface Protocol UI for Google Antigravity
 
-*CLI excerpt · v1.3.1 · Run `agy-omp --help` to see all options.*
+Usage: agy-omp [options] [initial prompt]
 
-![agy-omp mcp --help](site/mcp.png)
+Options:
+  -c, --continue                  Continue most recent Antigravity session
+  -r, --resume <id>               Resume a specific Antigravity session ID
+  --model <id>                    Initial model ID
+  --mode <id>                     Initial execution mode (default|plan|accept-edits|auto|yolo)
+  --lang <lang>                   UI language (auto|en|zh)
+  --cwd <dir>                     Workspace directory (default: current directory)
+  --add-dir <dir>                 Add extra workspace directory (repeatable)
+  --mcp-config <path>             Load extra MCP config JSONC file (repeatable)
+  --no-project-mcp                Disable auto-discovery of project .agents/mcp_config*.json files
+  --agent <name>                  Antigravity agent profile
+  --sandbox                       Run Antigravity with terminal sandbox enabled
+  --dangerously-skip-permissions  Auto-approve tool permission requests
+  --no-splash                     Skip the animated startup splash screen
+  -v, --version                   Show version
+  -h, --help                      Show this help
+
+Commands:
+  mcp [list] [options]            Inspect project, global, and plugin MCP server status
+  usage [options]                 Show Antigravity quota and local usage history summary
+  update [check] [options]        Check for updates and install the latest release + Tern plugin
+```
+
+```text
+agy-omp mcp — Inspect project, global, and plugin MCP servers
+
+Usage: agy-omp mcp [list] [options]
+
+Options:
+  --cwd <dir>                     Workspace directory (default: current directory)
+  --mcp-config <path>             Load extra MCP config JSONC file (repeatable)
+  --no-project-mcp                Disable auto-discovery of project .agents/mcp_config*.json files
+  --json                          Print machine-readable JSON output
+  -h, --help                      Show this help
+```
+
+```text
+agy-omp usage — Antigravity quota and local usage history
+
+Usage: agy-omp usage [options]
+
+Options:
+  --model <id>                    Initial model ID
+  --lang <lang>                   UI language (auto|en|zh)
+  --agy-bin <path>                Override path to agy binary
+  --json                          Print machine-readable JSON output
+  -h, --help                      Show this help
+```
+
+```text
+agy-omp update — Check for and install agy-omp + Tern plugin updates
+
+Usage: agy-omp update [check] [options]
+
+Options:
+  check, -c, --check              Check for updates without installing
+  -v, --version <ver>             Target release version or tag (default: latest)
+  -f, --force                     Reinstall even if already up to date or in source checkout
+  --no-plugin                     Skip updating the Tern Luau plugin
+  --plugin-only                   Update only the Tern Luau plugin
+  --bin-dir <dir>                 Override launcher directory
+  --install-dir <dir>             Override installation directory
+  --tern-plugin-dir <dir>         Copy Tern plugin directly into <dir>/agy-omp
+  --repo <owner/repo>             GitHub repository (default: CandySunPlus/agy-omp)
+  --archive <path>                Install update from a local release archive
+  --json                          Print machine-readable JSON output
+  -h, --help                      Show this help
+```
 
 </details>
 
@@ -174,6 +242,7 @@ Features & Command Palette (`Ctrl+Shift+P` / `Cmd+K`) commands:
 - **Continue latest Antigravity (OMP UI) session**
 - **Native Tern session recovery & hibernation (OSC 7577)**: active `agy-omp` sessions emit authenticated OSC 7577 resume reports so Tern's daemon natively restores panes across restarts/crashes and supports idle hibernation/wake
 - **Exit resume hint**: exiting an active `agy-omp` session prints an `agy-omp --resume <sessionId>` command in the terminal scrollback
+- **Tern quota widget (`Antigravity Usage`)**: `host.luau` + `widget.css` polls `agy-omp usage --json` to show 5h and 7d Antigravity quota in Tern's widget bar (`ring` concentric rings, `bar`, or `text` styles)
 
 You can bind any preferred shortcuts to these commands in **Settings › Keyboard**.
 
