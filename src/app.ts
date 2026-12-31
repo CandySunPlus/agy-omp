@@ -2173,11 +2173,13 @@ export class AgyOmpApp {
       const pending = this.pendingSteps.get(id);
       const call = pending ? { ...pending, ...update } : update;
       if (pending) this.pendingSteps.delete(id);
-      // Live calls can finish with only an ID and status. Replay starts at completed.
-      const isSteps =
-        (call.name === "update_steps" || call.title === "Run update_steps" || call.title === "update_steps") &&
-        !this.toolsByCallId.has(id);
-      const isTodo = !isSteps && !this.toolsByCallId.has(id) && isTodoCall(call);
+      // A permission request mounts a temporary tool card between the Todo
+      // announcement and its result. Only that pending call can replace it.
+      const tool = this.toolsByCallId.get(id);
+      const isSteps = !tool &&
+        (call.name === "update_steps" || call.title === "Run update_steps" || call.title === "update_steps");
+      const isTodo = !isSteps && (!tool || (pending && isTodoCall(pending) && tool.approved !== "denied")) &&
+        isTodoCall(call);
       if (drafts && (isSteps || isTodo)) {
         // Display aliases do not identify a local tool. Only the registered
         // checklist can interleave before an edit binds to its ACP call.
@@ -2192,9 +2194,16 @@ export class AgyOmpApp {
         return;
       }
       const entries = call.status !== "completed" ? undefined :
-        isSteps ? readAgySteps(call.rawInput) : isTodo ? todoSnapshot(call) : undefined;
+        isSteps ? readAgySteps(call.rawInput) : isTodo && (!tool || tool.approved) ? todoSnapshot(call) : undefined;
       if (entries) {
         if (isTodo) {
+          if (tool) {
+            // Settle the tracked call before replacing its approval card.
+            this.upsertToolCall(call, now);
+            this.toolsByCallId.delete(id);
+            const index = this.items.findLastIndex(item => item.kind === "tool" && item.data === tool);
+            if (index >= 0) this.items.splice(index, 1);
+          }
           this.todoEntries = entries;
           this.todoOwnsPlan = true;
         } else if (this.todoOwnsPlan) return;

@@ -130,6 +130,72 @@ test("Todo alone is eager, renders live phases, and resumes from the last acknow
   });
 });
 
+test("successful Todo approvals become one live checklist; a denied call cannot replace it across turns", async () => {
+  await withWorkspace(async app => {
+    app["settings"].ompTodo = true;
+    await app["startNewSession"]();
+    const server = app["ompServer"]!;
+    const { url } = server.start();
+    const invoke = async (id: number, rawInput: Record<string, unknown>, approve = true) => {
+      const toolCallId = `progress-${id}`;
+      const toolCall = { name: "mcp_omp_omp_todo", toolCallId, rawInput };
+      app["handleSessionUpdate"]("original", { ...toolCall, sessionUpdate: "tool_call", status: "in_progress" });
+      const permission = app["handlePermissionRequest"]({
+        sessionId: "original", toolCall, options: [
+          { optionId: "once", name: "Allow", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      if (app["pendingPermission"]) {
+        const card = app["buildRegions"]().main.c?.find(n => n.id === `main.tool:${toolCallId}`);
+        expect(card?.p?.status).toBe("ask");
+        if (approve) app["resolvePermission"]("option", "once");
+        else app["resolvePermission"]("deny");
+      }
+      expect(await permission).toMatchObject({ outcome: "selected", optionId: approve ? "once" : "deny" });
+      if (approve) app["handleSessionUpdate"]("original", {
+        sessionUpdate: "tool_call_update", toolCallId, status: "in_progress",
+      });
+      const rawOutput = approve ? await call(url, id, "omp_todo", rawInput) : { isError: true };
+      app["handleSessionUpdate"]("original", {
+        sessionUpdate: "tool_call_update", toolCallId, status: approve ? "completed" : "failed", rawOutput,
+      });
+    };
+    const cards = () => app["buildRegions"]().main.c?.filter(n => n.p?.role === "omp.tool.todo");
+    const duringTurn = async (prompt: string, run: () => Promise<void>) => {
+      const wait = Promise.withResolvers<{ stopReason: "end_turn" }>();
+      app["acp"].prompt = () => wait.promise;
+      const turn = app["executeTurn"](prompt);
+      try {
+        await run();
+      } finally {
+        wait.resolve({ stopReason: "end_turn" });
+        await turn;
+      }
+    };
+    await duringTurn("Inspect and check", async () => {
+      await invoke(1, { op: "init", items: ["Inspect", "Check"] });
+      expect(cards()?.[0]?.p?.target).toBe("0/2");
+      await invoke(2, { op: "done", task: "Inspect" });
+      expect(cards()?.map(n => n.p?.target)).toEqual(["1/2"]);
+      const { main, dock } = app["buildRegions"]();
+      expect(main.c?.some(n => n.p?.role === "omp.tool.mcp")).toBeFalse();
+      expect(dock.c?.find(n => n.id === "dock.activity")?.c?.find(n => n.k === "checklist")?.p?.phases)
+        .toMatchObject([{ items: [{ text: "Inspect", status: "done" }, { text: "Check", status: "active" }] }]);
+      await invoke(3, { op: "drop" }, false);
+      expect(cards()?.map(n => n.p?.target)).toEqual(["1/2"]);
+      expect(app["toolsByCallId"].get("progress-3")?.approved).toBe("denied");
+      expect(app["request"]?.runningTool()).toBeUndefined();
+    });
+    await app["selectMode"]("yolo", false);
+    await duringTurn("Continue", async () => {
+      await invoke(4, { op: "done", task: "Check" });
+      expect(cards()?.at(-1)?.p).toMatchObject({ status: "done", target: "2/2" });
+      expect(app["pendingPermission"]).toBeNull();
+    });
+  });
+});
+
 async function draftWorkspace(app: AgyOmpApp) {
   const client = app["acp"];
   client.getInitializeResult = () => ({
