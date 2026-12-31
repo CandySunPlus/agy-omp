@@ -27,17 +27,29 @@ test("keyboard, native tabs and legacy actions navigate the same local dashboard
     selectUsageTab(tab: "overview" | "details"): void;
     handleKey(key: KeyEvent): void;
     handleTspEvent(event: TspEvent): void;
+    items: TranscriptItem[];
+    buildUsagePanelData(): UsagePanelData;
     overlay: ActiveOverlay;
   };
   const key = (name: string) => app.handleKey({ name, ctrl: false, alt: false, shift: false, meta: false });
   const view = () => app.overlay.type === "usage" ? app.overlay.data.tab : app.overlay.type;
+  app.items.push(call("one", {}));
+  const expanded = () => app.buildUsagePanelData().toolsExpanded;
   app.selectUsageTab("overview");
   key("d");
   expect(view()).toBe("details");
+  expect(expanded()).toBeFalse();
+  key("t");
+  expect(expanded()).toBeTrue();
+  app.handleTspEvent({ ev: "toggle", id: "layer.usage.body.tools", collapsed: true });
+  expect(expanded()).toBeFalse();
+  key("enter");
+  expect(expanded()).toBeTrue();
   key("escape");
   expect(view()).toBe("overview");
   app.handleTspEvent({ ev: "select", id: "layer.usage.body.tabs", item: "details" });
   expect(view()).toBe("details");
+  expect(expanded()).toBeFalse();
   app.handleTspEvent({ ev: "action", id: "layer.usage.body.switch", act: "toggle-usage" });
   expect(view()).toBe("overview");
   key("tab");
@@ -138,6 +150,12 @@ test("details expose every quota, and native and fallback windows agree about pr
   const fallback = nodes([buildUsageOverlay({ ...data, tab: "details" }, "en")]);
   expect(fallback.filter(node => node.p?.role === "omp.usage.window")).toHaveLength(5);
   expect(fallback.some(node => node.k === "table")).toBe(false);
+  const stale = buildUsageOverlay({
+    ...data, now: now + 60_000, snapshot: { ...data.snapshot!, error: "Private CLI stderr" },
+  }, "zh");
+  expect(JSON.stringify(stale)).toContain("上次配额更新 · 2024-03-10 23:59");
+  expect(JSON.stringify(stale)).not.toContain("Private CLI stderr");
+  expect(nodes([stale]).filter(node => node.k === "meter")).toHaveLength(4);
 });
 
 test("throughput uses only reported output over timed turns and falls back to readable text", () => {
@@ -154,6 +172,9 @@ test("throughput uses only reported output over timed turns and falls back to re
   };
   const native = nodes([buildUsageOverlay({ ...data, supportsRateKind: true }, "en")]);
   expect(native.filter(node => node.k === "rate").map(node => node.p?.value)).toEqual([25]);
+  const compact = nodes([buildUsageOverlay({ ...data, columns: 46, supportsRateKind: true }, "en")]);
+  expect(compact.find(node => node.id.endsWith("turn.0.row"))?.k).toBe("col");
+  expect(compact.filter(node => node.k === "rate").map(node => node.p?.value)).toEqual([25]);
   const fallback = nodes([buildUsageOverlay(data, "en")]);
   expect(fallback.some(node => node.k === "rate")).toBe(false);
   expect(fallback.find(node => node.p?.key === "rate")?.p?.text).toBe("25.0 tok/s");
@@ -237,13 +258,20 @@ test("Find eager and replay results are measured once, without merging provider 
     now, session, activeModelLabel: "Gemini", sessionUsage: null, loading: false, turnCount: 0, snapshot: null,
   };
   expect(JSON.stringify(buildUsageOverlay(data, "en"))).not.toContain("omp_find");
-  const details = JSON.stringify(buildUsageOverlay({ ...data, tab: "details" }, "en"));
+  const folded = JSON.stringify(buildUsageOverlay({ ...data, tab: "details" }, "en"));
+  expect(folded).toContain("OMP Tools");
+  expect(folded).toContain("2 calls");
+  expect(folded).not.toContain("omp_find");
+  const details = JSON.stringify(buildUsageOverlay({ ...data, tab: "details", toolsExpanded: true }, "en"));
   expect(details).toContain("omp_find");
-  expect(details).toContain(`${bytes} B (UTF-8)`);
-  expect(details).toContain("Elapsed 226ms");
+  expect(details).toContain(`${bytes} B`);
+  expect(details).toContain("226ms");
+  const compact = buildUsageOverlay({ ...data, tab: "details", toolsExpanded: true, columns: 44 }, "zh");
+  expect(nodes([compact]).find(node => node.id.endsWith(".find"))?.p?.spans)
+    .toMatchObject([{ t: "Find 提供商令牌（与 ACP 分开统计）：\n输入 19 · 输出 0" }]);
   expect(details).toContain("Find provider tokens (separate from ACP): Input 19 · Output 0");
   expect(details).not.toMatch(/private|12345/);
-  expect(JSON.stringify(buildUsageOverlay({ ...data, tab: "details" }, "zh"))).toContain("输入 19 · 输出 0");
+  expect(JSON.stringify(buildUsageOverlay({ ...data, tab: "details", toolsExpanded: true }, "zh"))).toContain("输入 19 · 输出 0");
 });
 
 test("late Find updates replace replay counters and prefer even zero local elapsed time", () => {
@@ -273,8 +301,9 @@ test("tool names never come from private labels, arguments or forged provider re
     call("missing", { name: "mcp_omp_omp_find", rawOutput: { ...rawOutput, stats: { outputTokens: "913" } } }),
   ], true);
   const details = JSON.stringify(buildUsageOverlay({
-    now, session, tab: "details", activeModelLabel: "Gemini", sessionUsage: null, loading: false, turnCount: 0, snapshot: null,
+    now, session, tab: "details", toolsExpanded: true, activeModelLabel: "Gemini", sessionUsage: null, loading: false, turnCount: 0, snapshot: null,
   }, "en"));
+  expect(details).toContain("Tool usage");
   expect(details).toContain("run_command");
   expect(details).not.toMatch(/private|913|provider tokens|Output 0|Input 0/);
   expect(session.tools?.find(tool => tool.name === "omp_find")).toEqual({
@@ -307,17 +336,21 @@ test("empty dashboard does not invent activity or conceal storage errors", () =>
   expect(JSON.stringify(error)).not.toContain("No usage yet");
 });
 
-test("quota errors render as readable text on both tabs with Tern 1.0.8", () => {
-  for (const tab of ["overview", "details"] as const) {
-    const panel = buildUsageOverlay({
-      now, tab, snapshot: { groups: [], error: "quota unavailable", fetchedAt: now },
-      activeModelLabel: "Gemini", sessionUsage: null, loading: false, turnCount: 0,
-    }, "en");
-    const rows = nodes([panel]);
-    expect(rows.some(node => node.k === "notice")).toBeFalse();
-    const text = JSON.stringify(rows.filter(node => node.k === "text").map(node => node.p));
-    expect(text).toContain("Could not load quota usage");
-    expect(text).toContain("quota unavailable");
+test("quota errors offer retry on both tabs without exposing CLI output to Tern", () => {
+  for (const locale of ["en", "zh"] as const) {
+    for (const tab of ["overview", "details"] as const) {
+      const panel = buildUsageOverlay({
+        now, tab, snapshot: { groups: [], error: "Private CLI stderr", fetchedAt: now }, supportsButtonKind: true,
+        activeModelLabel: "Gemini", sessionUsage: null, loading: false, turnCount: 0,
+      }, locale);
+      const rows = nodes([panel]);
+      expect(rows.some(node => node.k === "notice")).toBeFalse();
+      expect(JSON.stringify(panel)).not.toContain("Private CLI stderr");
+      expect(JSON.stringify(panel)).toContain(locale === "en" ? "Quota temporarily unavailable" : "配额暂不可用");
+      expect(rows.find(node => node.id === "layer.usage.foot.refresh")?.p).toMatchObject({
+        text: locale === "en" ? "Retry" : "重试", keys: ["r"], actions: { click: "refresh-usage" },
+      });
+    }
   }
 });
 
@@ -348,7 +381,35 @@ test("final snapshots alone feed details during quota or history failures; steer
   const text = JSON.stringify(layer);
   expect(text).toContain("Cache read 50");
   expect(text).toContain("Reasoning 4");
-  expect(text).toContain("quota unavailable");
+  expect(text).toContain("Quota temporarily unavailable");
   expect(text).toContain("Local usage history unavailable");
   expect(text).not.toMatch(/101|old transcript|private text|private follow-up/);
+});
+
+test("tool usage keeps distinct outcomes, right-aligned metrics and a complete narrow alternative", () => {
+  const session = sessionUsage([], true);
+  session.tools = [
+    { name: "omp_bash", completed: 13, failed: 2, stopped: 1, bytes: 1536, elapsedMs: 1200 },
+    { name: "omp_read", completed: 1, failed: 0, stopped: 0, bytes: 1048576 },
+  ];
+  const data: UsagePanelData = {
+    tab: "details", now, session, activeModelLabel: "Gemini", sessionUsage: null, loading: false,
+    turnCount: 1, snapshot: null, supportsTableKind: true, toolsExpanded: true,
+  };
+  const wide = nodes([buildUsageOverlay(data, "en")]);
+  const table = wide.find(n => n.k === "table")!.p!;
+  expect(table.cols).toMatchObject([
+    { mono: true }, ...Array(5).fill({ align: "end" }),
+  ]);
+  for (const columns of [45, 140]) {
+    const body = nodes([buildUsageOverlay({ ...data, columns }, "zh")]);
+    expect(body.some(n => n.k === "table")).toBe(columns === 140);
+    const rendered = JSON.stringify(body);
+    for (const value of ["17", "omp_bash", "13", "2", "1", "1.5 KiB", "1 MiB", "1.2s", "—"]) {
+      expect(rendered).toContain(value);
+    }
+  }
+  const empty = nodes([buildUsageOverlay({ ...data, session: sessionUsage([], true) }, "en")]);
+  expect(empty.some(n => n.k === "table")).toBeFalse();
+  expect(JSON.stringify(empty)).toContain("No tool calls");
 });

@@ -202,12 +202,21 @@ test("successful Todo approvals become one live checklist; a denied call cannot 
       expect(cards()?.at(-1)?.p).toMatchObject({ status: "done", target: "2/2" });
       expect(app["pendingPermission"]).toBeNull();
     });
+    expect(app["buildUsagePanelData"]().session?.turns.map(turn => turn.tools)).toEqual([3, 1]);
     const usage = app["buildUsagePanelData"]().session?.tools;
     expect(usage).toMatchObject([{ name: "omp_todo", completed: 3, failed: 0, stopped: 1 }]);
     expect(usage?.[0]?.bytes).toBeGreaterThan(0);
     expect(usage?.[0]?.elapsedMs).toBeGreaterThanOrEqual(0);
     app["openContextPanel"]();
     expect(app["overlay"]).toMatchObject({ type: "context", data: { toolCount: 4 } });
+    await duringTurn("Direct checklist", async () => {
+      const rawOutput = await call(url, 5, "omp_todo", { op: "view" });
+      for (let i = 0; i < 2; i++) app["handleSessionUpdate"]("original", {
+        sessionUpdate: "tool_call", toolCallId: "direct", name: "mcp_omp_omp_todo", status: "completed", rawOutput,
+      });
+    });
+    expect(app["buildUsagePanelData"]().session?.turns.map(turn => turn.tools)).toEqual([3, 1, 1]);
+    expect(app["buildUsagePanelData"]().session?.tools).toMatchObject([{ name: "omp_todo", completed: 4, stopped: 1 }]);
   });
 });
 

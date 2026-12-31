@@ -291,7 +291,7 @@ agy chooses whether to call MCP. Native tools keep their usual approvals for ope
 
 `Ctrl+O` expands tool results. For paginated results apply `next` to the original arguments to read the next range or page. For broad Find results, narrow the directory or read the indicated lines.
 
-In `/usage` → Details, compare tool calls and returned text sizes. Find's reported model tokens are separate from the main conversation. A tool's result size is not a token count.
+In `/usage` → Details, click **OMP Tools usage** or press `T` to compare completed, failed and stopped calls, returned text sizes and elapsed times. Mixed sessions label this section **Tool usage**. Press `R` to retry a quota refresh. Find's reported model tokens are separate from the main conversation. A tool's result size is not a token count.
 
 ## Slash Commands & Shortcuts (`agy-omp`)
 

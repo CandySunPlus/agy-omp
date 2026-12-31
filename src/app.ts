@@ -571,6 +571,10 @@ export const AGY_OMP_SURFACE_CSS = `
 [data-id='dock.composer.bar.extras.git']:not(:hover) .sf-seg-t {
   color: var(--t2);
 }
+[data-role='omp.usage.tools'] .sf-tbl-c:first-child,
+[data-role='omp.usage.tool.name'] {
+  font-family: monospace;
+}
 [data-role='omp.overlay.context'] .sf-stats {
   margin-bottom: 4px;
 }
@@ -2198,6 +2202,9 @@ export class AgyOmpApp {
             this.toolsByCallId.delete(id);
             const index = this.items.findLastIndex(item => item.kind === "tool" && item.data === tool);
             if (index >= 0) this.items.splice(index, 1);
+          } else if (this.request && !this.loadingSessionId && !this.todoUsage.has(id)) {
+            // A direct checklist has no approval card for TurnTrace.track().
+            this.request.directTodos++;
           }
           this.todoUsage.set(id, completedTodo(call, tool));
           this.todoEntries = entries;
@@ -4816,6 +4823,7 @@ export class AgyOmpApp {
       session: this.settings.showUsage ? session : undefined,
       activity: this.usageActivity,
       tab: this.usageTab,
+      toolsExpanded: this.usageTab === "details" && this.overlay.type === "usage" && !!this.overlay.data.toolsExpanded,
       supportsTabsKind: this.tsp?.hasKind?.("tabs") ?? false,
       supportsChartKind: this.tsp?.hasKind?.("chart") ?? false,
       supportsTableKind: this.tsp?.hasKind?.("table") ?? false,
@@ -4847,6 +4855,14 @@ export class AgyOmpApp {
     this.usageTab = tab;
     this.overlay = { type: "usage", data: this.buildUsagePanelData() };
     this.tsp.scroll("layer.usage", "start");
+    this.scheduleRender();
+  }
+
+  private toggleUsageTools(expanded?: boolean): void {
+    if (this.overlay.type !== "usage" || this.usageTab !== "details") return;
+    const data = this.overlay.data;
+    if (!data.session?.tools?.length) return;
+    data.toolsExpanded = expanded ?? !data.toolsExpanded;
     this.scheduleRender();
   }
 
@@ -4917,9 +4933,9 @@ export class AgyOmpApp {
         });
         if (this.disposed || ac.signal.aborted) return;
         this.lastQuotaFetchAt = Date.now();
-        if (snap.groups.length > 0 || !this.quota || this.quota.groups.length === 0) {
-          this.quota = snap;
-        }
+        this.quota = snap.error && this.quota?.groups.length
+          ? { ...this.quota, error: snap.error }
+          : snap;
       } finally {
         if (this.quotaAbortController === ac) {
           this.quotaAbortController = null;
@@ -6837,6 +6853,8 @@ export class AgyOmpApp {
         this.selectUsageTab(this.usageTab === "overview" ? "details" : "overview");
       } else if ((key.name === "enter" || key.name === "d") && this.usageTab === "overview") {
         this.selectUsageTab("details");
+      } else if (key.name === "t" || key.name === "enter") {
+        this.toggleUsageTools();
       } else if (key.name === "r") {
         this.openUsagePanel(true);
       } else if (Object.hasOwn(usageScroll, key.name)) {
@@ -8073,6 +8091,15 @@ export class AgyOmpApp {
           this.scheduleRender();
         }
       }
+      return;
+    }
+
+    if (this.overlay.type === "usage" && ev.ev === "resize") {
+      this.scheduleRender();
+      return;
+    }
+    if (ev.ev === "toggle" && ev.id === "layer.usage.body.tools" && typeof ev.collapsed === "boolean") {
+      this.toggleUsageTools(!ev.collapsed);
       return;
     }
 
