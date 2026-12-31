@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg width="1280" height="720" viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="agy-omp-modules-title agy-omp-modules-desc" id="modules-root">
         <title id="agy-omp-modules-title">agy-omp 核心模块依赖图</title>
-        <desc id="agy-omp-modules-desc">按四层深度展示 agy-omp 核心源码模块的扇入汇聚关系，标出共享叶层（5 IN）与 ACP 协议层（3 IN）的枢纽地位、新增只读工具层及 git 到 ui 的跨层依赖环。</desc>
+        <desc id="agy-omp-modules-desc">按四层深度展示 agy-omp 核心源码模块的扇入汇聚关系，标出共享叶层（5 IN）与 ACP 协议层（3 IN）的枢纽地位、工作区工具与草稿层（read/search/advanced/bash/draft）及 git 到 ui 的跨层依赖环。</desc>
         <defs>
       <style>#modules-root { --color-paper:       #f5f5f5;
       --color-paper-2:     #ececec;
@@ -196,9 +196,9 @@
         <text x="1118" y="337" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle">2 IN</text>
         <text x="1032" y="356" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">只读工作区工具</text>
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">工作区工具与草稿</text>
         <text x="1032" y="372" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">src/tools/* · read · search</text>
+              text-anchor="middle">src/tools/* · bash · draft</text>
 
         <!-- 7. Shared Leaves (Rank 3 — Leaf & Top Hub: 5 IN) -->
         <rect x="560" y="440" width="320" height="60" rx="6" fill="#f5f5f5"/>

@@ -181,15 +181,15 @@
   <div class="container">
 
     <div class="header">
-      <p class="header-eyebrow">Flowchart · agy-omp · 2086542</p>
+      <p class="header-eyebrow">Flowchart · agy-omp · c6b7861</p>
       <h1>用户请求提交到 TSP 上屏主流程</h1>
-      <p class="subtitle">描述输入经 <code>submitComposer()</code> 与 <code>submitPromptText()</code> 后的完整决策链：本地面板与独立支线分流、忙碌态队列/引导、权限与本机 <code>LocalMcp</code>（<code>agy_ask</code> / 只读 <code>omp</code> 工具）回调，以及流式渲染与下一轮提示预测闭环。</p>
+      <p class="subtitle">描述输入经 <code>submitComposer()</code> 与 <code>submitPromptText()</code> 后的完整决策链：本地面板与独立支线分流、忙碌态队列/引导、统一宿主审批与本机 <code>LocalMcp</code>（<code>agy_ask</code> / 只读 <code>omp</code> 工具 / <code>omp_todo</code> / 流式 <code>omp_write</code> 与 <code>omp_edit</code> 草稿 / <code>omp_bash</code>）回调，以及流式渲染与下一轮提示预测闭环。</p>
     </div>
 
     <div class="diagram-container">
       <svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="agy-omp-flow-title agy-omp-flow-desc">
         <title id="agy-omp-flow-title">agy-omp 核心交互流程图</title>
-        <desc id="agy-omp-flow-desc">展示从用户输入触发、本地命令与独立支线分流、队列与引导调度、权限审批与本机 HTTP MCP（agy_ask 表单及只读 omp 工具）回调到 TSP 增量渲染与提示预测的完整决策流程。</desc>
+        <desc id="agy-omp-flow-desc">展示从用户输入触发、本地命令与独立支线分流、队列与引导调度、统一宿主权限审批与本机 HTTP MCP（agy_ask 表单、只读 omp 工具、omp_todo、流式 omp_write/omp_edit 草稿及 omp_bash）回调到 TSP 增量渲染与提示预测的完整决策流程。</desc>
         <defs>
           <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
             <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
@@ -325,7 +325,7 @@
         <text x="816" y="368" fill="#2d3142" font-size="12" font-weight="600"
               font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">权限审批 / 本地 MCP</text>
         <text x="816" y="384" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">YOLO · agy_ask · omp</text>
+              text-anchor="middle">YOLO · host · ask · omp</text>
 
         <!-- 9. End Oval: Streaming Render & Turn Finish (Coral #1) -->
         <rect x="412" y="440" width="200" height="48" rx="20" fill="#f5f5f5"/>
@@ -373,7 +373,7 @@
           <span class="card-dot coral"></span>
           <h3>流式渲染、收尾与预测</h3>
         </div>
-        <p><code>session/update</code> 经 <code>ui/transcript</code>、<code>ui/task-batch</code>、<code>ui/omp-tools</code>（可回放工具卡片）、<code>ui/media</code> 与 <code>omp/</code>（Markdown 与自动图表）交由 <code>tsp/differ</code> 增量刷新并上报 OSC 7577。轮次结束关闭本轮 <code>askServer</code>/<code>ompServer</code>、写入 <code>usage.sqlite</code> 并排空队列；空闲且草稿为空时可选触发 <code>omp/prediction</code>（输入时隐藏，删空草稿恢复同条候选，<code>Esc</code> 取消，<code>Tab</code>/<code>→</code> 填入不发送）。</p>
+        <p>常规主会话提示可附加一次性草稿票据；<code>session/update</code> 经 <code>ui/transcript</code>、<code>ui/task-batch</code>、<code>ui/omp-tools</code>（可回放工具卡片）、<code>ui/draft</code>（实时流式代码/diff 预览与只读回放）、<code>ui/todo</code>（对话与输入框上方共用的分阶段待办清单）、<code>ui/media</code> 与 <code>omp/</code>（Markdown 与自动图表）交由 <code>tsp/differ</code> 增量刷新并上报 OSC 7577。轮次结束关闭或取消本轮 <code>askServer</code>/<code>ompServer</code>/草稿状态、写入 <code>usage.sqlite</code> 并排空队列；空闲且草稿为空时可选触发 <code>omp/prediction</code>（输入时隐藏，删空草稿恢复同条候选，<code>Esc</code> 取消，<code>Tab</code>/<code>→</code> 填入不发送）。</p>
       </div>
 
       <div class="card">
@@ -382,7 +382,7 @@
           <h3>本地分流、支线与队列控制</h3>
         </div>
         <ul>
-          <li><code>/review</code>、<code>/plan-review</code>、<code>/sessions</code>、<code>/agents</code>、<code>/jobs</code>、<code>/mcp</code>、<code>/usage</code>、<code>/settings omp</code> 等零 Token 本地执行，配合 <code>@</code>/路径向上补全</li>
+          <li><code>/review</code>、<code>/plan-review</code>、<code>/sessions</code>、<code>/agents</code>、<code>/jobs</code>（按 <code>x</code> 可停止所选本机 <code>omp_bash</code> 任务）、<code>/mcp</code>、<code>/usage</code>、<code>/settings omp</code> 等零 Token 本地执行，<code>Ctrl+T</code> 展开/折叠分阶段待办清单，配合 <code>@</code>/路径向上补全</li>
           <li><code>/btw</code> 与 <code>/tan</code> 在隔离支线 ACP 会话运行（无工具权限，不阻塞主轮次）；空闲时可向子代理发起 <code>ChildTurn</code> 追问</li>
           <li>主轮次忙碌时按设置执行 <code>Queue</code> 或 <code>Steer</code>（权限审批、<code>askState</code>、<code>pendingQuestion</code> 或子代理追问期间强制入队；<code>pendingQuestion</code> 期间暂停自动出队）</li>
         </ul>
@@ -393,7 +393,7 @@
           <span class="card-dot muted"></span>
           <h3>权限审批与本地 HTTP MCP</h3>
         </div>
-        <p>触发 <code>session/request_permission</code> 时，开启 YOLO（且未被关闭的终端沙盒抑制）则自动放行，否则弹出审批浮层；本机 <code>agy_ask</code> 渲染选择/表单/卡片界面，按会话启用的只读 <code>omp</code> 工具返回受限分页快照（含 <code>next</code> 续读参数），并在 <code>/usage</code> 详情分别统计调用次数、返回字节与独立 <code>omp_find</code> Token（关闭即撤销，不替代 <code>agy</code> 编辑与审批）。</p>
+        <p>触发 <code>session/request_permission</code> 或宿主审批（统一 <code>bash</code> / <code>draft</code> 类型）时，开启 YOLO（且未被关闭的终端沙盒抑制）则自动一次性放行（不保存永久授权），否则弹出审批浮层；本机 <code>agy_ask</code> 渲染选择/表单/卡片界面，按会话启用的 <code>omp</code> 工具提供受限分页只读查找（含 <code>next</code> 续读参数）、分阶段 <code>omp_todo</code>、带冲突检测与原子回滚的流式 <code>omp_write</code>/<code>omp_edit</code> 批量草稿以及流式输出的 <code>omp_bash</code> 命令卡片，并在 <code>/usage</code> 详情分别统计调用次数、返回字节与独立 <code>omp_find</code> Token（关闭即撤销）。</p>
       </div>
     </div>
 

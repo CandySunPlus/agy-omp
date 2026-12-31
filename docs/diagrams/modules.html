@@ -181,15 +181,15 @@
   <div class="container">
 
     <div class="header">
-      <p class="header-eyebrow">Dependency Graph · agy-omp · 2086542</p>
+      <p class="header-eyebrow">Dependency Graph · agy-omp · c6b7861</p>
       <h1>agy-omp 核心模块分层与依赖关系</h1>
-      <p class="subtitle">按运行时依赖深度划分为四层：合并后的共享叶层（<code>editor/*</code>、<code>tsp/*</code>、<code>commands/*</code>）以 <code>5 IN</code> 成为最高扇入汇聚点，<code>src/acp/*</code>（<code>3 IN</code>）衔接新增只读工具层 <code>src/tools/*</code>，同时 <code>src/git/client.ts</code> 反向导入 4 个 <code>src/ui/*</code> 文件构成跨层依赖环。</p>
+      <p class="subtitle">按运行时依赖深度划分为四层：合并后的共享叶层（<code>editor/*</code>、<code>tsp/*</code>、<code>commands/*</code>）以 <code>5 IN</code> 成为最高扇入汇聚点，<code>src/acp/*</code>（<code>3 IN</code>）衔接工作区工具与草稿层 <code>src/tools/*</code>（<code>read</code>/<code>search</code>/<code>advanced</code>/<code>bash</code>/<code>draft</code>），同时 <code>src/git/client.ts</code> 反向导入 4 个 <code>src/ui/*</code> 文件构成跨层依赖环。</p>
     </div>
 
     <div class="diagram-container">
       <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="agy-omp-modules-title agy-omp-modules-desc">
         <title id="agy-omp-modules-title">agy-omp 核心模块依赖图</title>
-        <desc id="agy-omp-modules-desc">按四层深度展示 agy-omp 核心源码模块的扇入汇聚关系，标出共享叶层（5 IN）与 ACP 协议层（3 IN）的枢纽地位、新增只读工具层及 git 到 ui 的跨层依赖环。</desc>
+        <desc id="agy-omp-modules-desc">按四层深度展示 agy-omp 核心源码模块的扇入汇聚关系，标出共享叶层（5 IN）与 ACP 协议层（3 IN）的枢纽地位、工作区工具与草稿层（read/search/advanced/bash/draft）及 git 到 ui 的跨层依赖环。</desc>
         <defs>
           <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
             <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
@@ -336,9 +336,9 @@
         <text x="1118" y="337" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
               text-anchor="middle">2 IN</text>
         <text x="1032" y="356" fill="#2d3142" font-size="12" font-weight="600"
-              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">只读工作区工具</text>
+              font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">工作区工具与草稿</text>
         <text x="1032" y="372" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">src/tools/* · read · search</text>
+              text-anchor="middle">src/tools/* · bash · draft</text>
 
         <!-- 7. Shared Leaves (Rank 3 — Leaf & Top Hub: 5 IN) -->
         <rect x="560" y="440" width="320" height="60" rx="6" fill="#f5f5f5"/>
@@ -387,7 +387,7 @@
           <span class="card-dot coral"></span>
           <h3>跨层耦合环与次级回边</h3>
         </div>
-        <p><code>ui/git-review.ts</code> 消费 <code>git/client.ts</code>，而 <code>git/client.ts</code> 反向导入 <code>ui/diff-util.ts</code>、<code>ui/media.ts</code>、<code>ui/review-path.ts</code> 与 <code>ui/transcript.ts</code> 形成主环。另发现两处次级回边：<code>acp/jobs.ts</code> 引用 <code>ui/shell.ts</code> 与 <code>ui/tool-input.ts</code>，以及 <code>tools/search.ts</code> 引用 <code>omp/runtime.ts</code>（受单环预算限制未重复标红）。</p>
+        <p><code>ui/git-review.ts</code> 消费 <code>git/client.ts</code>，而 <code>git/client.ts</code> 反向导入 <code>ui/diff-util.ts</code>、<code>ui/media.ts</code>、<code>ui/review-path.ts</code> 与 <code>ui/transcript.ts</code> 形成主环。另发现两类次级回边：<code>acp/jobs.ts</code> 引用 <code>ui/shell.ts</code> 与 <code>ui/tool-input.ts</code>，以及 <code>tools/search.ts</code> 引用 <code>omp/runtime.ts</code>、<code>tools/bash.ts</code> 引用 <code>ui/shell.ts</code>（受单环预算限制未重复标红）。</p>
       </div>
 
       <div class="card">
@@ -397,8 +397,8 @@
         </div>
         <ul>
           <li><code>共享叶层（+3 叶模块）</code>（<code>5 IN</code>）：汇总 <code>src/editor/*</code>（核心 4 IN，计入 <code>usage-history.ts</code> 共 5 IN）、<code>src/tsp/*</code>（3 IN，<code>tsp/resume.ts</code> 供双入口与 <code>acp/client.ts</code> 复用）与 <code>src/commands/registry.ts</code>（2 IN）</li>
-          <li><code>src/acp/*</code>（<code>3 IN</code>）：汇聚协议客户端、<code>LocalMcp</code>、<code>AskServer</code>、<code>OmpTools</code>、配置同步、<code>jobs</code>、<code>side-turns</code> 与会话历史</li>
-          <li><code>src/tools/*</code>（<code>2 IN</code>）：受 <code>acp/omp-tools.ts</code> 与 <code>ui/omp-tools.ts</code>（及 <code>ui/usage-dashboard.ts</code>、<code>omp/runtime.ts</code>）共同依赖</li>
+          <li><code>src/acp/*</code>（<code>3 IN</code>）：汇聚协议客户端、<code>LocalMcp</code>、<code>AskServer</code>、<code>OmpTools</code>、<code>bash</code>、<code>todo</code>、<code>draft-stream</code>、<code>drafts</code>、配置同步、<code>jobs</code>、<code>side-turns</code> 与会话历史</li>
+          <li><code>src/tools/*</code>（<code>2 IN</code>）：提供只读查找（<code>read</code>/<code>search</code>/<code>advanced</code>）、本机 Bash（<code>bash</code>）与草稿暂存（<code>draft-contract</code>/<code>draft-edit</code>/<code>draft-files</code>），由 <code>acp/omp-tools.ts</code>、<code>acp/bash.ts</code>、<code>acp/drafts.ts</code>、<code>acp/draft-stream.ts</code>、<code>acp/conversation.ts</code>、<code>ui/omp-tools.ts</code>、<code>ui/usage-dashboard.ts</code> 与 <code>omp/runtime.ts</code> 共同消费</li>
         </ul>
       </div>
 

@@ -70,3 +70,12 @@ Google 说明 [`agy acp` 使用 stdio 上的 ACP v1](https://antigravity.google/
 独立实验让同一回合先输出正文，再调用只带一次性草稿编号的本地 MCP 工具。首段在 4.516 秒到达，10.193 秒收到工具调用时已收齐 26 段，10.194 秒收到单次审批，10.195 秒进入 MCP 写入，临时文件 100 行校验通过。没有把正文再作为工具参数生成一次。改善的是**首段可见时间**，没有证明总耗时下降。
 
 实验仅允许新建一个预先指定的临时文件，核对会话、工具调用、草稿编号和已知测试正文，拒绝不匹配的调用。它不是原生工具拦截，也不是产品开关。一般文件没有已知答案，不能把普通回复直接当作写入指令。实际使用需要明确的草稿边界、路径与版本校验、完整 diff 审批、取消即丢弃以及防止重放；多文件和精确保留空白尚未验证。
+
+### 后续实现（已落地）
+
+产品中已按上述模式落地可选工具 `omp_write` 与 `omp_edit`：
+
+- **票据与帧解析：** [`src/acp/draft-stream.ts`](../src/acp/draft-stream.ts) 在常规主会话提示末尾附加一次性票据 `[omp-draft:<ticket>]`，并解析行首第 0 列的 `<<<WRITE T path>>>`、`<<<EDIT T path>>>`、`<<<WITH T>>>`、`<<<END T>>>` 帧；单批限制（最多 `16` 个文件、`512 KiB`）及编辑目标上限（`2 MiB`）统一定义在 [`src/tools/draft-contract.ts`](../src/tools/draft-contract.ts)。
+- **批次编排、审批与回放：** [`src/acp/drafts.ts`](../src/acp/drafts.ts)、[`src/app.ts`](../src/app.ts) 与 [`src/ui/draft.ts`](../src/ui/draft.ts) 将每批草稿绑定到当前轮次与票据，实时渲染流式代码或字面 diff 预览，并在保存前进行统一的一次性宿主审批（YOLO 自动保存）；历史回放通过 `replayDraft` 仅作只读展示。
+- **暂存、校验与回滚：** [`src/tools/draft-files.ts`](../src/tools/draft-files.ts) 与 [`src/tools/draft-edit.ts`](../src/tools/draft-edit.ts) 负责工作区暂存、冲突检测、符号链接防护、精确保留换行格式与末尾换行状态，以及批次失败时的回滚，避免覆盖并发写入。
+- **适用边界：** 在 `/settings omp` 作为两个独立开关默认关闭；仅作用于常规主会话提示，在计划模式、启动启用终端沙盒或设置 `AGY_OMP_GUIDANCE=0` 时不可用，开关关闭后立即在所属会话撤销活跃草稿。二进制文件、删除、重命名等不支持的操作仍沿用原生工具及原有审批流程。

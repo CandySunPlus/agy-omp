@@ -181,15 +181,15 @@
   <div class="container">
 
     <div class="header">
-      <p class="header-eyebrow">Architecture · agy-omp · 2086542</p>
+      <p class="header-eyebrow">Architecture · agy-omp · c6b7861</p>
       <h1>agy-omp 系统架构与运行边界</h1>
-      <p class="subtitle">面向 Google Antigravity 的双形态运行时架构：透明 ACP 代理（<code>agy-acp-omp</code>）与独立 TSP 富终端客户端（<code>agy-omp</code>）共用协议内核；独立客户端内置 <code>LocalMcp</code> 本机回环服务（<code>agy_ask</code> 表单与可选只读 <code>omp</code> 工具），支持可选 OMP 提示预测与 Tern 原生 OSC 7577 恢复。</p>
+      <p class="subtitle">面向 Google Antigravity 的双形态运行时架构：透明 ACP 代理（<code>agy-acp-omp</code>）与独立 TSP 富终端客户端（<code>agy-omp</code>）共用协议内核；独立客户端内置 <code>LocalMcp</code> 本机回环服务（<code>agy_ask</code> 表单与可选 <code>omp</code> 工具：只读查找、分阶段 <code>omp_todo</code>、流式 <code>omp_write</code>/<code>omp_edit</code> 草稿审阅及本机 <code>omp_bash</code>），支持可选 OMP 提示预测与 Tern 原生 OSC 7577 恢复。</p>
     </div>
 
     <div class="diagram-container">
       <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="agy-omp-architecture-title agy-omp-architecture-desc">
         <title id="agy-omp-architecture-title">agy-omp 系统架构图</title>
-        <desc id="agy-omp-architecture-desc">展示 Tern 宿主环境、agy-omp 双运行形态与共享内核、Google Antigravity 后端（含 agy_ask 与只读 omp 本机 HTTP MCP 回调）、可选 OMP 本地工具及本地配置与 SQLite 存储之间的进程与协议边界。</desc>
+        <desc id="agy-omp-architecture-desc">展示 Tern 宿主环境、agy-omp 双运行形态与共享内核、Google Antigravity 后端（含 agy_ask 与可选 omp 本机 HTTP MCP 回调：只读查找、omp_todo、流式 omp_write/omp_edit 草稿与 omp_bash）、可选 OMP 本地工具及本地配置与 SQLite 存储之间的进程与协议边界。</desc>
         <defs>
           <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
             <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
@@ -403,7 +403,7 @@
         <text x="468" y="528" fill="#2d3142" font-size="12" font-weight="600"
               font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">可选 OMP 与本地工具</text>
         <text x="468" y="546" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, Menlo, monospace"
-              text-anchor="middle">omp · rg · ast-grep · tsserver</text>
+              text-anchor="middle">omp · rg · ast-grep · lsp · bash</text>
 
         <!-- Legend strip (outside diagram area, horizontal bottom strip) -->
         <line x1="40" y1="624" x2="1240" y2="624" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
@@ -455,7 +455,7 @@
           <span class="card-dot coral"></span>
           <h3>双形态共享内核</h3>
         </div>
-        <p><code>agy-omp</code>（独立 TSP 富终端客户端，含子代理任务卡、<code>/btw</code> <code>/tan</code> 支线、<code>/review</code> 审阅、媒体预览与可选 OMP 提示预测/只读工具卡片）与 <code>agy-acp-omp</code>（原生 ACP 透明代理）共用 <code>src/acp/*</code>、<code>src/commands/*</code> 与 <code>src/tsp/resume.ts</code>，统一同步 Orchestrator、执行模式（含 YOLO 与终端沙盒）及项目级 MCP 配置。</p>
+        <p><code>agy-omp</code>（独立 TSP 富终端客户端，含子代理任务卡、<code>/btw</code> <code>/tan</code> 支线、<code>/review</code> 审阅、媒体预览，以及可选 OMP 提示预测、只读查找卡片、分阶段 <code>omp_todo</code>、流式 <code>omp_write</code>/<code>omp_edit</code> 草稿审阅与本机 <code>omp_bash</code>）与 <code>agy-acp-omp</code>（原生 ACP 透明代理）共用 <code>src/acp/*</code>、<code>src/commands/*</code> 与 <code>src/tsp/resume.ts</code>，统一同步 Orchestrator、执行模式（含 YOLO 与终端沙盒）及项目级 MCP 配置。</p>
       </div>
 
       <div class="card">
@@ -465,8 +465,8 @@
         </div>
         <ul>
           <li>上游统一以 JSON-RPC stdio 驱动 <code>agy acp --process-per-session</code>（含独立支线与子代理追问会话）</li>
-          <li>独立模式通过共享 <code>LocalMcp</code>（<code>127.0.0.1</code> 随机路径）提供 <code>agy_ask</code> 表单与按会话启用的只读 <code>omp</code> 工具服务</li>
-          <li>可选 <code>omp</code>、<code>rg</code>、<code>ast-grep</code>、<code>tsserver</code> 在本机客户端进程运行（位于 <code>agy</code> 终端沙盒之外），不替代 <code>agy</code> 编辑与审批流程</li>
+          <li>独立模式通过共享 <code>LocalMcp</code>（<code>127.0.0.1</code> 随机路径）提供 <code>agy_ask</code> 表单与按会话启用的 <code>omp</code> 工具服务（只读查找、<code>omp_todo</code>、流式 <code>omp_write</code>/<code>omp_edit</code> 草稿与 <code>omp_bash</code>）</li>
+          <li>可选 <code>omp</code>、<code>rg</code>、<code>ast-grep</code>、<code>tsserver</code> 与 <code>/bin/bash</code> 在本机客户端进程运行（位于 <code>agy</code> 终端沙盒之外）；草稿与本机 Bash 在启动启用终端沙盒时跳过注册，并采用统一的一次性宿主审批（YOLO 自动批准），其余操作仍沿用原生工具审批</li>
         </ul>
       </div>
 
