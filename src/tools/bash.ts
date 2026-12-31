@@ -8,6 +8,7 @@ export type BashSnapshot = {
   output: string;
   exitCode?: number;
   truncated?: boolean;
+  incomplete?: true;
   pid?: number;
   elapsedMs: number;
   jobId?: string;
@@ -18,6 +19,7 @@ type BashContext = {
   signal: AbortSignal;
   timeout: number;
   onUpdate: (state: BashSnapshot) => void;
+  onOverflow?: (text: string) => void;
 };
 
 // Never forward the host's credentials, Tern resume token, shell startup hooks,
@@ -30,52 +32,112 @@ function environment() {
   };
 }
 
-// Keep context beyond the wire tail so a secret or escape split across reads
-// is recognized before clipping. Leave room for metadata, including a job ID.
-const CAPTURE = 24 * 1024;
+const CAPTURE = 256 * 1024;
+const WINDOW = 24 * 1024;
 const OUTPUT_BYTES = 8400;
 const UPDATE_MS = 100;
+const OMITTED = "\n[... middle omitted ...]\n";
+const PREVIEW_BYTES = OUTPUT_BYTES - Buffer.byteLength(JSON.stringify(OMITTED));
 
-function wireTail(text: string): string {
-  if (text.length <= OUTPUT_BYTES && Buffer.byteLength(JSON.stringify(text)) <= OUTPUT_BYTES) return text;
-  let low = Math.max(0, text.length - OUTPUT_BYTES), high = text.length;
-  while (low < high) {
-    const mid = Math.floor((low + high) / 2);
-    const tail = text.slice(utf16Boundary(text, mid));
-    if (Buffer.byteLength(JSON.stringify(tail)) > OUTPUT_BYTES) low = mid + 1;
-    else high = mid;
+// Count JSON string content, excluding the two surrounding quotes. shellText
+// removes controls other than newlines and tabs, but pages also accept raw text.
+function fit(text: string, offset: number, budget: number, backwards = false) {
+  let index = offset;
+  while (backwards ? index > 0 : index < text.length) {
+    const start = backwards ? utf16Boundary(text, index - 1) : index;
+    const code = text.codePointAt(start)!;
+    const bytes = code < 32 ? (code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 2 : 6)
+      : code === 34 || code === 92 ? 2 : code < 128 ? 1 : code < 2048 ? 2
+      : code >= 0xd800 && code <= 0xdfff ? 6 : code > 65535 ? 4 : 3;
+    if (bytes > budget) break;
+    budget -= bytes;
+    index = backwards ? start : start + (code > 65535 ? 2 : 1);
   }
-  return text.slice(utf16Boundary(text, low));
+  return index;
+}
+
+export function bashPage(text: string, offset: number): { output: string; nextOffset?: number } {
+  const end = fit(text, offset, OUTPUT_BYTES - 2);
+  const output = text.slice(offset, end);
+  return end < text.length ? { output, nextOffset: end } : { output };
+}
+
+function preview(head: string, tail: string) {
+  const first = head.slice(0, fit(head, 0, Math.floor(PREVIEW_BYTES / 2)));
+  const remaining = PREVIEW_BYTES - Buffer.byteLength(JSON.stringify(first)) + 2;
+  return first + OMITTED + tail.slice(fit(tail, tail.length, remaining, true));
+}
+
+const openEscape = /\x1b(?:[\]PX^_][^\x07\x1b]*\x1b?|\[[0-?]*[ -/]*)?$/;
+const openKey = /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----[\s\S]*$/;
+const tokenStart = /\b(?:sk-|AIza|gh[pousr]_|github_pat_|glpat-|AKIA|ASIA|xox[baprs]-|hf_|npm_|pypi-|(?:sk|rk)_(?:live|test)_|eyJ)/;
+const unfinishedToken = new RegExp(`${tokenStart.source}[\\w.-]*$`);
+
+function sanitize(raw: string, partial: boolean) {
+  let text = shellText(raw.replace(openEscape, ""));
+  // Don't publish the unfinished value before it reaches the detector's
+  // minimum length, closing quote or URL delimiter.
+  if (partial) {
+    text = text.replace(unfinishedToken, "")
+      .replace(/:\/\/[^/\s:@]+:[^/\s@]*$/, "://")
+      .replace(/([:=]\s*["'`]?)[\w/+=-]+$/, "$1");
+  }
+  return redactSecretsInText(text, detectSecretsInText(text)).replace(openKey, "[REDACTED:private-key]");
 }
 
 class Capture {
   private readonly decoder = new TextDecoder();
   private raw = "";
+  private bytes = 0;
+  private head?: string;
+  private skipLine = false;
   truncated = false;
 
   append(chunk: Uint8Array) {
-    // At most four bytes per character. Even one very large read must not
-    // require decoding the entire stream just to retain its last window.
-    if (chunk.length > 4 * CAPTURE) chunk = chunk.subarray(-4 * CAPTURE);
-    this.raw += this.decoder.decode(chunk, { stream: true });
-    if (this.raw.length > CAPTURE) {
-      this.raw = this.raw.slice(utf16Boundary(this.raw, this.raw.length - CAPTURE));
-      this.truncated = true;
+    // Bound temporary strings even when the reader delivers a huge chunk.
+    for (let i = 0; i < chunk.length; i += WINDOW) {
+      const part = chunk.subarray(i, i + WINDOW);
+      this.raw += this.decoder.decode(part, { stream: true });
+      this.bytes += part.length;
+      if (this.head === undefined && this.bytes > CAPTURE) {
+        this.head = sanitize(this.raw.slice(0, utf16Boundary(this.raw, WINDOW)), true);
+      }
+      if (this.head !== undefined && this.raw.length > 2 * WINDOW) this.compact();
     }
   }
 
-  snapshot(final: boolean, note: string): Pick<BashSnapshot, "output" | "truncated"> {
-    const text = final ? this.raw + this.decoder.decode() : this.raw;
-    // shellText recognizes complete sequences. Don't show a clipboard payload
-    // or partial CSI while its terminator is still in the next read.
-    const plain = shellText(text.replace(/\x1b(?:[\]PX^_][^\x07\x1b]*|\[[0-?]*[ -/]*)$/, ""));
-    let clean = redactSecretsInText(plain, detectSecretsInText(plain));
-    // The detector requires both PEM delimiters. Never publish an open key
-    // while it is still arriving or if the process stopped mid-key.
-    clean = clean.replace(/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----[\s\S]*$/, "[REDACTED:private-key]");
+  private compact() {
+    // Keep enough context for redaction before the visible tail. Never start
+    // inside a credential line, an OSC payload or a private key. Carry the
+    // opener rather than retaining an arbitrarily large sensitive body.
+    const cut = utf16Boundary(this.raw, this.raw.length - WINDOW);
+    const before = this.raw.slice(0, cut);
+    const escape = openEscape.exec(before);
+    const plain = shellText(escape ? before.slice(0, escape.index) : before);
+    const line = plain.slice(plain.lastIndexOf("\n") + 1);
+    // Carry a little context for an opener split exactly at the cut. For
+    // longer sensitive lines discard through the next line break instead of
+    // trying to classify the suffix of a password without its key.
+    const overlap = utf16Boundary(line, Math.max(0, line.length - 128));
+    const previous = plain.slice(0, plain.length - line.length);
+    this.skipLine = (this.skipLine && !previous) || /[:=]\s+$/.test(previous)
+      || (overlap > 0 && (/[:=]/.test(line) || tokenStart.test(line)));
+    const begin = plain.lastIndexOf("-----BEGIN ");
+    const key = begin > plain.lastIndexOf("-----END ") && /^-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/.test(plain.slice(begin));
+    const prefix = key ? "-----BEGIN PRIVATE KEY-----\n" : "";
+    this.raw = prefix + line.slice(overlap) + (escape ? escape[0].slice(0, 2) : "") + this.raw.slice(cut);
+  }
+
+  snapshot(final: boolean, note: string, onOverflow?: BashContext["onOverflow"]): Pick<BashSnapshot, "output" | "truncated" | "incomplete"> {
+    const incomplete = this.head !== undefined;
+    let clean = sanitize(final ? this.raw + this.decoder.decode() : this.raw, !final || this.truncated);
+    if (this.skipLine) clean = clean.replace(/^[^\n]*\n?/, "");
     if (note) clean += (clean && !clean.endsWith("\n") ? "\n" : "") + note;
-    const output = wireTail(clean);
-    return this.truncated || output.length < clean.length ? { output, truncated: true } : { output };
+    if (final && this.head !== undefined) return { output: preview(this.head, clean), truncated: true, incomplete: true };
+    const start = fit(clean, clean.length, OUTPUT_BYTES - 2, true);
+    if (final && start && !this.truncated) onOverflow?.(clean);
+    const output = final && start ? preview(clean, clean) : clean.slice(start);
+    return this.truncated || incomplete || start ? { output, truncated: true } : { output };
   }
 }
 
@@ -96,7 +158,7 @@ function alreadyGone(error: unknown) {
   return (error as NodeJS.ErrnoException | null)?.code === "ESRCH";
 }
 
-export async function runBash(command: string, { cwd, signal, timeout, onUpdate }: BashContext, host = posix): Promise<BashSnapshot> {
+export async function runBash(command: string, { cwd, signal, timeout, onUpdate, onOverflow }: BashContext, host = posix): Promise<BashSnapshot> {
   const start = performance.now();
   const elapsed = () => Math.round(performance.now() - start);
   if (signal.aborted) return { tool: "omp_bash", status: "cancelled", output: "", elapsedMs: 0 };
@@ -202,7 +264,7 @@ export async function runBash(command: string, { cwd, signal, timeout, onUpdate 
     if (childFailed) note += "\nCould not stop the child process.";
     if (outputFailed) note += "\nCould not collect command output.";
     return {
-      tool: "omp_bash", status, pid, elapsedMs: elapsed(), ...capture.snapshot(true, note.trimStart()),
+      tool: "omp_bash", status, pid, elapsedMs: elapsed(), ...capture.snapshot(true, note.trimStart(), outputFailed ? undefined : onOverflow),
       ...(!stopped && !failed && child.exitCode !== null ? { exitCode: child.exitCode } : {}),
     };
   } finally {

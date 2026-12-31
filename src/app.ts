@@ -2644,7 +2644,13 @@ export class AgyOmpApp {
     const once = params.options.find(o => o.kind === "allow_once");
     if (!once || this.pendingPermission || params.sessionId !== this.sessionId || this.childTurn ||
         this.loadingSessionId || !this.busy || this.turnCancelled) return { outcome: "cancelled" };
-    const command = !draft && this.settings.ompBash ? local?.bash?.permission(toolCallId, rawInput) : undefined;
+    const session = !draft && this.settings.ompBash ? local?.bash : undefined;
+    if (session && name != null && name !== tool?.name) return { outcome: "cancelled" };
+    // Reading cached output grants no command permission, even in manual mode.
+    if (tool?.approved !== "denied" && session?.isPage(toolCallId, rawInput)) {
+      return { outcome: "selected", optionId: once.optionId };
+    }
+    const command = session?.permission(toolCallId, rawInput);
     const entry = draft ? local?.drafts?.permission(toolCallId, name && name !== tool?.name ? null : rawInput) : command;
     if (!entry || entry.allowed !== undefined) return { outcome: "cancelled" };
     entry.allowed = false;

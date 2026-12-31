@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runBash, type BashSnapshot } from "../src/tools/bash.ts";
+import { bashPage, runBash, type BashSnapshot } from "../src/tools/bash.ts";
 
 const cwd = realpathSync(mkdtempSync(join(tmpdir(), "agy-bash-")));
 afterAll(() => rmSync(cwd, { recursive: true, force: true }));
@@ -86,16 +86,78 @@ describe.skipIf(process.platform === "win32")("omp_bash", () => {
   test("keeps live and final JSON bounded, including expensive escapes and split surrogate boundaries", async () => {
     const { ctx, updates } = context();
     const row = '界𝄞"\\\t\n';
-    const result = await runBash(`for ((i=0;i<12000;i++)); do printf '%s' '${row}'; done; printf END`, ctx);
+    const overflows: string[] = [];
+    const result = await runBash(`for ((i=0;i<12000;i++)); do printf '%s' '${row}'; done; printf END`, {
+      ...ctx, onOverflow: text => overflows.push(text),
+    });
     expect(result).toMatchObject({ status: "completed", truncated: true, exitCode: 0 });
     expect(result.output).toEndWith(`${row}END`);
-    expect(`${row.repeat(12000)}END`.endsWith(result.output)).toBe(true);
+    expect(result.output).toStartWith(row);
+    expect(result.output).toContain("middle omitted");
+    expect(overflows).toEqual([`${row.repeat(12000)}END`]);
+    let offset = 0;
+    for (;;) {
+      const { output, nextOffset } = bashPage(overflows[0]!, offset);
+      expect(Buffer.byteLength(JSON.stringify(output))).toBeLessThanOrEqual(8400);
+      expect(output).not.toMatch(/[\ud800-\udfff\ufffd]/u);
+      expect(output.length).toBeGreaterThan(0);
+      expect(overflows[0]!.startsWith(output, offset)).toBe(true);
+      offset += output.length;
+      if (nextOffset === undefined) break;
+      expect(nextOffset).toBe(offset);
+    }
+    expect(offset).toBe(overflows[0]!.length);
     for (const snapshot of [...updates, result]) {
       expect(Buffer.byteLength(JSON.stringify(snapshot))).toBeLessThan(8800);
       expect(snapshot.output).not.toMatch(/[\ud800-\udfff\ufffd]/u);
     }
     // One initial receipt, one immediate output and at most ten more per second.
     expect(updates.length).toBeLessThanOrEqual(2 + Math.ceil(result.elapsedMs / 100));
+  });
+
+  test("redacts across reads before splitting pages and does not replay fitting output", async () => {
+    const { ctx, updates } = context();
+    const overflows: string[] = [];
+    const options = { ...ctx, onOverflow: (text: string) => overflows.push(text) };
+    const prefix = "a".repeat(8397) + "\n";
+    const { host, pipe, succeed } = deniedGroup("ESRCH");
+    const done = runBash("read", options, host);
+    const encoder = new TextEncoder();
+    pipe.enqueue(encoder.encode(prefix + "ghp_123456789"));
+    pipe.enqueue(encoder.encode("012345678901\n\x1b]52;c;clipboard\x07END"));
+    pipe.close();
+    succeed();
+    const result = await done;
+    expect(overflows).toEqual([prefix + "[REDACTED:github-token]\nEND"]);
+    for (const snapshot of [...updates, result]) expect(snapshot.output).not.toMatch(/123456789|clipboard/);
+    expect((await runBash("printf '%08398d' 0", options)).truncated).toBeUndefined();
+    expect(overflows).toHaveLength(1);
+  });
+
+  test("over-cap output keeps safe edges but never offers a partial replay", async () => {
+    for (const body of [
+      "row\n".repeat(100000),
+      "-----BEGIN PRIVATE KEY-----\n" + "hidden\n".repeat(60000) + "-----END PRIVATE KEY-----\n",
+      "\x1b]52;c;" + "hidden".repeat(70000) + "\x07\n",
+      "token=\"" + "hidden123".repeat(50000) + "\"\n",
+    ]) {
+      const { ctx, updates } = context();
+      const { host, pipe, succeed } = deniedGroup("ESRCH");
+      const overflows: string[] = [];
+      pipe.enqueue(new TextEncoder().encode("START\n" + body + "END"));
+      pipe.close();
+      succeed();
+      const result = await runBash("read", { ...ctx, onOverflow: text => overflows.push(text) }, host);
+      expect(result).toMatchObject({ status: "completed", incomplete: true, truncated: true });
+      expect(result.output).toStartWith("START\n");
+      expect(result.output).toContain("middle omitted");
+      expect(result.output).toEndWith("END");
+      for (const snapshot of [...updates, result]) {
+        expect(snapshot.output).not.toContain("hidden");
+        expect(Buffer.byteLength(JSON.stringify(snapshot.output))).toBeLessThanOrEqual(8400);
+      }
+      expect(overflows).toEqual([]);
+    }
   });
 
   test("a live output callback can cancel the waiting shell and its TERM-ignoring child", async () => {

@@ -616,6 +616,35 @@ async function bashWorkspace(app: AgyOmpApp) {
 }
 
 const bashTest = test.skipIf(process.platform === "win32");
+bashTest("Bash page permission cannot authorize a different tool, payload, session or command", async () => {
+  await withWorkspace(async app => {
+    const { server, url, start, request, allow } = await bashWorkspace(app);
+    const args = { command: "printf '%10000s' x" };
+    await allow(start("source", args));
+    const { next } = page(await call(url, 1, "omp_bash", args));
+    expect(next.cursor).toBeString();
+    const read = start("page", next);
+    const cancelled = { outcome: "cancelled" } as const;
+    expect(await request({ ...read, name: "mcp_foreign_omp_bash" })).toEqual(cancelled);
+    expect(await request({ ...read, rawInput: { ...next, command: "printf injected" } })).toEqual(cancelled);
+    expect(await request({ ...read, rawInput: { ...next, server: "foreign" } })).toEqual(cancelled);
+    expect(await app["handlePermissionRequest"]({
+      sessionId: "other", toolCall: read, options: [{ optionId: "once", name: "Allow", kind: "allow_once" }],
+    })).toEqual(cancelled);
+
+    const command = start("command", { command: "printf gated" });
+    expect(await request({ ...command, rawInput: next })).toEqual(cancelled);
+    const decision = request(command);
+    expect(app["pendingPermission"]?.hostKind).toBe("bash");
+    expect(await request(read)).toEqual(cancelled);
+    app["resolvePermission"]("deny");
+    expect(await decision).toEqual(cancelled);
+    expect((await call(url, 2, "omp_bash", command.rawInput)).isError).toBeTrue();
+    server.beginTurn();
+    expect(await request(read)).toEqual(cancelled);
+  });
+});
+
 bashTest("YOLO approves matched Bash calls once with or without an upstream prompt, then restores manual approval", async () => {
   await withWorkspace(async app => {
     const { url, start, request } = await bashWorkspace(app);
@@ -687,6 +716,69 @@ bashTest("host commands require a matching live call and one grant per command",
     await allow(start("stale", input));
     server.beginTurn();
     expect((await call(url, 4, "omp_bash", input)).isError).toBeTrue();
+  });
+});
+
+bashTest("Bash cursors replay sanitized output from the beginning without another grant or execution", async () => {
+  await withWorkspace(async (app, cwd) => {
+    const { url, start, allow, request } = await bashWorkspace(app);
+    const input = { command: String.raw`printf X >> runs; printf '\033[31mstart\033[0m\nghp_123456789012345678901234\n'; printf '%18000s' x; printf END; exit 7` };
+    await allow(start("run", input));
+    const result = await call(url, 1, "omp_bash", input);
+    expect(result.isError).toBeTrue();
+    const snapshot = page(result);
+    expect(snapshot).toMatchObject({ status: "failed", exitCode: 7, truncated: true });
+    const first = snapshot.next;
+    expect(first.cursor).toBeString();
+    for (const extra of [input, { background: false }, { timeout: 10 }, { offset: 1 }, { toolSummary: true }]) {
+      expect((await call(url, 2, "omp_bash", { ...first, ...extra })).isError).toBeTrue();
+    }
+    let output = "";
+    let next = first;
+    for (let id = 3; next && id < 10; id++) {
+      const args = { ...next, toolSummary: "Read saved command output" };
+      expect(await request(start(`page-${id}`, args))).toEqual({ outcome: "selected", optionId: "once" });
+      const response = await call(url, id, "omp_bash", args);
+      expect(response.isError).toBeFalsy();
+      const part = page(response);
+      expect(part.tool).toBe("omp_bash");
+      expect(Buffer.byteLength(JSON.stringify(part.output))).toBeLessThanOrEqual(8400);
+      output += part.output;
+      next = part.next;
+    }
+    expect(next).toBeUndefined();
+    expect(output).toBe(`start\n[REDACTED:github-token]\n${"x".padStart(18000)}END`);
+    expect((await call(url, 10, "omp_bash", first)).isError).toBeTrue();
+    expect(await readFile(join(cwd, "runs"), "utf8")).toBe("X");
+  });
+});
+
+bashTest("Bash cursors are private to each conversation and expire on revoke and turn change", async () => {
+  await withWorkspace(async app => {
+    const { server, url, start, allow } = await bashWorkspace(app);
+    const meta = (id: string) => ({
+      "antigravity.google/root_conversation_id": "original", "antigravity.google/conversation_id": id,
+    });
+    const owner = meta("child");
+    const run = async (id: number) => {
+      const input = { command: "printf '%18000s' x" };
+      await allow(start(`run-${id}`, input));
+      return page(await call(url, id, "omp_bash", input, owner)).next;
+    };
+    const first = await run(1);
+    for (const other of [undefined, meta("original"), meta("sibling")]) {
+      expect((await call(url, 2, "omp_bash", first, other)).isError).toBeTrue();
+    }
+    const second = page(await call(url, 3, "omp_bash", first, owner)).next;
+    expect(second.cursor).not.toBe(first.cursor);
+    app["settings"].ompBash = false;
+    server.revokeDisabled();
+    app["settings"].ompBash = true;
+    expect((await call(url, 4, "omp_bash", second, owner)).isError).toBeTrue();
+
+    const fresh = await run(5);
+    server.beginTurn();
+    expect((await call(url, 6, "omp_bash", fresh, owner)).isError).toBeTrue();
   });
 });
 

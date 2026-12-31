@@ -5,6 +5,8 @@ import type { RegisteredTool } from "./omp-tools.ts";
 
 const guidance = [
   "Follow the user's requested format and language. Keep simple answers direct; no boilerplate.",
+  "Keep a document or report plan brief (aim for 5 bullets): scope, source evidence by path and line range or Git refs, format, destination, verification. Reference sources instead of copying them or repeating constraints. Leave wording to the executor unless the user explicitly requests a full draft. Preserve approvals.",
+  "For Git history or release tags, use focused Git queries (tag, log, show) instead of workspace search. Limit ranges and fields; avoid combining large outputs.",
   "For a task that needs multiple tool rounds, give the user a short progress message in their language BEFORE the first tool call, then after each 2-3 rounds of work and before starting a new phase.",
   "Put each update in normal assistant response text visible to the user, followed by the next tool call in the same turn. Do not put updates in thoughts, tool descriptions or files. State a concrete finding and what comes next, in one sentence. Do not wait for a reply.",
   "Skip updates for simple single-step tasks or when the user requests only the result, a strict output format, or silence. Never expose private reasoning.",
@@ -26,7 +28,7 @@ function workspaceGuidance(tools: readonly RegisteredTool[]): string {
     const grep = tools.includes("omp_grep") ? "omp_grep" : "native text search";
     const glob = tools.includes("omp_glob") ? "omp_glob" : "native file search";
     routes.push(
-      "Locating behavior, architecture or cross-file flows: call omp_find FIRST, before listing files. Describe behavior; pass likely identifiers as grep_keywords. Skip for known locations or exact lookups.",
+      "Investigating unfamiliar code, docs, architecture or cross-file behavior: call omp_find FIRST, before listing files. No wildcard inventory. Describe the question; pass likely identifiers as grep_keywords. Skip for known files, exact names or Git history and tags.",
       `Find unavailable, timeout, failure or no useful hits: switch to ${grep} for identifiers or ${glob} for filenames in scope. Use hits and lexicalFallback first; only fill gaps in partial results. Never repeat the same Find.`,
     );
   }
@@ -37,7 +39,7 @@ function workspaceGuidance(tools: readonly RegisteredTool[]): string {
   if (tools.includes("omp_ast_grep")) routes.push("Structural code patterns: omp_ast_grep.");
   if (routes.length) {
     routes.unshift("Workspace lookup: use these read-only MCP tools (server omp) instead of native lookups or shell (cat, rg, find) when available.");
-    routes.push("Merge next into the original arguments to continue.");
+    routes.push("For these read-only lookups only, merge next into the original arguments to continue.");
   }
   const write = tools.includes("omp_write");
   const edit = tools.includes("omp_edit");
@@ -47,6 +49,7 @@ function workspaceGuidance(tools: readonly RegisteredTool[]): string {
   }
   if (tools.includes("omp_bash")) {
     routes.push("Use omp_bash (server omp) instead of run_command for non-interactive Git commands, builds and tests. Host Bash runs outside the agy sandbox. Use background=true only for requested background jobs; do not append &.");
+    routes.push("For clipped output with next.cursor, call omp_bash with {cursor: next.cursor} alone to replay from the start, then follow each next.cursor. Never resend the command to page.");
   }
   if (write || edit) {
     routes.push(

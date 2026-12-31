@@ -10,7 +10,7 @@ const pageSchema = {
   offset: { type: "integer", minimum: 0, description: "Skip this many matching lines or files" },
   hidden: { type: "boolean", description: "Include hidden files, still honoring ignore rules and excluding credentials" },
 };
-const globSchema = { type: "string", description: "Glob relative to the search directory, e.g. **/*.{ts,tsx}. Bare names match at any depth." };
+const globSchema = { type: "string", description: "Use ./* for top-level files only. Bare patterns like * or *.ts match recursively. Paths with / are relative to the search directory." };
 
 // Charge the envelope once, then only the new array entries and separators.
 function room<N extends ToolName>(name: N, details: ToolDetails[N]) {
@@ -148,10 +148,10 @@ function findTool(localSearch: () => boolean): Tool<"omp_find"> {
     : "use native text or filename search in the same scope; do not repeat Find.";
   return {
     name: "omp_find",
-    description: "First lookup for behavior, architecture or implementation at unknown locations. Describe the behavior, not an exact string or filename. Uses OMP's configured model and may incur provider charges. Use partial hits before switching to literal search.",
+    description: "Call first for unfamiliar code, docs, architecture or cross-file behavior. Ask a focused question instead of taking a wildcard inventory. Skip for exact names, known files or Git history and release tags. Use partial hits before literal search. OMP's configured model may incur provider charges.",
     inputSchema: {
       type: "object", additionalProperties: false, required: ["query"], properties: {
-        query: { type: "string", description: "Behavior or implementation to locate" }, path: pathSchema,
+        query: { type: "string", description: "Question about code, architecture or documentation to locate" }, path: pathSchema,
         grep_keywords: { type: "array", items: { type: "string" }, description: "Likely literal identifiers for lexical search; omit if unknown." },
       },
     },
@@ -229,18 +229,21 @@ function searchOptions(args: Record<string, unknown>) {
 
 async function localScope(ctx: ToolContext, path: unknown, kind: "directory" | "either", filter: unknown, hidden: boolean) {
   let glob: Bun.Glob | undefined;
+  let shallow = false;
   if (filter !== undefined) {
-    const value = argument(filter, "glob").replace(/^\.\//, "");
+    const pattern = argument(filter, "glob");
+    const value = pattern.replace(/^\.\//, "");
+    shallow = pattern !== value && !value.includes("/") && !value.includes("**");
     if (!allowedPath(value) || /^[!~]|^[a-z]:[\\/]/i.test(value)) throw new Error("Expected a relative workspace glob");
     // A positive rg --glob overrides ignore files. Match only the paths rg already admitted instead.
-    glob = new Bun.Glob(value.includes("/") ? value : `**/${value}`);
+    glob = new Bun.Glob(pattern.includes("/") ? value : `**/${value}`);
   }
   const { target, rel, isFile } = await scope(ctx, path, kind);
   // Walk only a verified directory. Explicit filenames must still pass its ignore rules.
   const file = isFile ? basename(target) : undefined;
   const prefix = isFile ? posix.dirname(rel) : rel;
   const flags = hidden ? ["--hidden"] : [];
-  if (isFile) flags.push("--max-depth=1");
+  if (isFile || shallow) flags.push("--max-depth=1");
   return {
     cwd: isFile ? dirname(target) : target, signal: ctx.signal, flags, scopePath: rel,
     pathFor(name: string | undefined) {
@@ -256,7 +259,7 @@ async function localScope(ctx: ToolContext, path: unknown, kind: "directory" | "
 function glob(rg: string): Tool<"omp_glob"> {
   return {
     name: "omp_glob",
-    description: "Find workspace files by glob. Returns workspace-relative paths in path order. Honors ignore files and skips symlinks.",
+    description: "Find files by name or path, not for broad investigation. For top-level files use ./*, not recursive *. Returns sorted workspace-relative paths. Honors ignore files and skips symlinks.",
     inputSchema: {
       type: "object", additionalProperties: false, required: ["pattern"], properties: {
         ...pageSchema, pattern: globSchema, path: { type: "string", description: "Workspace-relative directory (default: workspace root)" },

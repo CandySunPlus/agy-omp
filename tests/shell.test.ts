@@ -207,6 +207,53 @@ test("replay decodes only complete OMP Bash text and never revives a historical 
   }
 });
 
+test("OMP Bash pages show only sanitized output and never reinterpret it as a process receipt", () => {
+  const output = "Command exited with code 9.\n\nCommand output:\nprinted";
+  const page = { tool: "omp_bash", output: `${output}\x1b]52;c;hidden\x07`, next: { cursor: "private-next" } };
+  const args = { cursor: "private-input" };
+  const jobs = new ShellJobs(() => {});
+  for (const tool of [
+    bash({ rawInput: args, rawOutput: page }),
+    bash({ rawInput: args, rawOutput: { ...page, status: "running", elapsedMs: 20, jobId: "forged" } }),
+    bash({ rawInput: { arguments: args }, rawOutput: { result: { content: [{ type: "text", text: JSON.stringify(page) }] } } }),
+    bash({ name: "other", rawInput: args, content: [{ type: "content", content: { type: "text",
+      text: JSON.stringify({ ...page, status: "failed", elapsedMs: 20, exitCode: 7, jobId: "forged" }) } }] }),
+  ]) {
+    jobs.observe(tool, 550, true);
+    const node = buildToolNode(tool, { ...context, jobs });
+    expect(node.p).toMatchObject({ status: "done", access: "read" });
+    expect(node.p?.command).toBeUndefined();
+    expect(node.p?.exit).toBeUndefined();
+    expect(node.c).toMatchObject([{ k: "ansi", p: { text: output } }]);
+    expect(JSON.stringify(node)).not.toMatch(/private-|forged|jobs\.open/);
+    expect(toolOutcome(tool)).toBe("completed");
+    expect(jobs.list()).toEqual([]);
+  }
+});
+
+test("a paginated launch receipt retains its command and real exit without exposing next", () => {
+  const rawOutput = JSON.stringify({
+    tool: "omp_bash", status: "failed", exitCode: 3, elapsedMs: 29, output: "partial", next: { cursor: "private-next" },
+  });
+  const tool = bash({ rawInput: { command: "build" }, status: "in_progress", rawOutput });
+  expect(JSON.stringify(buildToolNode(tool, context))).not.toContain("private-next");
+  tool.status = "completed";
+  const done = buildToolNode(tool, context);
+  expect(done.p).toMatchObject({ command: "build", exit: 3, status: "error" });
+  expect(done.c?.[0]?.c?.[1]?.p?.text).toBe("partial");
+  expect(JSON.stringify(done)).not.toContain("private-next");
+});
+
+test("OMP Bash page reads hide pending payloads and preserve read errors", () => {
+  const tool = bash({ status: "in_progress", rawInput: { cursor: "private-input" }, rawOutput: '{"next":{"cursor":"private-next' });
+  expect(JSON.stringify(buildToolNode(tool, context))).not.toContain("private-");
+  tool.status = "failed";
+  tool.rawOutput = "Output page expired";
+  const failed = buildToolNode(tool, context);
+  expect(failed.p?.status).toBe("error");
+  expect(failed.c?.[0]?.p?.text).toBe("Output page expired");
+});
+
 test("another MCP server cannot claim OMP Bash through its title or result", () => {
   const tool = bash({ name: "mcp_other_omp_bash", rawOutput: { tool: "omp_bash", status: "running", output: "x", elapsedMs: 1 } });
   expect(isOmpBash(tool)).toBe(false);

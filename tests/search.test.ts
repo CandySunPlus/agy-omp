@@ -101,6 +101,17 @@ local("bare and directory globs paginate deterministically and never interpret f
   expect((await glob.run({ pattern: "src/**/*.ts" }, ctx)).details.files).toEqual(["src/b.ts"]);
 });
 
+local("explicit ./ globs stay at the search root while bare names still recurse", async () => {
+  const ctx = workspace();
+  mkdirSync(join(ctx.cwd, "src/sub"));
+  for (const path of ["top.ts", "src/a.ts", "src/sub/b.ts"]) writeFileSync(join(ctx.cwd, path), "needle");
+  expect((await glob.run({ pattern: "./*", limit: 1 }, ctx)).details).toMatchObject({ files: ["top.ts"], truncated: false });
+  expect((await glob.run({ path: "src", pattern: "./*.ts" }, ctx)).details.files).toEqual(["src/a.ts"]);
+  expect((await glob.run({ path: "src", pattern: "*" }, ctx)).details.files).toEqual(["src/a.ts", "src/sub/b.ts"]);
+  expect((await glob.run({ pattern: "./**/*.ts" }, ctx)).details.files).toEqual(["src/a.ts", "src/sub/b.ts", "top.ts"]);
+  expect((await grep.run({ pattern: "needle", glob: "./*.ts" }, ctx)).details.matches.map(m => m.path)).toEqual(["top.ts"]);
+});
+
 local("glob's byte-limited pages preserve sorted, escaped Unicode paths exactly once", async () => {
   const ctx = workspace();
   const paths = Array.from({ length: 80 }, (_, i) => `src/${String(i).padStart(2, "0")}-${'字"'.repeat(45)}.ts`);

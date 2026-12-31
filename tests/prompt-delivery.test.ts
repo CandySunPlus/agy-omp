@@ -221,6 +221,10 @@ test("only new, capable ACP sessions receive guidance; user turns and replay sta
       "_meta.antigravity.systemPrompt.append",
       expect.stringContaining("progress message"),
     );
+    expect(calls[1]).toHaveProperty(
+      "_meta.antigravity.systemPrompt.append",
+      expect.stringMatching(/document or report plan.*scope.*source evidence.*format.*destination.*verification.*wording to the executor.*explicitly requests/),
+    );
     const caps = { _meta: { antigravity: { systemPrompt: { append: true } } } };
     const routes = (tools: Parameters<typeof newSessionGuidance>[3]) =>
       newSessionGuidance(caps, undefined, false, tools)._meta?.antigravity?.systemPrompt?.append;
@@ -231,7 +235,8 @@ test("only new, capable ACP sessions receive guidance; user turns and replay sta
     expect(localOnly).not.toMatch(/omp_find|omp_lsp|omp_ast_grep/);
     expect(localOnly).toContain("omp_read");
     const both = routes(["omp_find", "omp_read", "omp_glob", "omp_grep", "omp_lsp", "omp_ast_grep"]);
-    expect(both).toMatch(/omp_find.*before listing/);
+    expect(both).toMatch(/unfamiliar code, docs, architecture.*omp_find FIRST.*before listing.*No wildcard inventory/);
+    expect(both).toMatch(/Skip for known files, exact names or Git history and tags/);
     expect(both).toMatch(/timeout.*omp_grep.*omp_glob/);
     expect(both).toMatch(/definitions.*omp_lsp/);
     expect(both).toMatch(/Structural.*omp_ast_grep/);
@@ -239,7 +244,11 @@ test("only new, capable ACP sessions receive guidance; user turns and replay sta
     const bash = routes(["omp_bash"]);
     expect(bash).toMatch(/omp_bash.*run_command/);
     expect(bash).not.toMatch(/read-only MCP|omp_find|omp_read/);
-    expect(both).not.toContain("omp_bash");
+    expect(bash).toMatch(/Git history or release tags.*focused Git queries.*avoid combining large outputs/);
+    expect(both).not.toMatch(/omp_bash|next\.cursor/);
+    const mixed = routes(["omp_read", "omp_bash"]);
+    expect(mixed).toMatch(/read-only lookups only.*merge next/);
+    expect(mixed).toMatch(/omp_bash with \{cursor: next\.cursor\} alone.*from the start.*Never resend the command/);
     const prompt: AcpContentBlock[] = [{ type: "text", text: "/review changes" }];
     await client.prompt("s", prompt);
     expect(calls[2]).toEqual({ sessionId: "s", prompt: [{ type: "text", text: "/review changes" }] });

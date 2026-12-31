@@ -1,5 +1,5 @@
 import { detectSecretsInText, redactSecretsInText } from "../editor/secrets.ts";
-import { isBashSnapshot, isOmpBash, type ShellResult, shellResult, shellText } from "../ui/shell.ts";
+import { isOmpBash, type ShellResult, shellResult, shellText } from "../ui/shell.ts";
 import { record } from "../ui/tool-input.ts";
 import type { ToolBlock } from "../ui/transcript.ts";
 
@@ -111,9 +111,10 @@ export class ShellJobs {
   }
 
   private observeLocal(tool: ToolBlock, now: number, liveTurn: boolean): void {
-    const snapshot = tool.rawOutput;
-    // Text receipts may represent past dispatches. Never attach controls to them.
-    if (!isBashSnapshot(snapshot) || tool.pendingApproval || tool.approved === "denied") return;
+    // Only direct process snapshots, never a page or a replayed text receipt, own controls.
+    if (tool.pendingApproval || tool.approved === "denied") return;
+    const snapshot = shellResult(tool).bash;
+    if (!snapshot || snapshot !== tool.rawOutput) return;
     const id = tool.toolCallId;
     let job = this.byCall.get(id);
     if (!job) {

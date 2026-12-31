@@ -1326,6 +1326,29 @@ function buildBashToolNode(
   ctx: TranscriptContext,
   locale: Locale,
 ): TspNode {
+  const text = output.text;
+  const runChildren: TspNode[] = [];
+  if (text) {
+    runChildren.push({
+      id: `${baseId}.run.output`,
+      k: "ansi",
+      p: { text, key: "output", role: "omp.tool.bash.output", follow: true, preview: { lines: previewLines } },
+    });
+  }
+  if (output.page) {
+    return {
+      id: baseId, k: "tool",
+      p: {
+        name: "bash", key: `tool:${tool.toolCallId}`, role: "omp.tool.bash",
+        title: t(locale, "transcript.tool.bash"), target: t(locale, "jobs.output"), targetKind: "text",
+        status: tspStatus, access: "read", frame: "card", collapsible: true,
+        collapsed: !ctx.toolsExpandedAll, preview: "children",
+        tools: [{ id: "copy", label: t(locale, "common.copy") }],
+        ...(tool.pendingApproval ? buildInlineApprovalProps(tool.pendingApproval, locale) : {}),
+      },
+      c: runChildren,
+    };
+  }
   const input = record(tool.rawInput) ?? {};
   const raw = record(tool.rawOutput) ?? {};
   const local = isOmpBash(tool);
@@ -1359,16 +1382,8 @@ function buildBashToolNode(
     took = job.endedAt === undefined ? undefined : Math.max(0, job.endedAt - job.startedAt);
     age = took === undefined ? Math.max(0, ctx.now - job.startedAt) : undefined;
   }
-  const text = output.text;
   const source = shellInput(`${baseId}.run.input`, tool, commandText, cwd, !!ctx.supportsShellKind && !!command, tspStatus === "running");
-  const runChildren: TspNode[] = [source];
-  if (text) {
-    runChildren.push({
-      id: `${baseId}.run.output`,
-      k: "ansi",
-      p: { text, key: "output", role: "omp.tool.bash.output", follow: true, preview: { lines: previewLines } },
-    });
-  }
+  runChildren.unshift(source);
 
   const failed = tspStatus === "error";
   const tone = failed ? (timedOut ? "warning" : "error") : undefined;
