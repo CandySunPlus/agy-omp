@@ -43,7 +43,8 @@ test("counts all lines after the cap and resumes at the first omitted line", asy
 
 test("fits the serialized path, escapes and complete lines while retaining the requested end", async () => {
   const { cwd, read } = fixture("");
-  const path = '中文"'.repeat(30) + ".md";
+  const longName = '中文"'.repeat(30);
+  const path = (process.platform === "win32" ? longName.replaceAll('"', "-") : longName) + ".md";
   const lines = Array.from({ length: 100 }, (_, i) => `${i} ${'\\\t"中𠮷'.repeat(20)}`);
   writeFileSync(join(cwd, path), lines.join("\r\n"));
   let start = 3;

@@ -74,8 +74,12 @@ function remove(dir: Directory, name: string, directory = false) {
   else unlinkSync(child(dir, name));
 }
 
-function same(a: BigIntStats | undefined, b: BigIntStats) {
-  return a?.ino === b.ino && a.dev === b.dev && a.birthtimeNs === b.birthtimeNs;
+function same(a: BigIntStats | undefined, b: BigIntStats, moved = false) {
+  // NTFS name tunneling can give a renamed file the previous destination's creation time.
+  // Only our immediate post-move check may tolerate this; the volume/file ID must match,
+  // and every ordinary snapshot (including directories and approvals) retains birthtime.
+  return a?.ino === b.ino && a.dev === b.dev &&
+    ((moved && process.platform === "win32") || a.birthtimeNs === b.birthtimeNs);
 }
 
 function checkDirectory(dir: Directory) {
@@ -125,7 +129,7 @@ function release(dir: Directory) {
 
 function checkFile(actual: BigIntStats | undefined, expected: BigIntStats, moved = false): BigIntStats {
   // Moving changes ctime, but not the inode, permissions, size or mtime.
-  if (!actual?.isFile() || actual.nlink !== 1n || !same(actual, expected) || actual.size !== expected.size ||
+  if (!actual?.isFile() || actual.nlink !== 1n || !same(actual, expected, moved) || actual.size !== expected.size ||
       actual.mode !== expected.mode || actual.mtimeNs !== expected.mtimeNs || (!moved && actual.ctimeNs !== expected.ctimeNs)) {
     throw new Error("Draft file changed or was replaced");
   }
