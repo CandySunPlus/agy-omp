@@ -93,7 +93,7 @@ function excerpt(source: string, path: string, start: number, last: number, colu
 
 export const readTool: Tool<"omp_read"> = {
   name: "omp_read",
-  description: "Read a workspace UTF-8 file by inclusive 1-based lines. Up to 500 lines per page; merge next into the original args until absent, keeping end. Only oversized lines split across pages. File limit 8 MiB; symlinks and credentials blocked.",
+  description: "Read workspace UTF-8 text by inclusive 1-based lines. Set start and end to the smallest needed range around a hit, not the whole file. Up to 500 lines per page; only if evidence is missing, merge next into the original args, keeping end. Only oversized lines split. File limit 8 MiB; symlinks and credentials blocked.",
   inputSchema: {
     type: "object",
     properties: {

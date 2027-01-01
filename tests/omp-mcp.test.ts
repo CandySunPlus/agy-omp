@@ -6,7 +6,7 @@ import type { AcpMcpServer, AcpToolCallData } from "../src/acp/types.ts";
 import * as runtime from "../src/omp/runtime.ts";
 import { readTool } from "../src/tools/read.ts";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { OmpTools, registeredTools } from "../src/acp/omp-tools.ts";
 import { newSessionGuidance } from "../src/acp/conversation.ts";
@@ -428,6 +428,7 @@ test("the streamed batch, review and committed bytes agree, and the next ticket 
     expect(await permission).toEqual({ outcome: "selected", optionId: "once" });
     const result = page(await call(url, 1, "omp_write", args));
     expect(result.paths).toEqual(paths);
+    expect(result).not.toHaveProperty("resolvedPaths");
     expect(result.nextTicket).not.toBe(ticket);
     expect(await readFile(join(cwd, paths[0]!), "utf8")).toBe(md + "\n");
     expect(await readFile(join(cwd, paths[1]!), "utf8")).toBe("one\r\ntwo");
@@ -454,6 +455,129 @@ test("the streamed batch, review and committed bytes agree, and the next ticket 
     await turn;
     expect(app["items"].filter(i => i.kind === "reply").at(-1)?.text).toBe("Done.");
     expect(app["items"].filter(i => i.kind === "tool" && i.data.draft)).toHaveLength(2);
+  });
+});
+
+async function withExternalDraft(run: (app: AgyOmpApp, cwd: string, path: string) => Promise<void>) {
+  await withWorkspace(async (app, cwd) => {
+    const outside = await mkdtemp(join(await realpath(tmpdir()), "agy-outside-"));
+    try {
+      await run(app, cwd, join(outside, "notes.txt"));
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+}
+
+// Run home-relative drafts in a child so concurrent tests never see a temporary HOME.
+function homeDraftTest(name: string, run: (app: AgyOmpApp, cwd: string, path: string) => Promise<void>) {
+  test(name, async () => {
+    const home = process.env.AGY_TEST_DRAFT_HOME;
+    if (home) {
+      expect(homedir()).toBe(home);
+      return withWorkspace((app, cwd) => run(app, cwd, join(home, "notes.txt")));
+    }
+    const outside = await mkdtemp(join(await realpath(tmpdir()), "agy-draft-home-"));
+    try {
+      const child = Bun.spawnSync([process.execPath, "test", import.meta.path, "-t", name], {
+        env: { ...process.env, HOME: outside, USERPROFILE: outside, AGY_TEST_DRAFT_HOME: outside },
+      });
+      if (child.exitCode !== 0) throw new Error(child.stdout.toString() + child.stderr.toString());
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+}
+
+homeDraftTest("an external write and edit each need a fresh decision, with full paths inline and in the modal",
+  async (app, cwd, path) => {
+    const { server, message, emit, url } = await draftWorkspace(app);
+    app["inFlightPrompts"].add(1);
+    server.beginTurn();
+    const ticket = server.beginDraft()!;
+    const write = { ticket, paths: ["local.txt", "~/notes.txt"] };
+    message(write.paths.map(p => `<<<WRITE ${ticket} ${p}>>>\nfirst\n<<<END ${ticket}>>>`).join("\n"));
+    const decision = emit("write", "write", write)();
+    const warning = app["t"]("draft.reviewExternal");
+    const card = app["buildRegions"]().main.c!.find(node => node.p?.role === "omp.tool.write")!;
+    expect(card.p).toMatchObject({ status: "ask", ask: { text: warning, always: false } });
+    expect(card.c?.[2]?.p?.spans).toContainEqual({ t: path, s: "path" });
+    expect(app["pendingPermission"]?.options.map(o => o.kind)).toEqual(["allow_once", "reject_once"]);
+    expect(await Bun.file(path).exists()).toBeFalse();
+    app["resolvePermission"]("option", "once");
+    expect(await decision).toEqual({ outcome: "selected", optionId: "once" });
+    const receipt = page(await call(url, 1, "omp_write", write));
+    expect(receipt.paths).toEqual(write.paths);
+    expect(receipt.resolvedPaths).toEqual(["local.txt", path]);
+    expect(await readFile(join(cwd, "local.txt"), "utf8")).toBe("first\n");
+    expect(await readFile(path, "utf8")).toBe("first\n");
+    app["handleSessionUpdate"]("original", { sessionUpdate: "tool_call_update", toolCallId: "write", status: "completed" });
+
+    // With no upstream permission request, the host must still review the new ticket.
+    app["settings"].permissionStyle = "modal";
+    const edit = { ticket: receipt.nextTicket, paths: ["~/notes.txt"] };
+    message(`<<<EDIT ${edit.ticket} ${edit.paths[0]}>>>\nfirst\n<<<WITH ${edit.ticket}>>>\nsecond\n<<<END ${edit.ticket}>>>`);
+    emit("edit", "edit", edit);
+    const ready = Promise.withResolvers<void>();
+    app["scheduleRender"] = () => { if (app["pendingPermission"]) ready.resolve(); };
+    const result = call(url, 2, "omp_edit", edit);
+    await Promise.race([ready.promise, result]);
+    const modal = JSON.stringify(app["buildRegions"]().layer);
+    expect(modal).toContain(warning);
+    expect(modal).toContain(path);
+    expect(await readFile(path, "utf8")).toBe("first\n");
+    app["resolvePermission"]("option", "once");
+    expect(page(await result)).toMatchObject({ paths: edit.paths, resolvedPaths: [path] });
+    expect(await readFile(path, "utf8")).toBe("second\n");
+    expect((await call(url, 3, "omp_edit", edit)).isError).toBeTrue();
+  });
+
+homeDraftTest("denying or cancelling an external batch leaves both targets untouched",
+  async (app, cwd, path) => {
+    const { server, message, emit, url } = await draftWorkspace(app);
+    app["inFlightPrompts"].add(1);
+    app["acp"].cancel = () => {};
+    for (const [id, reason] of ["deny", "cancel"].entries()) {
+      server.beginTurn();
+      const ticket = server.beginDraft()!;
+      const args = { ticket, paths: ["local.txt", "~/notes.txt"] };
+      message(args.paths.map(p => `<<<WRITE ${ticket} ${p}>>>\ntext\n<<<END ${ticket}>>>`).join("\n"));
+      const decision = emit(reason, "write", args)();
+      expect(app["pendingPermission"]?.overlay.title).toBe(app["t"]("draft.reviewExternal"));
+      if (reason === "deny") app["resolvePermission"]("deny");
+      else app["cancelTurn"]();
+      expect(await decision).toEqual({ outcome: "selected", optionId: "deny" });
+      const result = await call(url, id, "omp_write", args);
+      expect(result.isError).toBeTrue();
+      expect(JSON.stringify(result)).not.toContain("resolvedPaths");
+      expect(result.content[0].text).not.toContain(path);
+      expect(await Bun.file(join(cwd, "local.txt")).exists()).toBeFalse();
+      expect(await Bun.file(path).exists()).toBeFalse();
+    }
+  });
+
+test("switching to YOLO approves the pending external write and auto-approves a subsequent host edit", async () => {
+  await withExternalDraft(async (app, _cwd, path) => {
+    const { server, message, emit, url } = await draftWorkspace(app);
+    app["inFlightPrompts"].add(1);
+    server.beginTurn();
+    const ticket = server.beginDraft()!;
+    const args = { ticket, paths: [path] };
+    message(`<<<WRITE ${ticket} ${path}>>>\nfirst\n<<<END ${ticket}>>>`);
+    const decision = emit("write", "write", args)();
+    expect(app["pendingPermission"]?.hostKind).toBe("draft");
+    await app["selectMode"]("yolo", false);
+    expect(app["pendingPermission"]).toBeNull();
+    expect(await decision).toEqual({ outcome: "selected", optionId: "once" });
+    const receipt = page(await call(url, 1, "omp_write", args));
+    expect(await readFile(path, "utf8")).toBe("first\n");
+    app["handleSessionUpdate"]("original", { sessionUpdate: "tool_call_update", toolCallId: "write", status: "completed" });
+    const edit = { ticket: receipt.nextTicket, paths: [path] };
+    message(`<<<EDIT ${edit.ticket} ${path}>>>\nfirst\n<<<WITH ${edit.ticket}>>>\nsecond\n<<<END ${edit.ticket}>>>`);
+    emit("edit", "edit", edit);
+    expect(page(await call(url, 2, "omp_edit", edit)).paths).toEqual(edit.paths);
+    expect(await readFile(path, "utf8")).toBe("second\n");
+    expect(app["pendingPermission"]).toBeNull();
   });
 });
 
@@ -616,6 +740,35 @@ async function bashWorkspace(app: AgyOmpApp) {
 }
 
 const bashTest = test.skipIf(process.platform === "win32");
+bashTest("Bash page permission cannot authorize a different tool, payload, session or command", async () => {
+  await withWorkspace(async app => {
+    const { server, url, start, request, allow } = await bashWorkspace(app);
+    const args = { command: "printf '%10000s' x" };
+    await allow(start("source", args));
+    const { next } = page(await call(url, 1, "omp_bash", args));
+    expect(next.cursor).toBeString();
+    const read = start("page", next);
+    const cancelled = { outcome: "cancelled" } as const;
+    expect(await request({ ...read, name: "mcp_foreign_omp_bash" })).toEqual(cancelled);
+    expect(await request({ ...read, rawInput: { ...next, command: "printf injected" } })).toEqual(cancelled);
+    expect(await request({ ...read, rawInput: { ...next, server: "foreign" } })).toEqual(cancelled);
+    expect(await app["handlePermissionRequest"]({
+      sessionId: "other", toolCall: read, options: [{ optionId: "once", name: "Allow", kind: "allow_once" }],
+    })).toEqual(cancelled);
+
+    const command = start("command", { command: "printf gated" });
+    expect(await request({ ...command, rawInput: next })).toEqual(cancelled);
+    const decision = request(command);
+    expect(app["pendingPermission"]?.hostKind).toBe("bash");
+    expect(await request(read)).toEqual(cancelled);
+    app["resolvePermission"]("deny");
+    expect(await decision).toEqual(cancelled);
+    expect((await call(url, 2, "omp_bash", command.rawInput)).isError).toBeTrue();
+    server.beginTurn();
+    expect(await request(read)).toEqual(cancelled);
+  });
+});
+
 bashTest("YOLO approves matched Bash calls once with or without an upstream prompt, then restores manual approval", async () => {
   await withWorkspace(async app => {
     const { url, start, request } = await bashWorkspace(app);
@@ -687,6 +840,76 @@ bashTest("host commands require a matching live call and one grant per command",
     await allow(start("stale", input));
     server.beginTurn();
     expect((await call(url, 4, "omp_bash", input)).isError).toBeTrue();
+  });
+});
+
+bashTest("Bash cursors fill only the omitted middle without another grant or execution", async () => {
+  await withWorkspace(async (app, cwd) => {
+    const { url, start, allow, request } = await bashWorkspace(app);
+    const marker = "\n[... middle omitted ...]\n";
+    const input = { command: `printf X >> runs; printf '\\033[31m𝄞start\\033[0m${marker}'; printf '%9000s' x; printf '\\nghp_123456789012345678901234\\n'; printf '%9000s' y; printf '${marker}界END'; exit 7` };
+    await allow(start("run", input));
+    const result = await call(url, 1, "omp_bash", input);
+    expect(result.isError).toBeTrue();
+    const snapshot = page(result);
+    expect(snapshot).toMatchObject({ status: "failed", exitCode: 7, truncated: true });
+    const { start: from, end } = snapshot.omitted;
+    expect(snapshot.output.slice(from, end)).toBe(marker);
+    const head = snapshot.output.slice(0, from);
+    const tail = snapshot.output.slice(end);
+    expect(head).toStartWith(`𝄞start${marker}`);
+    expect(tail).toEndWith(`${marker}界END`);
+    const first = snapshot.next;
+    expect(first.cursor).toBeString();
+    for (const extra of [input, { background: false }, { timeout: 10 }, { offset: 1 }, { toolSummary: true }]) {
+      expect((await call(url, 2, "omp_bash", { ...first, ...extra })).isError).toBeTrue();
+    }
+    let output = "";
+    let next = first;
+    for (let id = 3; next && id < 10; id++) {
+      const args = { ...next, toolSummary: "Read saved command output" };
+      expect(await request(start(`page-${id}`, args))).toEqual({ outcome: "selected", optionId: "once" });
+      const response = await call(url, id, "omp_bash", args);
+      expect(response.isError).toBeFalsy();
+      const part = page(response);
+      expect(part.tool).toBe("omp_bash");
+      expect(Buffer.byteLength(JSON.stringify(part.output))).toBeLessThanOrEqual(8400);
+      output += part.output;
+      next = part.next;
+    }
+    expect(next).toBeUndefined();
+    expect(head + output + tail).toBe(`𝄞start${marker}${"x".padStart(9000)}\n[REDACTED:github-token]\n${"y".padStart(9000)}${marker}界END`);
+    expect((await call(url, 10, "omp_bash", first)).isError).toBeTrue();
+    expect(await readFile(join(cwd, "runs"), "utf8")).toBe("X");
+  });
+});
+
+bashTest("Bash cursors are private to each conversation and expire on revoke and turn change", async () => {
+  await withWorkspace(async app => {
+    const { server, url, start, allow } = await bashWorkspace(app);
+    const meta = (id: string) => ({
+      "antigravity.google/root_conversation_id": "original", "antigravity.google/conversation_id": id,
+    });
+    const owner = meta("child");
+    const run = async (id: number) => {
+      const input = { command: "printf '%18000s' x" };
+      await allow(start(`run-${id}`, input));
+      return page(await call(url, id, "omp_bash", input, owner)).next;
+    };
+    const first = await run(1);
+    for (const other of [undefined, meta("original"), meta("sibling")]) {
+      expect((await call(url, 2, "omp_bash", first, other)).isError).toBeTrue();
+    }
+    const second = page(await call(url, 3, "omp_bash", first, owner)).next;
+    expect(second.cursor).not.toBe(first.cursor);
+    app["settings"].ompBash = false;
+    server.revokeDisabled();
+    app["settings"].ompBash = true;
+    expect((await call(url, 4, "omp_bash", second, owner)).isError).toBeTrue();
+
+    const fresh = await run(5);
+    server.beginTurn();
+    expect((await call(url, 6, "omp_bash", fresh, owner)).isError).toBeTrue();
   });
 });
 

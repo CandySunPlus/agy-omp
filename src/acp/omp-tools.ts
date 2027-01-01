@@ -100,7 +100,8 @@ export class OmpTools extends LocalMcp {
   protected async call(name: string, args: Record<string, unknown>, signal: AbortSignal, meta?: Record<string, unknown>) {
     if (!this.allowed(name)) throw new Error("Tool disabled in settings");
     const root = meta?.["antigravity.google/root_conversation_id"];
-    const child = root && root !== meta?.["antigravity.google/conversation_id"];
+    const conversation = meta?.["antigravity.google/conversation_id"];
+    const child = root && root !== conversation;
     if (name === "omp_write" || name === "omp_edit") {
       if (!this.drafts || child) throw new Error("Only the main conversation can submit drafts.");
       const receipt = await this.drafts.call(name === "omp_write" ? "write" : "edit", args, signal);
@@ -114,10 +115,11 @@ export class OmpTools extends LocalMcp {
       return { content: [{ type: "text", text }] };
     }
     if (name === "omp_bash" && this.bash) {
-      const state = await this.bash.call(args, signal);
+      // Children share the endpoint and root ID, but not captured command output.
+      const state = await this.bash.call(args, signal, JSON.stringify([root, conversation]));
       const text = JSON.stringify(state);
       return {
-        ...(state.status === "failed" || state.status === "cancelled" ? { isError: true } : {}),
+        ...("status" in state && (state.status === "failed" || state.status === "cancelled") ? { isError: true } : {}),
         content: [{ type: "text", text }],
       };
     }

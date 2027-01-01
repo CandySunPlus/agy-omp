@@ -3,9 +3,10 @@ import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import {
   type BigIntStats, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync,
-  readSync, realpathSync, rmdirSync, unlinkSync, writeFileSync,
+  readlinkSync, readSync, realpathSync, rmdirSync, unlinkSync, writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, sep } from "node:path";
 import { allowedPath } from "./contract.ts";
 import {
   type DraftFile, type DraftKind, INVALID_DRAFT_TEXT, MAX_DRAFT_BYTES, MAX_DRAFT_FILES, MAX_EDIT_BYTES, SOURCE_CONTROL,
@@ -83,7 +84,7 @@ function same(a: BigIntStats | undefined, b: BigIntStats, moved = false) {
 }
 
 function checkDirectory(dir: Directory) {
-  if (!same(info(dir.path), dir.snapshot!)) throw new Error("Draft workspace directory changed");
+  if (!same(info(dir.path), dir.snapshot!)) throw new Error("Draft directory changed");
 }
 
 // Reopen the approved tree top-down. Linux addresses children via the held
@@ -104,7 +105,7 @@ function pin(dir: Directory, undo?: Action[]) {
     stat = info(path);
     undo.push(() => { checkDirectory(dir); release(dir); remove(parent, name, true); });
   }
-  if (!stat?.isDirectory()) throw new Error("Expected a workspace directory, not a link or file");
+  if (!stat?.isDirectory()) throw new Error("Expected a draft directory, not a link or file");
   dir.snapshot = stat;
   if ("CreateFileW" in api) {
     // OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
@@ -175,10 +176,10 @@ function prepareFile(dir: Directory, name: string, kind: DraftKind, file: DraftF
     return { dir, name, before, ...editDraft(source, file) };
   }
   if (stat) throw new Error("Draft destination already exists");
-  const { path: relative, after, eol = "lf" } = file;
+  const { after, eol = "lf" } = file;
   if (file.before !== undefined || INVALID_DRAFT_TEXT.test(after)) throw new Error("Invalid draft text");
   return { dir, name, text: eol === "crlf" ? after.replaceAll("\n", "\r\n") : after,
-    file: { path: relative, after, eol, finalNewline: after.endsWith("\n") } };
+    file: { path: file.path, after, eol, finalNewline: after.endsWith("\n") } };
 }
 
 type Action = () => void;
@@ -257,39 +258,98 @@ function finish(actions: Action[], failure: string) {
   if (failed) throw new Error(failure);
 }
 
+// Strip only an explicit local volume root. Validate before joining: resolving
+// first would erase traversal, dot components and repeated separators.
+function draftPath(path: string) {
+  const windows = process.platform === "win32";
+  if (path.startsWith("~/")) {
+    const home = homedir();
+    if (windows ? !/^[a-z]:[\\/]/i.test(home) : !home.startsWith("/")) throw new Error("Draft path not permitted");
+    path = (home.endsWith(sep) ? home.slice(0, -1) : home) + path.slice(1);
+  } else if (path.startsWith("~")) throw new Error("Draft path not permitted");
+  let volume = "";
+  if (windows && /^[a-z]:[\\/]/i.test(path)) {
+    volume = path[0]!.toUpperCase() + ":\\";
+    path = path.slice(3).replaceAll("\\", "/");
+  } else if (!windows && path.startsWith("/")) {
+    volume = "/";
+    path = path.slice(1);
+  }
+  if (!allowedPath(path) || /[\\:\x7f-\x9f\ud800-\udfff]/u.test(path) || (windows && /[~<>"|?*]/.test(path))) {
+    throw new Error("Draft path not permitted");
+  }
+  const parts = path.split("/");
+  if (parts.some(part => !part || part === "." || /[. ]$/.test(part) ||
+      /^(?:con|prn|aux|nul|conin\$|conout\$|com[\d¹²³]|lpt[\d¹²³]) *(?:\.|$)/i.test(part))) {
+    throw new Error("Draft path not permitted");
+  }
+  // Darwin can address arbitrary inodes via /.vol, bypassing named ancestors.
+  if (process.platform === "darwin" && volume && parts[0]!.toLowerCase() === ".vol") throw new Error("Draft path not permitted");
+  // macOS exposes temporary directories through these two system aliases.
+  // Accept only their exact system destinations; never realpath a user path.
+  if (process.platform === "darwin" && volume && (parts[0] === "var" || parts[0] === "tmp")) {
+    const alias = "/" + parts[0];
+    if (info(alias)?.isSymbolicLink()) {
+      const link = readlinkSync(alias);
+      if (link !== "private" + alias && link !== "/private" + alias) throw new Error("Draft path not permitted");
+      parts.unshift("private");
+    }
+  }
+  return { volume, parts };
+}
+
+// Use folded names only for rejecting conflicts, never to redirect a write.
+function conflictKey(path: string) {
+  if (process.platform === "darwin") return path.normalize("NFD").toLowerCase();
+  return process.platform === "win32" ? path.toLowerCase() : path;
+}
+
 /** Approval snapshots only. Commit stages the whole batch, then publishes one
  * file at a time with compensating rollback, not a multi-file atomic rename. */
 export function prepareDraft(cwd: string, kind: DraftKind, files: readonly DraftFile[]): {
   files: readonly DraftFile[];
+  external: boolean;
   commit(signal: AbortSignal): void;
 } {
   if (!files.length || files.length > MAX_DRAFT_FILES) throw new Error(`Expected 1–${MAX_DRAFT_FILES} draft files`);
   const root: Directory = { path: realpathSync(cwd), name: "" };
   const dirs = new Map([[root.path, root]]);
+  const directories = new Set([conflictKey(root.path)]);
   const paths = new Set<string>();
+  const prefix = root.path.endsWith(sep) ? root.path : root.path + sep;
+  let external = false;
   let size = 0;
   const entries = files.map(file => {
     const { path, before, after } = file;
     size += Buffer.byteLength(path) + Buffer.byteLength(before ?? "") + Buffer.byteLength(after);
     if (size > MAX_DRAFT_BYTES) throw new Error(`Draft exceeds ${MAX_DRAFT_BYTES / 1024} KiB`);
-    if (path.length > 4096 || !allowedPath(path) || /[\\:\x7f-\x9f\ud800-\udfff]/u.test(path) || path.startsWith("~") ||
-        (process.platform === "win32" && path.includes("~"))) throw new Error("Draft path not permitted");
-    const parts = path.split("/");
-    if (parts.some(part => !part || part === "." || /[. ]$/.test(part) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))) {
-      throw new Error("Draft path not permitted");
+    if (path.length > 4096) throw new Error("Draft path not permitted");
+    let { volume, parts } = draftPath(path);
+    let dir = root;
+    if (volume) {
+      const target = volume + parts.join(sep);
+      if (target.startsWith(prefix)) {
+        parts = target.slice(prefix.length).split(sep);
+      } else {
+        external = true;
+        dir = dirs.get(volume) ?? { path: volume, name: "" };
+        dirs.set(volume, dir);
+      }
     }
     const name = parts.pop()!;
-    let dir = root;
     for (const part of parts) {
       const full = join(dir.path, part);
-      if (paths.has(full)) throw new Error("Conflicting draft paths");
+      const key = conflictKey(full);
+      if (paths.has(key)) throw new Error("Conflicting draft paths");
+      directories.add(key);
       dir = dirs.get(full) ?? { path: full, name: part, parent: dir };
       dirs.set(full, dir);
     }
     const full = join(dir.path, name);
-    if (dirs.has(full) || paths.has(full)) throw new Error("Conflicting draft paths");
-    paths.add(full);
-    return { dir, name, file };
+    const key = conflictKey(full);
+    if (directories.has(key) || paths.has(key)) throw new Error("Conflicting draft paths");
+    paths.add(key);
+    return { dir, name, file: volume && path !== full ? { ...file, path: full } : file };
   });
   let changes: Change[];
   try {
@@ -300,6 +360,7 @@ export function prepareDraft(cwd: string, kind: DraftKind, files: readonly Draft
   let used = false;
   return {
     files: changes.map(change => change.file),
+    external,
     commit(signal: AbortSignal) {
       if (used) throw new Error("Draft already consumed");
       used = true;
@@ -319,7 +380,7 @@ export function prepareDraft(cwd: string, kind: DraftKind, files: readonly Draft
         for (const check of verify) check();
         committed = true;
       } catch (error) {
-        finish(undo.reverse(), "Draft rollback incomplete; inspect workspace files and .omp- backups");
+        finish(undo.reverse(), "Draft rollback incomplete; inspect draft files and .omp- backups");
         throw error;
       } finally {
         try {

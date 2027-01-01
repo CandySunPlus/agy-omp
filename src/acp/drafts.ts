@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { type DraftFile, type DraftKind, MAX_DRAFT_FILES } from "../tools/draft-contract.ts";
 import { prepareDraft } from "../tools/draft-files.ts";
@@ -18,16 +19,16 @@ export function draftKind(name: string): DraftKind | undefined {
 export function draftDefinition(kind: DraftKind) {
   const paths = { type: "array", items: { type: "string", minLength: 1 }, maxItems: MAX_DRAFT_FILES, uniqueItems: true };
   const operation = kind === "write"
-    ? "Create new workspace files from streamed WRITE frames."
-    : "Replace unique whole-line blocks in existing workspace files from streamed EDIT frames.";
+    ? "Create new files from streamed WRITE frames; never overwrite."
+    : "Replace unique whole-line blocks in existing files from streamed EDIT frames.";
   return {
     name: `omp_${kind}` as const,
-    description: `${operation} Submit the current ticket and ordered paths for one batch approval (automatic in YOLO).`,
+    description: `${operation} Submit the current ticket and ordered paths for one batch approval (automatic in YOLO). Outside the workspace use local absolute or ~/ paths.`,
     inputSchema: {
       type: "object", required: ["ticket", "paths"], additionalProperties: false,
       properties: {
         ticket: { type: "string", pattern: DRAFT_TICKET_PATTERN },
-        paths: { ...paths, minItems: 1, description: "Exact workspace-relative paths in frame order." },
+        paths: { ...paths, minItems: 1, description: "Exact frame paths in order: workspace-relative, local absolute or ~/ paths." },
         ...(kind === "write" ? {
           crlf: { ...paths, description: "Subset of paths to save with CRLF line endings." },
           noFinalNewline: { ...paths, description: "Subset of paths for which no final newline should be appended." },
@@ -105,7 +106,7 @@ const missing = "No active draft for this submission" + guard;
 const changed = "Draft call or arguments changed" + guard;
 const interrupted = "Another tool interrupted the draft" + guard;
 const cancelled = "Draft cancelled" + guard;
-const denied = "Workspace changes not approved" + guard;
+const denied = "File changes not approved" + guard;
 const disabled = "Draft tool disabled" + guard;
 const ended = "Draft tool call already ended" + guard;
 const duplicate = "Draft approval already requested" + guard;
@@ -145,7 +146,7 @@ function failure(error: unknown): string {
     case "Draft committed but backup cleanup failed; inspect .omp- backups":
       return message + guard;
     default:
-      return "Unable to access workspace files" + guard;
+      return "Unable to access draft files" + guard;
   }
 }
 
@@ -285,13 +286,16 @@ export class DraftSession {
       const files = finish(batch.stream, kind, request);
       const prepared = prepareDraft(this.cwd, kind, files);
       for (const file of prepared.files) Object.freeze(file);
-      const view = Object.freeze({ kind, files: Object.freeze(prepared.files), live: false });
+      const view = Object.freeze({ kind, files: Object.freeze(prepared.files), live: false, external: prepared.external });
       tool.draft = view;
       this.pending = { tool, id: tool.toolCallId, view, prepared, request: snapshot };
     } catch (cause) {
       const view = batch.stream.view;
       const reason = !view ? missing : view.error ? view.error + guard : failure(cause);
-      this.rejected = { ticket: batch.ticket, kind, request: snapshot, reason };
+      // Keep preparation diagnostics local: a failed external edit must not
+      // tell the model whether a file exists or a guessed line matched.
+      const privateTarget = request.paths.some(path => isAbsolute(path) || path.startsWith("~/"));
+      this.rejected = { ticket: batch.ticket, kind, request: snapshot, reason: privateTarget ? denied : reason };
       tool.draft = { kind, live: false, files: view?.files ?? [], error: reason };
     }
   }
@@ -311,7 +315,11 @@ export class DraftSession {
     return entry.permission = {};
   }
 
-  async call(kind: DraftKind, args: Record<string, unknown>, signal: AbortSignal): Promise<{ paths: string[]; nextTicket: string }> {
+  async call(kind: DraftKind, args: Record<string, unknown>, signal: AbortSignal): Promise<{
+    paths: string[];
+    resolvedPaths?: string[];
+    nextTicket: string;
+  }> {
     const entry = this.pending;
     const request = input(kind, args);
     if (!entry) {
@@ -352,6 +360,12 @@ export class DraftSession {
       throw new Error(reason);
     }
     this.pending = undefined;
-    return { paths: entry.request.paths, nextTicket: this.beginTurn() };
+    const { paths } = entry.request;
+    const { files } = entry.view;
+    const nextTicket = this.beginTurn();
+    for (let i = 0; i < files.length; i++) {
+      if (files[i]!.path !== paths[i]) return { paths, resolvedPaths: files.map(file => file.path), nextTicket };
+    }
+    return { paths, nextTicket };
   }
 }

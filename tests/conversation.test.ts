@@ -11,7 +11,7 @@ test("new chats describe only registered draft operations and keep lookups separ
 
     const native = routes(["omp_read"]);
     expect(native).toContain("Use native edits/writes");
-    expect(native).not.toMatch(/omp-draft|omp_write|omp_edit|nextTicket/);
+    expect(native).not.toMatch(/omp-draft|omp_write|omp_edit|nextTicket|resolvedPaths/);
 
     const create = routes(["omp_write"]);
     expect(create).toMatch(/omp_write.*\n<<<WRITE T path>>>\n[^\n]+\n<<<END T>>>/);
@@ -33,6 +33,7 @@ test("new chats describe only registered draft operations and keep lookups separ
     expect(mixed).not.toContain("Use native edits/writes");
     expect(mixed).toContain("[omp-draft:T]");
     expect(mixed).toContain("nextTicket");
+    expect(mixed).toContain("resolvedPaths");
     expect(mixed).toMatch(/denial.*cancellation.*failure.*stop.*Never bypass/);
   } finally {
     if (original === undefined) delete process.env.AGY_OMP_GUIDANCE;

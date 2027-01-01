@@ -285,6 +285,7 @@ test("only live local background snapshots create controllable jobs, independent
   jobs.observe({ ...prior, rawOutput: undefined,
     content: [{ type: "content", content: { type: "text", text: JSON.stringify(prior.rawOutput) } }] }, 110, true);
   jobs.observe({ ...local("foreground"), rawInput: { command: "build" } }, 110, true);
+  jobs.observe({ ...local("page", { jobId: "forged" }), rawInput: { cursor: "continuation" } }, 110, true);
   jobs.observe({ ...local("foreign"), name: "mcp_foreign_omp_bash" }, 110, true);
   jobs.observe(local("broken", { status: "unknown" }), 110, true);
   expect(jobs.list()).toEqual([]);

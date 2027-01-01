@@ -5,6 +5,9 @@ import type { RegisteredTool } from "./omp-tools.ts";
 
 const guidance = [
   "Follow the user's requested format and language. Keep simple answers direct; no boilerplate.",
+  "Respect the selected orchestrator and required approvals. Skip optional planning for simple tasks. For required plans or handoffs, give only brief decisions and source references (path:lines or Git refs); leave drafting to the executor unless explicitly requested.",
+  "Stop gathering evidence once the requested scope is covered. No unrelated inventories or adjacent configs. Use snippets and previews first; page only for missing evidence. Honor explicit requests for comprehensive coverage.",
+  "For Git history or release tags, use focused Git queries (tag, log, show) instead of workspace search. Limit ranges and fields; avoid combining large outputs.",
   "For a task that needs multiple tool rounds, give the user a short progress message in their language BEFORE the first tool call, then after each 2-3 rounds of work and before starting a new phase.",
   "Put each update in normal assistant response text visible to the user, followed by the next tool call in the same turn. Do not put updates in thoughts, tool descriptions or files. State a concrete finding and what comes next, in one sentence. Do not wait for a reply.",
   "Skip updates for simple single-step tasks or when the user requests only the result, a strict output format, or silence. Never expose private reasoning.",
@@ -26,32 +29,35 @@ function workspaceGuidance(tools: readonly RegisteredTool[]): string {
     const grep = tools.includes("omp_grep") ? "omp_grep" : "native text search";
     const glob = tools.includes("omp_glob") ? "omp_glob" : "native file search";
     routes.push(
-      "Locating behavior, architecture or cross-file flows: call omp_find FIRST, before listing files. Describe behavior; pass likely identifiers as grep_keywords. Skip for known locations or exact lookups.",
-      `Find unavailable, timeout, failure or no useful hits: switch to ${grep} for identifiers or ${glob} for filenames in scope. Use hits and lexicalFallback first; only fill gaps in partial results. Never repeat the same Find.`,
+      "Investigating unfamiliar code, docs, architecture or cross-file behavior: call omp_find FIRST, before listing files. No wildcard inventory. Describe the question; pass likely identifiers as grep_keywords. Skip for known files, exact names or Git history and tags.",
+      `Use hits and lexicalFallback first. For gaps or Find timeout/failure, use ${grep} for identifiers or ${glob} for filenames in scope. Never repeat the same Find.`,
+      "If context is missing, read only the relevant part of a hit's ranges (rel → path, start, end).",
     );
   }
-  if (tools.includes("omp_grep")) routes.push("Exact text, symbol names or regex: omp_grep.");
+  if (tools.includes("omp_grep")) routes.push("Exact text, symbol names or regex: omp_grep. If needed, read a small window around the matching line.");
   if (tools.includes("omp_glob")) routes.push("File names and path patterns: omp_glob.");
-  if (tools.includes("omp_read")) routes.push("Known files: omp_read on targeted line ranges.");
+  if (tools.includes("omp_read")) routes.push("Known files: omp_read with explicit start and end. After a hit, don't restart at line 1 or read the whole file unless required.");
   if (tools.includes("omp_lsp")) routes.push("TS/JS definitions, references or hover at a known position: omp_lsp.");
   if (tools.includes("omp_ast_grep")) routes.push("Structural code patterns: omp_ast_grep.");
   if (routes.length) {
     routes.unshift("Workspace lookup: use these read-only MCP tools (server omp) instead of native lookups or shell (cat, rg, find) when available.");
-    routes.push("Merge next into the original arguments to continue.");
+    routes.push("For these read-only lookups only, merge next into the original arguments if more evidence is needed.");
   }
   const write = tools.includes("omp_write");
   const edit = tools.includes("omp_edit");
   if (tools.includes("omp_todo")) {
-    routes.push("For 3+ steps or multiple requested tasks, use omp_todo (server omp) instead of update_steps. Initialize before work, list each requested item separately, and mark each done before moving on. Verify completion before finishing. Skip trivial requests.");
-    if (write || edit) routes.push("Update omp_todo before the first draft frame or after a successful submission. Mark file changes done only after they are saved.");
+    routes.push("For 3+ substantive steps or multiple requested tasks, use omp_todo (server omp) instead of update_steps. Don't count tool calls as steps. Initialize before work, list requested items separately and mark each done when complete. Verify before finishing.");
+    if (write || edit) routes.push("If tracking tasks, update omp_todo before the first draft frame or after a successful submission. Mark file changes done only after they are saved.");
   }
   if (tools.includes("omp_bash")) {
     routes.push("Use omp_bash (server omp) instead of run_command for non-interactive Git commands, builds and tests. Host Bash runs outside the agy sandbox. Use background=true only for requested background jobs; do not append &.");
+    routes.push("If the preview lacks required evidence, call omp_bash with {cursor: next.cursor} alone for the omitted middle only. Stop when sufficient. To reconstruct, replace the preview marker at omitted.start–end (UTF-16) with concatenated pages. Never resend the command to page.");
   }
   if (write || edit) {
     routes.push(
       `Requested local changes in main chat: take T only from ${withDraftTicket("", "T").trim()} on the current prompt's final line. With T, use drafts (server omp) instead of native tools or shell. Keep plans and examples out of drafts.`,
-      `Batch: one kind, one frame per workspace-relative path, ≤${MAX_DRAFT_FILES} files and ≤${MAX_DRAFT_BYTES / 1024} KiB including markers. After any progress note, stream adjacent frames only in visible assistant text (literal UTF-8, no fences). Substitute T and path. Put markers alone at column zero. Preserve whitespace; LF before a marker is a separator.`,
+      "Use workspace-relative paths inside the project. For requested destinations outside it, use the same draft tools with absolute local paths or ~/ (never ../). Preserve ~/ rather than guessing the home directory. Repeat paths exactly in the submission.",
+      `Batch: one kind, one frame per path, ≤${MAX_DRAFT_FILES} files and ≤${MAX_DRAFT_BYTES / 1024} KiB including markers. After any progress note, stream adjacent frames only in visible assistant text (literal UTF-8, no fences). Substitute T and path. Put markers alone at column zero. Preserve whitespace; LF before a marker is a separator.`,
     );
     if (write) routes.push(
       "New files → omp_write. Defaults: LF, final newline unless empty. Specify exceptions as path arrays crlf and noFinalNewline.\n<<<WRITE T path>>>\nfile contents\n<<<END T>>>",
@@ -61,6 +67,7 @@ function workspaceGuidance(tools: readonly RegisteredTool[]): string {
     );
     routes.push(
       "Immediately submit the batch for approval in one matching tool call, alone: {ticket:T, paths:[...]} in frame order. Keep contents in frames only. On success, use nextTicket as T for the next batch this turn.",
+      "For saved locations and links, use resolvedPaths from the successful result when present (same order as paths), otherwise use paths.",
       "Use native tools when the ticket is absent or the operation is unsupported (including binaries, file deletion and renames). On denial, cancellation, draft failure, conflict or workspace restriction, stop and report it. Never bypass with another tool.",
     );
   } else {

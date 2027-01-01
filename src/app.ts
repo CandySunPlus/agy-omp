@@ -2644,7 +2644,13 @@ export class AgyOmpApp {
     const once = params.options.find(o => o.kind === "allow_once");
     if (!once || this.pendingPermission || params.sessionId !== this.sessionId || this.childTurn ||
         this.loadingSessionId || !this.busy || this.turnCancelled) return { outcome: "cancelled" };
-    const command = !draft && this.settings.ompBash ? local?.bash?.permission(toolCallId, rawInput) : undefined;
+    const session = !draft && this.settings.ompBash ? local?.bash : undefined;
+    if (session && name != null && name !== tool?.name) return { outcome: "cancelled" };
+    // Reading cached output grants no command permission, even in manual mode.
+    if (tool?.approved !== "denied" && session?.isPage(toolCallId, rawInput)) {
+      return { outcome: "selected", optionId: once.optionId };
+    }
+    const command = session?.permission(toolCallId, rawInput);
     const entry = draft ? local?.drafts?.permission(toolCallId, name && name !== tool?.name ? null : rawInput) : command;
     if (!entry || entry.allowed !== undefined) return { outcome: "cancelled" };
     entry.allowed = false;
@@ -2662,7 +2668,8 @@ export class AgyOmpApp {
   ) {
     let toolCall: AcpToolCallData;
     if (host.kind === "draft") {
-      toolCall = { toolCallId, title: this.t("draft.review") };
+      const draft = this.toolsByCallId.get(toolCallId)?.draft;
+      toolCall = { toolCallId, title: this.t(draft?.external ? "draft.reviewExternal" : "draft.review") };
     } else {
       const { request } = host;
       const title = this.t(request.background ? "approval.hostBashBackground" : "approval.hostBash", { seconds: request.timeout });
@@ -10236,7 +10243,7 @@ function buildPermissionDataFromToolCall(
   if (tool.draft) {
     return {
       toolCallId: tc.toolCallId,
-      title: t(locale, "draft.review"),
+      title: t(locale, tool.draft.external ? "draft.reviewExternal" : "draft.review"),
       detailCode: { text: draftReview(tool.draft), lang: "diff" },
       options,
     };

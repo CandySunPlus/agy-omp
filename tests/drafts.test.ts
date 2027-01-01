@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DraftSession, replayDraft, type DraftHost } from "../src/acp/drafts.ts";
@@ -157,6 +157,23 @@ test("only the matching submission gets the preparation error, without paths, ti
   expect(prompts()).toBe(0);
 });
 
+test("unapproved absolute edits never disclose file existence or matching text to MCP", async () => {
+  const target = join(cwd, "private note.txt");
+  const session = new DraftSession(join(cwd, "workspace"), { approve: async () => false }, () => true);
+  mkdirSync(join(cwd, "workspace"));
+  for (const content of [undefined, "different\n", "old\n"]) {
+    if (content !== undefined) writeFileSync(target, content);
+    const ticket = session.beginTurn();
+    const args = { ticket, paths: [target] };
+    session.push(`<<<EDIT ${ticket} ${target}>>>\nold\n<<<WITH ${ticket}>>>\nnew\n<<<END ${ticket}>>>`);
+    const block = tool(args, "mcp_omp_omp_edit");
+    session.observe(block, true);
+    if (content === "old\n") expect(block.draft?.external).toBeTrue();
+    await expect(session.call("edit", args, signal)).rejects.toThrow(new Error("File changes not approved. Do not retry via another tool."));
+  }
+  expect(readFileSync(target, "utf8")).toBe("old\n");
+});
+
 test("frame, ticket and filesystem failures reach MCP without exposing host errors", async () => {
   for (const mode of ["paths", "ticket", "incomplete", "filesystem"]) {
     const { session, args, prompts } = setup();
@@ -168,7 +185,7 @@ test("frame, ticket and filesystem failures reach MCP without exposing host erro
     const block = tool(request);
     session.observe(block, true);
     const reason = mode === "paths" ? /paths do not match/i : mode === "ticket" ? /ticket/i :
-      mode === "incomplete" ? /incomplete draft/i : /unable to access workspace/i;
+      mode === "incomplete" ? /incomplete draft/i : /unable to access draft files/i;
     expect(block.draft?.error).toMatch(reason);
     expect(block.draft?.error).not.toContain(cwd);
     expect(block.draft?.error).not.toContain("ENOENT");
