@@ -3,13 +3,16 @@ import {
   chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync,
   realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareDraft } from "../src/tools/draft-files.ts";
 
+// Windows TEMP can contain an 8.3 alias, which draft submissions intentionally reject.
+const tempRoot = await realpath(tmpdir());
 const dirs: string[] = [];
 function workspace() {
-  const dir = mkdtempSync(join(tmpdir(), "agy-draft-"));
+  const dir = mkdtempSync(join(tempRoot, "agy-draft-"));
   dirs.push(dir);
   return dir;
 }
@@ -138,7 +141,7 @@ test("rejects unsafe, conflicting and oversized drafts before creating any files
     "~/.env", "~/a/./b", "~/a//b", "~/nul.txt", "~/a:b", "//server/share/a", "\\\\server\\share\\a",
     "\\\\?\\C:\\a", "\\\\.\\NUL", "C:out", `${cwd}/../out`, `${cwd}/.git/config`, `${cwd}/a.key`,
     ...(process.platform === "darwin" ? ["/.vol/123/456/x"] : []),
-    ...(process.platform === "win32" ? ["/tmp/out", "C:/a/../out", "C:\\a\\CON"] : ["C:/out", "C:\\out"])]) {
+    ...(process.platform === "win32" ? ["/tmp/out", "C:/a/../out", "C:\\a\\CON", "C:\\Users\\RUNNER~1\\out"] : ["C:/out", "C:\\out"])]) {
     expect(() => prepareDraft(cwd, "write", [{ path, after: "x" }])).toThrow();
   }
   for (const after of ["x\0", "\ud800", "\r\n", "\x1b[0m", "好".repeat(180_000)]) {

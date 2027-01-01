@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DraftSession, replayDraft, type DraftHost } from "../src/acp/drafts.ts";
@@ -7,7 +8,8 @@ import type { ToolBlock } from "../src/ui/transcript.ts";
 
 let cwd: string;
 const signal = new AbortController().signal;
-beforeEach(() => { cwd = realpathSync(mkdtempSync(join(tmpdir(), "agy-drafts-"))); });
+const tempRoot = await realpath(tmpdir());
+beforeEach(() => { cwd = mkdtempSync(join(tempRoot, "agy-drafts-")); });
 afterEach(() => rmSync(cwd, { recursive: true, force: true }));
 
 function tool(rawInput: unknown, name = "mcp_omp_omp_write", id = "call"): ToolBlock {
