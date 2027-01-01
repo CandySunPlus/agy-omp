@@ -25,6 +25,7 @@ interface Directory {
 // Never publish by renaming over a path we just checked. All moves, including
 // rollback, must fail if another writer has claimed the destination.
 const darwin = {
+  fgetattrlist: { args: ["i32", "ptr", "ptr", "usize", "usize"], returns: "i32" },
   openat: { args: ["i32", "ptr", "i32"], returns: "i32" },
   mkdirat: { args: ["i32", "ptr", "u16"], returns: "i32" },
   unlinkat: { args: ["i32", "ptr", "i32"], returns: "i32" },
@@ -58,6 +59,30 @@ const wide = (path: string) => Buffer.from(path + "\0", "utf16le");
 const cstr = (name: string) => Buffer.from(name + "\0");
 const info = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
 const child = (dir: Directory, name: string) => join(process.platform === "linux" ? `/proc/self/fd/${dir.fd}` : dir.path, name);
+
+// Query the volume of each pinned destination, not the workspace or an
+// ancestor on the other side of a mount. Missing directories inherit the
+// nearest existing parent's volume. Never probe by creating a temporary file:
+// some volumes also change the staged file's timestamps on close.
+function checkVolumes(targets: readonly { dir: Directory }[]) {
+  if (process.platform !== "darwin") return;
+  const api = ops();
+  if (!("fgetattrlist" in api)) throw new Error("Cannot load safe draft file operations");
+  // struct attrlist: ATTR_BIT_MAP_COUNT, common, ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES, dir, file, fork.
+  const attrs = new Uint32Array([5, 0, 0x80020000, 0, 0, 0]);
+  // Returned length followed by capabilities[4] and valid[4]; interfaces are slot 1.
+  const result = new Uint32Array(9);
+  let checked: bigint | undefined;
+  for (let { dir } of targets) {
+    while (!dir.snapshot) dir = dir.parent!;
+    if (dir.snapshot.dev === checked) continue;
+    if (api.fgetattrlist(dir.fd!, attrs, result, result.byteLength, 0) !== 0 ||
+        result[0] !== result.byteLength || !(result[2]! & result[6]! & 0x80000 /* VOL_CAP_INT_RENAME_EXCL */)) {
+      throw new Error("Cannot safely publish drafts: destination volume lacks verified exclusive rename support");
+    }
+    checked = dir.snapshot.dev;
+  }
+}
 
 function move(dir: Directory, from: string, to: string) {
   const api = ops();
@@ -354,6 +379,7 @@ export function prepareDraft(cwd: string, kind: DraftKind, files: readonly Draft
   let changes: Change[];
   try {
     for (const dir of dirs.values()) pin(dir);
+    checkVolumes(entries);
     changes = entries.map(({ dir, name, file }) => prepareFile(dir, name, kind, file));
   } finally { dirs.forEach(release); }
 
@@ -370,6 +396,7 @@ export function prepareDraft(cwd: string, kind: DraftKind, files: readonly Draft
         signal.throwIfAborted();
         if (realpathSync(cwd) !== root.path) throw new Error("Draft workspace changed");
         for (const dir of dirs.values()) pin(dir, undo);
+        checkVolumes(changes);
         const publish = changes.map(change => stage(change, undo, discard, verify));
         for (const apply of publish) {
           signal.throwIfAborted();

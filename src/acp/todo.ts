@@ -7,7 +7,7 @@ const labelSchema = { type: "string", minLength: 1 };
 const itemsSchema = { type: "array", items: labelSchema, minItems: 1, uniqueItems: true };
 export const todoDefinition = {
   name: "omp_todo",
-  description: "Track session tasks. init replaces the plan with items (task strings) or list (ordered {phase,items} groups). Use unique, short, single-line task names. The first unfinished task starts automatically when none is active. start selects or reopens one task. done completes and rm removes a task or batch; use exact task names. append adds items to the last phase or the named phase (created if new). view returns the plan; drop clears it. Every call returns the full plan.",
+  description: "Track independent deliverables. Skip for one multi-file change plus verification unless requested. init replaces the plan with items (unique short single-line names) or list (ordered {phase,items} groups). First pending task starts when none is active. start selects or reopens one; done completes and rm removes one or more by exact name. append adds items to the last or named phase (created if new). view shows, drop clears. All calls return the plan.",
   inputSchema: {
     type: "object", required: ["op"], additionalProperties: false,
     properties: {

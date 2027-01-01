@@ -134,15 +134,20 @@ function failure(error: unknown): string {
     case "Cannot edit a file with special permissions":
     case "Draft source must be valid UTF-8":
     case "Draft source is not plain text":
-    case "Expected a workspace directory, not a link or file":
+    case "Cannot load safe draft file operations":
+    case "Safe draft operations unavailable on this platform":
+    case "Cannot safely publish drafts: destination volume lacks verified exclusive rename support":
+    case "Expected a draft directory, not a link or file":
+    case "Cannot create draft directory":
+    case "Cannot secure draft directory":
+    case "Draft file unavailable":
     case "Draft directory changed":
     case "Draft workspace changed":
-    case "Draft workspace directory changed":
     case "Draft file changed or was replaced":
     case "Draft file changed while reading":
     case "Draft source changed":
     case "Draft conflict or file move failed":
-    case "Draft rollback incomplete; inspect workspace files and .omp- backups":
+    case "Draft rollback incomplete; inspect draft files and .omp- backups":
     case "Draft committed but backup cleanup failed; inspect .omp- backups":
       return message + guard;
     default:

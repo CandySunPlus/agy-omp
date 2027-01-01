@@ -29,24 +29,27 @@ function workspaceGuidance(tools: readonly RegisteredTool[]): string {
     const grep = tools.includes("omp_grep") ? "omp_grep" : "native text search";
     const glob = tools.includes("omp_glob") ? "omp_glob" : "native file search";
     routes.push(
-      "Investigating unfamiliar code, docs, architecture or cross-file behavior: call omp_find FIRST, before listing files. No wildcard inventory. Describe the question; pass likely identifiers as grep_keywords. Skip for known files, exact names or Git history and tags.",
-      `Use hits and lexicalFallback first. For gaps or Find timeout/failure, use ${grep} for identifiers or ${glob} for filenames in scope. Never repeat the same Find.`,
-      "If context is missing, read only the relevant part of a hit's ranges (rel → path, start, end).",
+      "Only for broad, unfamiliar questions: start with omp_find (question + likely grep_keywords), not an inventory. Skip for known paths, exact names, Git history or tags.",
+      `Use hits and lexicalFallback first. Read missing context from a hit's ranges (rel → path, start, end). On timeout or failure, don't retry Find. For gaps use scoped ${grep} for identifiers or ${glob} for filenames.`,
     );
   }
-  if (tools.includes("omp_grep")) routes.push("Exact text, symbol names or regex: omp_grep. If needed, read a small window around the matching line.");
+  if (tools.includes("omp_grep")) routes.push("Exact text, symbols or regex: omp_grep. Expand only matches needing context.");
   if (tools.includes("omp_glob")) routes.push("File names and path patterns: omp_glob.");
-  if (tools.includes("omp_read")) routes.push("Known files: omp_read with explicit start and end. After a hit, don't restart at line 1 or read the whole file unless required.");
+  if (tools.includes("omp_read")) routes.push("Known paths: go directly to omp_read with start and end. Reuse snippets; read only missing lines.");
   if (tools.includes("omp_lsp")) routes.push("TS/JS definitions, references or hover at a known position: omp_lsp.");
   if (tools.includes("omp_ast_grep")) routes.push("Structural code patterns: omp_ast_grep.");
   if (routes.length) {
-    routes.unshift("Workspace lookup: use these read-only MCP tools (server omp) instead of native lookups or shell (cat, rg, find) when available.");
-    routes.push("For these read-only lookups only, merge next into the original arguments if more evidence is needed.");
+    routes.unshift("Use these read-only MCP tools (server omp) over native or shell lookups:");
+    routes.push("For read-only lookups only, merge next into arguments as needed.");
   }
+  routes.push(
+    "For focused edits, skip inventories and unrelated Git checks. Verify with targeted checks.",
+    "Check references and versions at the source. Distinguish defaults from conditional behavior and fallbacks; name their triggers.",
+  );
   const write = tools.includes("omp_write");
   const edit = tools.includes("omp_edit");
   if (tools.includes("omp_todo")) {
-    routes.push("For 3+ substantive steps or multiple requested tasks, use omp_todo (server omp) instead of update_steps. Don't count tool calls as steps. Initialize before work, list requested items separately and mark each done when complete. Verify before finishing.");
+    routes.push("Use omp_todo instead of update_steps for independent deliverables or explicit tracking requests. Otherwise skip for one deliverable, even a multi-file change plus verification. Initialize once; mark each item done when verified.");
     if (write || edit) routes.push("If tracking tasks, update omp_todo before the first draft frame or after a successful submission. Mark file changes done only after they are saved.");
   }
   if (tools.includes("omp_bash")) {
