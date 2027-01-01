@@ -97,7 +97,7 @@
   <section id="demos">
     <div class="section-title">
       <h2 data-zh="工具演示">Tools in action.</h2>
-      <a href="#v1.6.0" data-zh="v1.6.0 更新日志 ↓">What’s new in v1.6.0 ↓</a>
+      <a href="#v1.7.0" data-zh="v1.7.0 更新日志 ↓">What’s new in v1.7.0 ↓</a>
     </div>
     <div class="bar">
       <button aria-pressed="true" data-demo="edit" data-zh="编辑">Edit</button>
@@ -160,7 +160,7 @@
     <pre id="ps" hidden>irm https://raw.githubusercontent.com/CandySunPlus/agy-omp/main/install.ps1 | iex</pre>
     <p data-zh="安装脚本会配置两条启动命令和 Tern 插件。在项目目录运行 agy-omp，使用 agy-omp --continue 继续上次会话，或用 agy-omp --resume &lt;id&gt; 打开指定会话。运行 agy-omp update 更新。">Both installers set up the two launchers and the Tern plugin. Run agy-omp in your project. Continue with agy-omp --continue or reopen a session with agy-omp --resume &lt;id&gt;. Run agy-omp update to upgrade.</p>
     <p data-zh="在 Tern 小组件栏中，以圆环、条形或文字跟踪 5 小时和每周配额。运行 agy-omp usage --json 可导出配额与本地用量摘要。">Track 5-hour and weekly quotas as rings, a bar or text in Tern’s widget bar. Export a quota and local usage summary with agy-omp usage --json.</p>
-    <a href="https://github.com/CandySunPlus/agy-omp/releases/tag/v1.6.0" data-zh="下载稳定版 v1.6.0 ↗">Download v1.6.0 ↗</a>
+    <a href="https://github.com/CandySunPlus/agy-omp/releases/tag/v1.7.0" data-zh="下载稳定版 v1.7.0 ↗">Download v1.7.0 ↗</a>
   </section>
   <section id="capabilities">
     <h2 data-zh="可选 OMP 工具">Optional OMP tools.</h2>
@@ -352,6 +352,14 @@ Options:
   </section>
   <section id="changelog">
     <h2 data-zh="更新日志">Changelog.</h2>
+    <article id="v1.7.0">
+      <h3><a href="https://github.com/CandySunPlus/agy-omp/releases/tag/v1.7.0">v1.7.0</a><time datetime="2027-01-01">2027-01-01</time></h3>
+      <ul>
+        <li data-zh="Write 和 Edit 支持用本机绝对路径或 ~/ 在工作区外新建和编辑文件。审批时显示完整目标路径；YOLO 模式会自动保存工作区外的文件。">Create and edit files outside the workspace with absolute paths or ~/. Review the full destination before saving. YOLO saves external files automatically.</li>
+        <li data-zh="保存成功后，agy 可用 ~/ 展开后的实际路径生成文件链接。">After saving, agy can link to the actual file using the expanded home directory path.</li>
+        <li data-zh="前台 Bash 的长输出可按页补读省略的中间部分，无需重新运行命令。">Read the omitted middle of long foreground Bash output one page at a time without rerunning the command.</li>
+      </ul>
+    </article>
     <article id="v1.6.0">
       <h3><a href="https://github.com/CandySunPlus/agy-omp/releases/tag/v1.6.0">v1.6.0</a><time datetime="2026-12-31">2026-12-31</time></h3>
       <ul>
