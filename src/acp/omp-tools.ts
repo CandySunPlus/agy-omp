@@ -125,7 +125,8 @@ export class OmpTools extends LocalMcp {
     }
     const handler = this.handlers.find(tool => tool.name === name);
     if (!handler) return null;
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(name === "omp_find" ? 60000 : 20000)]);
+    // Leave room for the CLI's default 20s ranking budget to return partial hits.
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(name === "omp_find" ? 25000 : 20000)]);
     const result = await handler.run(args, { cwd: this.cwd, signal: deadline });
     deadline.throwIfAborted();
     if (!this.allowed(name)) throw new Error("Tool disabled in settings");

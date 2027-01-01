@@ -141,6 +141,18 @@ test("a late approval keeps its interruption reason and cannot revoke a newer bi
   expect(readFileSync(join(cwd, "b"), "utf8")).toBe("one\n");
 });
 
+test("a path on WITH ends the edit without echoing the marker or inviting retries", async () => {
+  const { session, prompts } = setup();
+  const ticket = session.beginTurn();
+  const args = { ticket, paths: ["private.txt"] };
+  session.push(`<<<EDIT ${ticket} private.txt>>>\nold\n<<<WITH ${ticket} private.txt>>>\nnew\n<<<END ${ticket}>>>`);
+  session.observe(tool(args, "mcp_omp_omp_edit"), true);
+  await expect(session.call("edit", args, signal)).rejects.toThrow(
+    /^Unexpected or malformed draft marker\. Ticket spent\. Stop and report; do not retry, replan or switch tools\.$/,
+  );
+  expect(prompts()).toBe(0);
+});
+
 test("only the matching submission gets the preparation error, without paths, tickets or text", async () => {
   const { session, prompts } = setup();
   const ticket = session.beginTurn();
@@ -150,6 +162,7 @@ test("only the matching submission gets the preparation error, without paths, ti
   const block = tool(structuredClone(args), "mcp_omp_omp_edit");
   session.observe(block, true);
   expect(block.draft?.error).toMatch(/no matching whole-line block/i);
+  expect(block.draft?.error).toMatch(/ticket spent.*stop and report.*do not retry/i);
   expect(block.draft?.error).not.toContain(ticket);
   expect(block.draft?.error).not.toContain("private");
   expect(session.permission("call", args)).toBeUndefined();
@@ -305,6 +318,46 @@ test("a grant cannot commit a still-pending tool or a changed approval preview",
     expect(prompts()).toBe(0);
     expect(existsSync(join(cwd, "a"))).toBeFalse();
   }
+});
+
+test.skipIf(process.platform !== "darwin")("unsupported draft volumes explain the refusal without disclosing external capabilities", async () => {
+  for (const external of [false, true]) {
+    const session = new DraftSession(external ? cwd : "/dev", { approve: async () => false }, () => true);
+    const ticket = session.beginTurn();
+    const path = external ? "/dev/missing/a" : "missing/a";
+    const args = { ticket, paths: [path] };
+    const block = tool(args);
+    session.push(write(ticket, path));
+    session.observe(block, true);
+    expect(block.draft?.error).toMatch(/exclusive rename.*Do not retry via another tool\./);
+    expect(session.permission("call", args)).toBeUndefined();
+    const message = external ? "File changes not approved. Do not retry via another tool." : block.draft!.error;
+    await expect(session.call("write", args, signal)).rejects.toThrow(new Error(message));
+  }
+});
+
+test("a real rollback conflict preserves competing edits and reports recovery instructions through ACP and MCP", async () => {
+  const a = join(cwd, "a"), b = join(cwd, "b");
+  const { session, args } = setup(async (_, stop) => {
+    const check = stop.throwIfAborted.bind(stop);
+    stop.throwIfAborted = () => {
+      check();
+      if (existsSync(a)) {
+        writeFileSync(a, "user edit");
+        writeFileSync(b, "user creation");
+      }
+    };
+    return true;
+  });
+  session.push(write(args.ticket, "b"));
+  const batch = { ...args, paths: ["a", "b"] };
+  const block = tool(batch);
+  session.observe(block, true);
+  const reason = "Draft rollback incomplete; inspect draft files and .omp- backups. Do not retry via another tool.";
+  await expect(session.call("write", batch, signal)).rejects.toThrow(new Error(reason));
+  expect(block.draft?.error).toBe(reason);
+  expect(readFileSync(a, "utf8")).toBe("user edit");
+  expect(readFileSync(b, "utf8")).toBe("user creation");
 });
 
 test("a conflict after approval consumes the grant even if the conflicting file disappears", async () => {

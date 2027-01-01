@@ -20,7 +20,7 @@ export function draftDefinition(kind: DraftKind) {
   const paths = { type: "array", items: { type: "string", minLength: 1 }, maxItems: MAX_DRAFT_FILES, uniqueItems: true };
   const operation = kind === "write"
     ? "Create new files from streamed WRITE frames; never overwrite."
-    : "Replace unique whole-line blocks in existing files from streamed EDIT frames.";
+    : "Stream one EDIT frame per existing file. Copy a minimal unique whole-line block literally. Only EDIT takes a path, never WITH or END. On failure stop and report; no retries or replanning.";
   return {
     name: `omp_${kind}` as const,
     description: `${operation} Submit the current ticket and ordered paths for one batch approval (automatic in YOLO). Outside the workspace use local absolute or ~/ paths.`,
@@ -101,6 +101,7 @@ interface Pending {
 }
 
 const guard = ". Do not retry via another tool.";
+const editGuard = ". Ticket spent. Stop and report; do not retry, replan or switch tools.";
 const stale = "Draft ticket is invalid, expired or already used" + guard;
 const missing = "No active draft for this submission" + guard;
 const changed = "Draft call or arguments changed" + guard;
@@ -120,8 +121,8 @@ function malformed(raw: unknown): string {
 // edit errors include the submitted path, which can itself contain a ticket.
 function failure(error: unknown): string {
   const message = error instanceof Error && !("code" in error) ? error.message : "";
-  if (message.startsWith("No matching whole-line block in ")) return "No matching whole-line block for the old text" + guard;
-  if (message.startsWith("Multiple matches in ")) return "Multiple matches for the old text; include more context" + guard;
+  if (message.startsWith("No matching whole-line block in ")) return "No matching whole-line block for the old text" + editGuard;
+  if (message.startsWith("Multiple matches in ")) return "Multiple matches for the old text" + editGuard;
   if (message.startsWith("Edit makes no change in ")) return "Edit makes no change" + guard;
   if (message.startsWith("Mixed or unsupported line endings in ")) return "Mixed or unsupported line endings" + guard;
   if (message.startsWith("Draft source exceeds ")) return "Draft source exceeds the size limit" + guard;
@@ -134,15 +135,20 @@ function failure(error: unknown): string {
     case "Cannot edit a file with special permissions":
     case "Draft source must be valid UTF-8":
     case "Draft source is not plain text":
-    case "Expected a workspace directory, not a link or file":
+    case "Cannot load safe draft file operations":
+    case "Safe draft operations unavailable on this platform":
+    case "Cannot safely publish drafts: destination volume lacks verified exclusive rename support":
+    case "Expected a draft directory, not a link or file":
+    case "Cannot create draft directory":
+    case "Cannot secure draft directory":
+    case "Draft file unavailable":
     case "Draft directory changed":
     case "Draft workspace changed":
-    case "Draft workspace directory changed":
     case "Draft file changed or was replaced":
     case "Draft file changed while reading":
     case "Draft source changed":
     case "Draft conflict or file move failed":
-    case "Draft rollback incomplete; inspect workspace files and .omp- backups":
+    case "Draft rollback incomplete; inspect draft files and .omp- backups":
     case "Draft committed but backup cleanup failed; inspect .omp- backups":
       return message + guard;
     default:
@@ -291,7 +297,7 @@ export class DraftSession {
       this.pending = { tool, id: tool.toolCallId, view, prepared, request: snapshot };
     } catch (cause) {
       const view = batch.stream.view;
-      const reason = !view ? missing : view.error ? view.error + guard : failure(cause);
+      const reason = !view ? missing : view.error ? view.error + (kind === "edit" ? editGuard : guard) : failure(cause);
       // Keep preparation diagnostics local: a failed external edit must not
       // tell the model whether a file exists or a guessed line matched.
       const privateTarget = request.paths.some(path => isAbsolute(path) || path.startsWith("~/"));

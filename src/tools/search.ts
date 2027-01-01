@@ -167,7 +167,8 @@ function findTool(localSearch: () => boolean): Tool<"omp_find"> {
       let result: FindOutput;
       try {
         const raw = await runOmp(["find", "--json", "--quiet", ...flags, "--", query, target],
-          { cwd, workspace: cwd, signal: ctx.signal, allowExit1: "nonempty" });
+          { cwd, workspace: cwd, signal: ctx.signal, allowExit1: "nonempty", singleJsonReply: true });
+        ctx.signal.throwIfAborted();
         result = JSON.parse(raw);
       } catch (error) {
         if (ctx.signal.reason?.name === "TimeoutError") throw new Error(`Find timed out; ${fallback()}`);

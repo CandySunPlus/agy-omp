@@ -116,7 +116,9 @@ export async function workspacePath(cwd: string, path: unknown, kind: "directory
 export class LocalCommandError extends Error {}
 
 // No shell. Drain diagnostics without returning private configuration or provider errors to a model.
-export async function runLocal(command: string, args: string[], ctx: ToolContext & { input?: string; allowExit1?: "always" | "nonempty" }, maxBytes = 4 * 1024 * 1024): Promise<string> {
+export async function runLocal(command: string, args: string[], ctx: ToolContext & {
+  input?: string; allowExit1?: "always" | "nonempty"; singleJsonReply?: boolean;
+}, maxBytes = 4 * 1024 * 1024): Promise<string> {
   ctx.signal.throwIfAborted();
   const group = process.platform !== "win32";
   const child = spawn(command, args, { cwd: ctx.cwd, detached: group, windowsHide: true,
@@ -125,9 +127,13 @@ export async function runLocal(command: string, args: string[], ctx: ToolContext
   const chunks: Buffer[] = [];
   let size = 0;
   let failure: Error | undefined;
-  function stop(error: Error) {
-    if (failure) return;
-    failure = error;
+  let grace: NodeJS.Timeout | undefined;
+  let completedReply: string | undefined;
+  function output() {
+    if (completedReply !== undefined) return completedReply;
+    return (chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size)).toString("utf8");
+  }
+  function kill() {
     if (!child.pid) return;
     try {
       if (group) process.kill(-child.pid, "SIGKILL");
@@ -136,6 +142,26 @@ export async function runLocal(command: string, args: string[], ctx: ToolContext
       if ((e as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL");
     }
   }
+  function stop(error: Error) {
+    if (failure) return;
+    failure = error;
+    kill();
+  }
+  // Find can finish writing its sole JSON document but stay alive with a browser
+  // helper. Prefer normal exit status; only reap a still-running command after
+  // stdout has gone quiet with a complete document, never a partial chunk.
+  function finishReply() {
+    if (failure || child.exitCode !== null || child.signalCode !== null) return;
+    const text = output();
+    try {
+      JSON.parse(text);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) stop(new LocalCommandError("Invalid command response"));
+      return;
+    }
+    completedReply = text;
+    kill();
+  }
   const abort = () => stop(new Error("Command cancelled or timed out"));
   ctx.signal.addEventListener("abort", abort, { once: true });
   child.on("error", stop);
@@ -143,14 +169,23 @@ export async function runLocal(command: string, args: string[], ctx: ToolContext
     if (failure) return;
     size += data.length;
     if (size > maxBytes) stop(new LocalCommandError("Output limit exceeded; narrow the search"));
-    else chunks.push(data);
+    else {
+      chunks.push(data);
+      if (ctx.singleJsonReply) {
+        completedReply = undefined;
+        clearTimeout(grace);
+        grace = setTimeout(finishReply, 200);
+      }
+    }
   });
-  child.on("close", code => {
+  child.on("close", (code, signal) => {
+    clearTimeout(grace);
     ctx.signal.removeEventListener("abort", abort);
     const accepted = code === 1 && (ctx.allowExit1 === "always" || (ctx.allowExit1 === "nonempty" && size > 0));
     if (failure) reject(failure);
-    else if (code !== 0 && !accepted) reject(new LocalCommandError(`Command failed (${code})`));
-    else resolve((chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size)).toString("utf8"));
+    else if (code !== 0 && !accepted && !(signal === "SIGKILL" && completedReply !== undefined)) {
+      reject(new LocalCommandError(`Command failed (${code})`));
+    } else resolve(output());
   });
   if (child.stdin) {
     child.stdin.on("error", stop);

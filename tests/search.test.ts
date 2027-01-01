@@ -211,6 +211,17 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
     const reply = ${JSON.stringify(reply)};
     if (args.at(-2) === 'empty') process.exit(1);
     if (args.at(-2) === 'failure') process.exitCode = 2;
+    if (args.at(-2) === 'lingering') {
+      // Exercise real pipe inactivity in a separate process: first a pause
+      // inside the document, then a helper keeping the finished CLI alive.
+      const json = JSON.stringify(reply, null, 2);
+      const split = json.indexOf('}') + 1;
+      process.stdout.write(json.slice(0, split));
+      await Bun.sleep(400);
+      process.stdout.write(json.slice(split) + '\\n');
+      await Bun.sleep(10000);
+      process.exit(2);
+    }
     if (args.at(-2) === 'unavailable') {
       Object.assign(reply, { coverage: 'unavailable', hits: [], lexicalFallback: [${JSON.stringify(fallback)}, {rel:'src/.env',line:2,snippet:'sensitive'}] });
       process.exitCode = 1;
@@ -247,12 +258,13 @@ test.skipIf(process.platform === "win32")("find keeps CLI scores, scope, fallbac
     const run = (query, path = 'src') => tool.run({ query, path, grep_keywords:['--hidden', 'two words'] }, {cwd, signal:AbortSignal.timeout(3000)});
     console.log(JSON.stringify([await run('--offline'), await run('unavailable'), await run('empty').catch(e => e.message),
       await run('failure').catch(e => e.message), await run('linked scope', 'linked').catch(e => e.message),
-      await run('many'), await run('literal'), await run('filtered'),
+      await run('many'), await run('literal'), await run('filtered'), await run('lingering'),
       await tool.run({query:'empty', offset:1}, {cwd, signal:AbortSignal.timeout(3000)}).catch(e => e.message)]));`],
     { cwd, env: { PATH: bin }, stdout: "pipe", stderr: "inherit" });
   const output = await new Response(child.stdout).text();
   expect(await child.exited).toBe(0);
-  const [partial, unavailable, empty, failure, linked, many, literal, filtered, continuation] = JSON.parse(output);
+  const [partial, unavailable, empty, failure, linked, many, literal, filtered, lingering, continuation] = JSON.parse(output);
+  expect(lingering.details).toMatchObject({ hits: [hit], stats, coverage: "partial", timeout: reply.timeout });
   for (const error of [empty, failure]) {
     expect(error).toContain("native text or filename search");
     expect(error).not.toMatch(/omp_grep|omp_glob/);

@@ -221,6 +221,20 @@ test("external ancestors must not be links, replaced directories or newly occupi
   expect(readdirSync(cwd)).toEqual([]);
 });
 
+test.skipIf(process.platform !== "darwin")("preflights only destination volumes, including missing parents in mixed drafts", () => {
+  // Darwin devfs lacks exclusive rename. Never attempt a commit targeting it.
+  const cwd = workspace();
+  const local = { ...first, path: join(cwd, "new", "a") };
+  const unsupported = { ...second, path: "/dev/missing/sub/b" };
+  expect(() => prepareDraft(cwd, "write", [local, unsupported])).toThrow(/exclusive rename/i);
+  expect(() => prepareDraft(cwd, "edit", [edits[0]!, { ...edits[1]!, path: "/dev/null" }])).toThrow(/exclusive rename/i);
+  expect(readdirSync(cwd)).toEqual([]);
+
+  // An unsupported workspace must not block an approved local-only destination.
+  prepareDraft("/dev", "write", [local]).commit(signal);
+  expect(readFileSync(local.path, "utf8")).toBe("first");
+});
+
 test("mixed rollback removes external directories and preserves the competing internal save", () => {
   const cwd = workspace(), outside = workspace();
   const a = join(outside, "new", "dir", "a"), b = join(cwd, "b");

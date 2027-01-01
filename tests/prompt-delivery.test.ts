@@ -228,19 +228,20 @@ test("only new, capable ACP sessions receive guidance; user turns and replay sta
     const caps = { _meta: { antigravity: { systemPrompt: { append: true } } } };
     const routes = (tools: Parameters<typeof newSessionGuidance>[3]) =>
       newSessionGuidance(caps, undefined, false, tools)._meta?.antigravity?.systemPrompt?.append;
+    expect(routes([])).not.toMatch(/omp_find|omp_todo|update_steps|focused edits/);
     const findOnly = routes(["omp_find"]);
     expect(findOnly).toContain("native text search");
     expect(findOnly).toMatch(/hit's ranges.*rel.*start, end/);
     expect(findOnly).not.toMatch(/omp_grep|omp_glob|omp_read|omp_lsp/);
     const localOnly = routes(["omp_grep", "omp_glob", "omp_read"]);
     expect(localOnly).not.toMatch(/omp_find|omp_lsp|omp_ast_grep/);
-    expect(localOnly).toMatch(/omp_grep.*small window around the matching line/);
-    expect(localOnly).toMatch(/omp_read.*start and end.*line 1.*whole file unless required/);
+    expect(localOnly).toMatch(/omp_grep.*only matches needing context/);
+    expect(localOnly).toMatch(/Known paths.*omp_read.*start and end.*only missing lines/);
     expect(localOnly).toMatch(/Stop gathering evidence.*page only for missing evidence.*comprehensive coverage/);
     const both = routes(["omp_find", "omp_read", "omp_glob", "omp_grep", "omp_lsp", "omp_ast_grep"]);
-    expect(both).toMatch(/unfamiliar code, docs, architecture.*omp_find FIRST.*before listing.*No wildcard inventory/);
-    expect(both).toMatch(/Skip for known files, exact names or Git history and tags/);
-    expect(both).toMatch(/timeout.*omp_grep.*omp_glob/);
+    expect(both).toMatch(/Only for broad, unfamiliar.*omp_find.*not an inventory/);
+    expect(both).toMatch(/Skip for known paths, exact names, Git history or tags/);
+    expect(both).toMatch(/lexicalFallback.*timeout.*don't retry Find.*omp_grep.*omp_glob/);
     expect(both).toMatch(/definitions.*omp_lsp/);
     expect(both).toMatch(/Structural.*omp_ast_grep/);
     expect(both).toMatch(/Never bypass a denial/);
