@@ -66,7 +66,8 @@ function workspaceGuidance(tools: readonly RegisteredTool[]): string {
       "New files → omp_write. Defaults: LF, final newline unless empty. Specify exceptions as path arrays crlf and noFinalNewline.\n<<<WRITE T path>>>\nfile contents\n<<<END T>>>",
     );
     if (edit) routes.push(
-      `Existing files (≤${MAX_EDIT_BYTES / 1024 / 1024} MiB) → omp_edit. Match one unique, nonempty block of complete lines exactly. To delete it, put END immediately after WITH. Line endings are preserved.\n<<<EDIT T path>>>\nold lines\n<<<WITH T>>>\nreplacement lines\n<<<END T>>>`,
+      `Existing files (≤${MAX_EDIT_BYTES / 1024 / 1024} MiB) → omp_edit. Copy the smallest unique nonempty block of contiguous whole lines verbatim from source, including backslashes. No JSON escaping or line prefixes. For distant regions in one file, use successive successful batches rather than retyping unrelated lines. Only EDIT takes a path; WITH and END take T alone. For deletion put END immediately after WITH. Line endings are preserved.\n<<<EDIT T path>>>\nold lines\n<<<WITH T>>>\nreplacement lines\n<<<END T>>>`,
+      "If omp_edit fails, the ticket is spent. Stop and report; do not resubmit, replan or switch tools.",
     );
     routes.push(
       "Immediately submit the batch for approval in one matching tool call, alone: {ticket:T, paths:[...]} in frame order. Keep contents in frames only. On success, use nextTicket as T for the next batch this turn.",

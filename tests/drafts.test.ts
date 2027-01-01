@@ -141,6 +141,18 @@ test("a late approval keeps its interruption reason and cannot revoke a newer bi
   expect(readFileSync(join(cwd, "b"), "utf8")).toBe("one\n");
 });
 
+test("a path on WITH ends the edit without echoing the marker or inviting retries", async () => {
+  const { session, prompts } = setup();
+  const ticket = session.beginTurn();
+  const args = { ticket, paths: ["private.txt"] };
+  session.push(`<<<EDIT ${ticket} private.txt>>>\nold\n<<<WITH ${ticket} private.txt>>>\nnew\n<<<END ${ticket}>>>`);
+  session.observe(tool(args, "mcp_omp_omp_edit"), true);
+  await expect(session.call("edit", args, signal)).rejects.toThrow(
+    /^Unexpected or malformed draft marker\. Ticket spent\. Stop and report; do not retry, replan or switch tools\.$/,
+  );
+  expect(prompts()).toBe(0);
+});
+
 test("only the matching submission gets the preparation error, without paths, tickets or text", async () => {
   const { session, prompts } = setup();
   const ticket = session.beginTurn();
@@ -150,6 +162,7 @@ test("only the matching submission gets the preparation error, without paths, ti
   const block = tool(structuredClone(args), "mcp_omp_omp_edit");
   session.observe(block, true);
   expect(block.draft?.error).toMatch(/no matching whole-line block/i);
+  expect(block.draft?.error).toMatch(/ticket spent.*stop and report.*do not retry/i);
   expect(block.draft?.error).not.toContain(ticket);
   expect(block.draft?.error).not.toContain("private");
   expect(session.permission("call", args)).toBeUndefined();
