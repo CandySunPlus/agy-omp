@@ -6,7 +6,7 @@ import type { AcpMcpServer, AcpToolCallData } from "../src/acp/types.ts";
 import * as runtime from "../src/omp/runtime.ts";
 import { readTool } from "../src/tools/read.ts";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { OmpTools, registeredTools } from "../src/acp/omp-tools.ts";
 import { newSessionGuidance } from "../src/acp/conversation.ts";
@@ -428,6 +428,7 @@ test("the streamed batch, review and committed bytes agree, and the next ticket 
     expect(await permission).toEqual({ outcome: "selected", optionId: "once" });
     const result = page(await call(url, 1, "omp_write", args));
     expect(result.paths).toEqual(paths);
+    expect(result).not.toHaveProperty("resolvedPaths");
     expect(result.nextTicket).not.toBe(ticket);
     expect(await readFile(join(cwd, paths[0]!), "utf8")).toBe(md + "\n");
     expect(await readFile(join(cwd, paths[1]!), "utf8")).toBe("one\r\ntwo");
@@ -468,13 +469,33 @@ async function withExternalDraft(run: (app: AgyOmpApp, cwd: string, path: string
   });
 }
 
-test("an external write and edit each need a fresh decision, with full paths inline and in the modal", async () => {
-  await withExternalDraft(async (app, cwd, path) => {
+// Run home-relative drafts in a child so concurrent tests never see a temporary HOME.
+function homeDraftTest(name: string, run: (app: AgyOmpApp, cwd: string, path: string) => Promise<void>) {
+  test(name, async () => {
+    const home = process.env.AGY_TEST_DRAFT_HOME;
+    if (home) {
+      expect(homedir()).toBe(home);
+      return withWorkspace((app, cwd) => run(app, cwd, join(home, "notes.txt")));
+    }
+    const outside = await mkdtemp(join(await realpath(tmpdir()), "agy-draft-home-"));
+    try {
+      const child = Bun.spawnSync([process.execPath, "test", import.meta.path, "-t", name], {
+        env: { ...process.env, HOME: outside, USERPROFILE: outside, AGY_TEST_DRAFT_HOME: outside },
+      });
+      if (child.exitCode !== 0) throw new Error(child.stdout.toString() + child.stderr.toString());
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+}
+
+homeDraftTest("an external write and edit each need a fresh decision, with full paths inline and in the modal",
+  async (app, cwd, path) => {
     const { server, message, emit, url } = await draftWorkspace(app);
     app["inFlightPrompts"].add(1);
     server.beginTurn();
     const ticket = server.beginDraft()!;
-    const write = { ticket, paths: ["local.txt", path] };
+    const write = { ticket, paths: ["local.txt", "~/notes.txt"] };
     message(write.paths.map(p => `<<<WRITE ${ticket} ${p}>>>\nfirst\n<<<END ${ticket}>>>`).join("\n"));
     const decision = emit("write", "write", write)();
     const warning = app["t"]("draft.reviewExternal");
@@ -487,14 +508,15 @@ test("an external write and edit each need a fresh decision, with full paths inl
     expect(await decision).toEqual({ outcome: "selected", optionId: "once" });
     const receipt = page(await call(url, 1, "omp_write", write));
     expect(receipt.paths).toEqual(write.paths);
+    expect(receipt.resolvedPaths).toEqual(["local.txt", path]);
     expect(await readFile(join(cwd, "local.txt"), "utf8")).toBe("first\n");
     expect(await readFile(path, "utf8")).toBe("first\n");
     app["handleSessionUpdate"]("original", { sessionUpdate: "tool_call_update", toolCallId: "write", status: "completed" });
 
     // With no upstream permission request, the host must still review the new ticket.
     app["settings"].permissionStyle = "modal";
-    const edit = { ticket: receipt.nextTicket, paths: [path] };
-    message(`<<<EDIT ${edit.ticket} ${path}>>>\nfirst\n<<<WITH ${edit.ticket}>>>\nsecond\n<<<END ${edit.ticket}>>>`);
+    const edit = { ticket: receipt.nextTicket, paths: ["~/notes.txt"] };
+    message(`<<<EDIT ${edit.ticket} ${edit.paths[0]}>>>\nfirst\n<<<WITH ${edit.ticket}>>>\nsecond\n<<<END ${edit.ticket}>>>`);
     emit("edit", "edit", edit);
     const ready = Promise.withResolvers<void>();
     app["scheduleRender"] = () => { if (app["pendingPermission"]) ready.resolve(); };
@@ -505,33 +527,34 @@ test("an external write and edit each need a fresh decision, with full paths inl
     expect(modal).toContain(path);
     expect(await readFile(path, "utf8")).toBe("first\n");
     app["resolvePermission"]("option", "once");
-    expect(page(await result).paths).toEqual(edit.paths);
+    expect(page(await result)).toMatchObject({ paths: edit.paths, resolvedPaths: [path] });
     expect(await readFile(path, "utf8")).toBe("second\n");
     expect((await call(url, 3, "omp_edit", edit)).isError).toBeTrue();
   });
-});
 
-test("denying or cancelling an external batch leaves both targets untouched", async () => {
-  await withExternalDraft(async (app, cwd, path) => {
+homeDraftTest("denying or cancelling an external batch leaves both targets untouched",
+  async (app, cwd, path) => {
     const { server, message, emit, url } = await draftWorkspace(app);
     app["inFlightPrompts"].add(1);
     app["acp"].cancel = () => {};
     for (const [id, reason] of ["deny", "cancel"].entries()) {
       server.beginTurn();
       const ticket = server.beginDraft()!;
-      const args = { ticket, paths: ["local.txt", path] };
+      const args = { ticket, paths: ["local.txt", "~/notes.txt"] };
       message(args.paths.map(p => `<<<WRITE ${ticket} ${p}>>>\ntext\n<<<END ${ticket}>>>`).join("\n"));
       const decision = emit(reason, "write", args)();
       expect(app["pendingPermission"]?.overlay.title).toBe(app["t"]("draft.reviewExternal"));
       if (reason === "deny") app["resolvePermission"]("deny");
       else app["cancelTurn"]();
       expect(await decision).toEqual({ outcome: "selected", optionId: "deny" });
-      expect((await call(url, id, "omp_write", args)).isError).toBeTrue();
+      const result = await call(url, id, "omp_write", args);
+      expect(result.isError).toBeTrue();
+      expect(JSON.stringify(result)).not.toContain("resolvedPaths");
+      expect(result.content[0].text).not.toContain(path);
       expect(await Bun.file(join(cwd, "local.txt")).exists()).toBeFalse();
       expect(await Bun.file(path).exists()).toBeFalse();
     }
   });
-});
 
 test("switching to YOLO approves the pending external write and auto-approves a subsequent host edit", async () => {
   await withExternalDraft(async (app, _cwd, path) => {

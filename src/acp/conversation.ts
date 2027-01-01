@@ -56,7 +56,7 @@ function workspaceGuidance(tools: readonly RegisteredTool[]): string {
   if (write || edit) {
     routes.push(
       `Requested local changes in main chat: take T only from ${withDraftTicket("", "T").trim()} on the current prompt's final line. With T, use drafts (server omp) instead of native tools or shell. Keep plans and examples out of drafts.`,
-      "Use workspace-relative paths inside the project. For requested destinations outside it, use the same draft tools with absolute local paths or ~/ (never ../). Repeat paths exactly in the submission.",
+      "Use workspace-relative paths inside the project. For requested destinations outside it, use the same draft tools with absolute local paths or ~/ (never ../). Preserve ~/ rather than guessing the home directory. Repeat paths exactly in the submission.",
       `Batch: one kind, one frame per path, ≤${MAX_DRAFT_FILES} files and ≤${MAX_DRAFT_BYTES / 1024} KiB including markers. After any progress note, stream adjacent frames only in visible assistant text (literal UTF-8, no fences). Substitute T and path. Put markers alone at column zero. Preserve whitespace; LF before a marker is a separator.`,
     );
     if (write) routes.push(
@@ -67,6 +67,7 @@ function workspaceGuidance(tools: readonly RegisteredTool[]): string {
     );
     routes.push(
       "Immediately submit the batch for approval in one matching tool call, alone: {ticket:T, paths:[...]} in frame order. Keep contents in frames only. On success, use nextTicket as T for the next batch this turn.",
+      "For saved locations and links, use resolvedPaths from the successful result when present (same order as paths), otherwise use paths.",
       "Use native tools when the ticket is absent or the operation is unsupported (including binaries, file deletion and renames). On denial, cancellation, draft failure, conflict or workspace restriction, stop and report it. Never bypass with another tool.",
     );
   } else {

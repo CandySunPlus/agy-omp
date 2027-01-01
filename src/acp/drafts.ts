@@ -315,7 +315,11 @@ export class DraftSession {
     return entry.permission = {};
   }
 
-  async call(kind: DraftKind, args: Record<string, unknown>, signal: AbortSignal): Promise<{ paths: string[]; nextTicket: string }> {
+  async call(kind: DraftKind, args: Record<string, unknown>, signal: AbortSignal): Promise<{
+    paths: string[];
+    resolvedPaths?: string[];
+    nextTicket: string;
+  }> {
     const entry = this.pending;
     const request = input(kind, args);
     if (!entry) {
@@ -356,6 +360,12 @@ export class DraftSession {
       throw new Error(reason);
     }
     this.pending = undefined;
-    return { paths: entry.request.paths, nextTicket: this.beginTurn() };
+    const { paths } = entry.request;
+    const { files } = entry.view;
+    const nextTicket = this.beginTurn();
+    for (let i = 0; i < files.length; i++) {
+      if (files[i]!.path !== paths[i]) return { paths, resolvedPaths: files.map(file => file.path), nextTicket };
+    }
+    return { paths, nextTicket };
   }
 }
