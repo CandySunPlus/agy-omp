@@ -524,7 +524,7 @@ homeDraftTest("an external write and edit each need a fresh decision, with full 
     await Promise.race([ready.promise, result]);
     const modal = JSON.stringify(app["buildRegions"]().layer);
     expect(modal).toContain(warning);
-    expect(modal).toContain(path);
+    expect(modal).toContain(JSON.stringify(path).slice(1, -1));
     expect(await readFile(path, "utf8")).toBe("first\n");
     app["resolvePermission"]("option", "once");
     expect(page(await result)).toMatchObject({ paths: edit.paths, resolvedPaths: [path] });
